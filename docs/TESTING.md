@@ -101,3 +101,5 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | dd7376a | benchmark small files (noisy VM) | tb-fileops 8 thr ~3.9-4.4 s; robocopy /MT:8 ~2.8-3.1 s; robocopy single ~6.4-6.6 s |
 | 2026-12-15 | dd7376a | benchmark 2 GB file | tb-fileops 1.7-2.2 s; robocopy /MT:8 1.8-2.9 s; single 1.8-2.2 s |
 | 2026-12-15 | af366b1 | progress window | dark theme, graph, sweep, Pause holds (counters frozen), Resume, auto-close at end |
+| 2026-12-15 | 6d07039 | folder timestamps after copy (3 levels, dated 2020) | all 3 copies keep 2020-01-02 03:04:05 |
+| 2026-12-15 | 6d07039 | `delete` folder + file | both in Recycle Bin, "deleted from C:\bench" |
