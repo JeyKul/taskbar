@@ -73,3 +73,17 @@ Known gaps: no tray tooltips/balloons yet, no overflow chevron, no wallpaper, ap
 | 2026-12-15 | 36e5443 | B1–B10 (user: "looks ok, very fast") | pass. taskbar 2.08 MB private / 16.08 MB WS / 4 threads; host 1.36 MB / 6 threads |
 | 2026-12-15 | 19dd5b2 | S8 mem (user: "good so far") | taskbar 1.82 MB private / 9.98 MB WS / 2 threads; host 2.04 MB / 6 threads; taskbar started 2 min after host (restart) |
 | 2026-12-15 | 26171cc | S1–S7 shell mode | pass. No volume icon (expected: explorer-internal system icon, not Shell_NotifyIcon). Alt+Tab = classic win32k fallback (Win11 Alt+Tab UI lives in explorer) |
+## Step 4: start menu, network/volume icons, tooltips
+Dev mode works for V1–V7. V8 needs shell mode (snapshot, `--register`, Shift-at-logon fallback).
+| # | do | expect |
+|---|---|---|
+| V1 | click start | classic menu: Programs ▸, Settings ▸, Command Prompt, Run..., Sign out/Restart/Shut down |
+| V2 | Programs ▸ | cascading folders + apps (user + all-users merged), small icons; launching works |
+| V3 | Run... | classic Run box; `notepad` starts |
+| V4 | hover task / tray / clock / show desktop | tooltip after ~0.5 s: window title / app tip / long date / "Show desktop" |
+| V5 | network icon: hover, pull the cable or disable the adapter | text matches; icon goes dim with a red cross |
+| V6 | volume icon: click, drag slider, click speaker, wheel over icon | flyout opens; level/mute change; icon waves follow; closes on click outside or Esc |
+| V7 | volume icon right-click | Volume mixer / Sound settings / Mute work |
+| V8 | (shell mode) hardware volume keys | volume changes, icon updates |
+| V9 | `.\mem.ps1` after start menu used + 1 min idle | report tb-taskbar row |
+

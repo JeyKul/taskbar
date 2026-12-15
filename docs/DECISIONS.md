@@ -15,6 +15,10 @@
 | 2026-12-15 | Taskbar detects shell mode by absence of `Shell_TrayWnd`; dev mode uses class `Tb_TrayWnd`, docks top via SHAppBarMessage | coexist with explorer while testing |
 | 2026-12-15 | Shell mode sets work area via `SPI_SETWORKAREA`; AppBar server (WM_COPYDATA from SHAppBarMessage) is a later step | SHAppBarMessage would call ourselves |
 | 2026-12-15 | Task buttons: one per window, icon only, 62x40 px, 24 px icons (W7 large-icon layout); grouping later | MVP |
+| 2026-12-15 | `windows` 0.58 + `windows-core` 0.58 for COM (Core Audio) | same generation as windows-sys 0.59; `#[implement]` for the volume callback |
+| 2026-12-15 | Tooltips and system glyphs (network, speaker) custom-drawn with GDI | no comctl32 dependency; scales with DPI; themeable later |
+| 2026-12-15 | Start menu rebuilt on each open; icons lazy via HBMMENU_CALLBACK + SHGetFileInfoW | always current, icons only for visible items |
+| 2026-12-15 | Network state via NotifyNetworkConnectivityHintChange | event-driven, no COM, no polling |
 
 ## Benchmarks
 None yet. Format: component | native | custom | machine | verdict.
