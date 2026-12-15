@@ -864,6 +864,12 @@ fn main() {
             null(),
         );
         send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_DOUBLEBUFFER | LVS_EX_SNAPTOGRID | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT) as isize);
+        // Explorer's desktop font: the icon title font, smoothed (ClearType).
+        let mut lf: windows_sys::Win32::Graphics::Gdi::LOGFONTW = zeroed();
+        SystemParametersInfoW(SPI_GETICONTITLELOGFONT, size_of::<windows_sys::Win32::Graphics::Gdi::LOGFONTW>() as u32, &mut lf as *mut _ as _, 0);
+        lf.lfQuality = 5; // CLEARTYPE_QUALITY
+        let font = windows_sys::Win32::Graphics::Gdi::CreateFontIndirectW(&lf);
+        send(list, WM_SETFONT, font as usize, 1);
         send(list, LVM_SETBKCOLOR, 0, CLR_NONE);
         send(list, LVM_SETTEXTBKCOLOR, 0, CLR_NONE);
         send(list, LVM_SETTEXTCOLOR, 0, 0x00FF_FFFF);
