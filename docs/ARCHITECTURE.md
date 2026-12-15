@@ -40,7 +40,7 @@ Encoding: `str` = `u32 len + UTF-8`, `bytes` = `u32 len + data`, `role` = `u8`.
 | 10 | Event | c→h | str name (`taskbar.ready`, `desktop.ready`) |
 | 11 | Ping | h→c, c→h | – |
 | 12 | Pong | reply | – |
-| 13 | Job (minor 1) | c→h→fileops | u8 op (0 copy, 1 move, 2 delete), u8 conflict (0 skip, 1 overwrite), u32 n, n × str source, str dest. Absolute paths; fileops validates and canonicalizes. Test: `tb-host --job copy SRC... DST` |
+| 13 | Job (minor 1) | c→h→fileops | u8 op (0 copy, 1 move, 2 permanent delete, 3 delete to Recycle Bin), u8 conflict (0 skip, 1 overwrite), u32 n, n × str source, str dest. Absolute paths; fileops validates and canonicalizes. Test: `tb-host --job copy SRC... DST` |
 | 11/12 | Ping/Pong | any | – |
 
 State keys: `[a-z0-9._-]{1,64}`, stored as `%LOCALAPPDATA%\Taskbar\state\<key>.bin`, written

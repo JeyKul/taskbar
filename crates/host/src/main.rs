@@ -59,7 +59,8 @@ fn job_cmd() -> Option<i32> {
     let op = match a.get(1).map(String::as_str) {
         Some("copy") => 0,
         Some("move") => 1,
-        Some("delete") => 2,
+        Some("delete") => 3,
+        Some("delete-permanent") => 2,
         _ => return Some(2),
     };
     let conflict = u8::from(a.iter().any(|x| x == "--overwrite"));

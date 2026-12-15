@@ -12,7 +12,10 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 pub enum Op {
     Copy,
     Move,
+    /// Permanent delete.
     Delete,
+    /// Delete to the Recycle Bin (the default delete).
+    Recycle,
 }
 
 #[derive(Debug, Default)]
@@ -54,11 +57,18 @@ pub fn build(op: Op, sources: &[PathBuf], dest: Option<&Path>, same_volume: impl
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     let mut renames = Vec::new();
+    if op == Op::Recycle {
+        for src in sources {
+            std::fs::symlink_metadata(src)?;
+            p.items.push(Item { kind: Kind::Recycle, src: src.clone(), dst: PathBuf::new() });
+        }
+        return Ok(p);
+    }
     for src in sources {
         let m = std::fs::symlink_metadata(src)?;
         let tree = m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
         let dst = match (op, dest) {
-            (Op::Delete, _) => PathBuf::new(),
+            (Op::Delete | Op::Recycle, _) => PathBuf::new(),
             (_, Some(d)) => {
                 let name = src.file_name().ok_or_else(|| bad("source has no name"))?;
                 if tree && d.starts_with(src) {
@@ -83,7 +93,7 @@ pub fn build(op: Op, sources: &[PathBuf], dest: Option<&Path>, same_volume: impl
     match op {
         // Plain delete: empty dst. Move deletes keep dst so the executor can verify the
         // copy exists before removing the source (also after a resume).
-        Op::Delete => {
+        Op::Delete | Op::Recycle => {
             p.items.extend(files.into_iter().map(|(s, _)| it(Kind::DelFile, (s, PathBuf::new()))));
             p.items.extend(dirs.into_iter().rev().map(|(s, _)| it(Kind::DelDir, (s, PathBuf::new()))));
         }
@@ -91,6 +101,8 @@ pub fn build(op: Op, sources: &[PathBuf], dest: Option<&Path>, same_volume: impl
             p.items.extend(renames.into_iter().map(|r| it(Kind::Rename, r)));
             p.items.extend(dirs.iter().cloned().map(|d| it(Kind::Mkdir, d)));
             p.items.extend(files.iter().cloned().map(|f| it(Kind::Copy, f)));
+            // Writing into a folder changes its dates: restore them once its files are in.
+            p.items.extend(dirs.iter().rev().cloned().map(|d| it(Kind::DirTime, d)));
             if op == Op::Move {
                 p.items.extend(files.into_iter().map(|f| it(Kind::DelFile, f)));
                 p.items.extend(dirs.into_iter().rev().map(|d| it(Kind::DelDir, d)));
@@ -122,7 +134,7 @@ mod tests {
     fn copy_dirs_before_files() {
         let r = tree("c");
         let p = build(Op::Copy, &[r.join("src")], Some(&r.join("dst")), |_, _| true).unwrap();
-        assert_eq!(kinds(&p), vec![Kind::Mkdir, Kind::Mkdir, Kind::Copy, Kind::Copy]);
+        assert_eq!(kinds(&p), vec![Kind::Mkdir, Kind::Mkdir, Kind::Copy, Kind::Copy, Kind::DirTime, Kind::DirTime]);
         assert_eq!(p.items[0].dst, r.join("dst/src"));
         assert_eq!(p.bytes, 7);
         fs::remove_dir_all(r).unwrap();
@@ -134,9 +146,9 @@ mod tests {
         let p = build(Op::Move, &[r.join("src")], Some(&r.join("dst")), |_, _| true).unwrap();
         assert_eq!(kinds(&p), vec![Kind::Rename]);
         let p = build(Op::Move, &[r.join("src")], Some(&r.join("dst")), |_, _| false).unwrap();
-        assert_eq!(kinds(&p), vec![Kind::Mkdir, Kind::Mkdir, Kind::Copy, Kind::Copy, Kind::DelFile, Kind::DelFile, Kind::DelDir, Kind::DelDir]);
+        assert_eq!(kinds(&p), vec![Kind::Mkdir, Kind::Mkdir, Kind::Copy, Kind::Copy, Kind::DirTime, Kind::DirTime, Kind::DelFile, Kind::DelFile, Kind::DelDir, Kind::DelDir]);
         // children removed before parents
-        assert_eq!(p.items[7].src, r.join("src"));
+        assert_eq!(p.items[9].src, r.join("src"));
         fs::remove_dir_all(r).unwrap();
     }
 
@@ -146,6 +158,8 @@ mod tests {
         let p = build(Op::Delete, &[r.join("src")], None, |_, _| true).unwrap();
         assert_eq!(kinds(&p), vec![Kind::DelFile, Kind::DelFile, Kind::DelDir, Kind::DelDir]);
         assert!(p.items.iter().all(|i| i.dst.as_os_str().is_empty()));
+        let p = build(Op::Recycle, &[r.join("src")], None, |_, _| true).unwrap();
+        assert_eq!(kinds(&p), vec![Kind::Recycle]);
         assert!(build(Op::Copy, &[r.join("src")], Some(&r.join("src/sub")), |_, _| false).is_err());
         assert!(build(Op::Copy, &[r.join("missing")], Some(&r.join("dst")), |_, _| false).is_err());
         fs::remove_dir_all(r).unwrap();

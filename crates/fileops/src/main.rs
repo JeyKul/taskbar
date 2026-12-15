@@ -3,7 +3,8 @@
 //! Service mode (no args, started by host): resumes unfinished journals, then serves IPC.
 //! CLI mode (testing, benchmarks):
 //!   tb-fileops copy|move [--threads N] [--overwrite] SRC... DSTDIR
-//!   tb-fileops delete [--threads N] PATH...
+//!   tb-fileops delete PATH...            (Recycle Bin)
+//!   tb-fileops delete-permanent PATH...
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod exec;
@@ -107,9 +108,10 @@ fn cli(args: &[String]) -> i32 {
     let op = match args[0].as_str() {
         "copy" => Op::Copy,
         "move" => Op::Move,
-        "delete" => Op::Delete,
+        "delete" => Op::Recycle,
+        "delete-permanent" => Op::Delete,
         _ => {
-            println!("usage: tb-fileops copy|move [--threads N] [--overwrite] SRC... DSTDIR | delete PATH...");
+            println!("usage: tb-fileops copy|move [--threads N] [--overwrite] SRC... DSTDIR | delete|delete-permanent PATH...");
             return 2;
         }
     };
@@ -126,8 +128,8 @@ fn cli(args: &[String]) -> i32 {
             _ => paths.push(a.clone()),
         }
     }
-    let dest = if op == Op::Delete { None } else { paths.pop() };
-    if paths.is_empty() || (op != Op::Delete && dest.is_none()) {
+    let dest = if matches!(op, Op::Delete | Op::Recycle) { None } else { paths.pop() };
+    if paths.is_empty() || (!matches!(op, Op::Delete | Op::Recycle) && dest.is_none()) {
         println!("missing paths");
         return 2;
     }
@@ -206,7 +208,7 @@ fn titles(op: Op, sources: &[PathBuf], dest: Option<&Path>, plan: &plan::Plan) -
     let verb = match op {
         Op::Copy => "Copying",
         Op::Move => "Moving",
-        Op::Delete => "Deleting",
+        Op::Delete | Op::Recycle => "Deleting",
     };
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
     let from = if sources.len() == 1 { name(&sources[0]) } else { sources[0].parent().map(name).unwrap_or_default() };
@@ -224,6 +226,7 @@ fn validate_job(op: u8, conflict: u8, sources: &[String], dest: &str) -> Result<
         0 => Op::Copy,
         1 => Op::Move,
         2 => Op::Delete,
+        3 => Op::Recycle,
         _ => return Err(format!("bad op {op}")),
     };
     let conflict = match conflict {
@@ -242,7 +245,7 @@ fn validate_job(op: u8, conflict: u8, sources: &[String], dest: &str) -> Result<
         std::fs::canonicalize(p).map_err(|e| format!("{s}: {e}"))
     };
     let sources = sources.iter().map(|s| canon(s)).collect::<Result<Vec<_>, _>>()?;
-    let dest = if op == Op::Delete { None } else { Some(canon(dest)?) };
+    let dest = if matches!(op, Op::Delete | Op::Recycle) { None } else { Some(canon(dest)?) };
     Ok((op, conflict, sources, dest))
 }
 

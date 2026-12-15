@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NO_UI, FO_DELETE, SHFILEOPSTRUCTW};
 use windows_sys::Win32::Storage::FileSystem::{
     CopyFile2, CreateDirectoryExW, DeleteFileW, MoveFileExW, RemoveDirectoryW, SetFileAttributesW, COPYFILE2_CALLBACK_CHUNK_FINISHED,
     COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE, COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL,
@@ -167,6 +168,56 @@ fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool) -> Outcome {
     Outcome::Failed(code)
 }
 
+/// Shell paths: SHFileOperation does not accept the `\\?\` verbatim prefix.
+fn shell_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{r}")
+    } else {
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    }
+}
+
+/// Recycle Bin via the shell (no UI: the progress window is ours).
+fn recycle(p: &Path) -> Outcome {
+    if !p.exists() {
+        return Outcome::Done; // already recycled before a crash
+    }
+    let s = shell_path(p);
+    if s.len() >= 260 {
+        return Outcome::Failed(206); // ERROR_FILENAME_EXCED_RANGE: the bin needs short paths
+    }
+    // Double NUL terminated list.
+    let from: Vec<u16> = s.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NO_UI) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: null(),
+    };
+    let r = unsafe { SHFileOperationW(&mut op) };
+    if r == 0 && op.fAnyOperationsAborted == 0 {
+        Outcome::Done
+    } else {
+        Outcome::Failed(if r != 0 { r } else { 1223 /* ERROR_CANCELLED */ })
+    }
+}
+
+/// Created, accessed and modified times of directory `src` onto `dst`.
+fn copy_times(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let m = std::fs::metadata(src)?;
+    let f = std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dst)?;
+    let t = std::fs::FileTimes::new().set_modified(m.modified()?).set_accessed(m.accessed()?).set_created(m.created()?);
+    f.set_times(t)
+}
+
 fn del_file(it: &Item) -> Outcome {
     // Move across volumes: only delete the source once its copy is really there.
     if !it.dst.as_os_str().is_empty() {
@@ -214,6 +265,11 @@ fn run_one(it: &Item, conflict: Conflict) -> Outcome {
                 Outcome::Failed(e)
             }
         }
+        Kind::Recycle => recycle(&it.src),
+        Kind::DirTime => match copy_times(&it.src, &it.dst) {
+            Ok(()) => Outcome::Done,
+            Err(e) => Outcome::Failed(e.raw_os_error().unwrap_or(-1)),
+        },
         Kind::DelDir => {
             let p = w(&it.src);
             if unsafe { RemoveDirectoryW(p.as_ptr()) } != 0 || !it.src.exists() {

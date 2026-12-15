@@ -32,6 +32,10 @@ pub enum Kind {
     DelFile,
     /// Remove (empty) directory `src`.
     DelDir,
+    /// Send `src` (file or folder tree) to the Recycle Bin.
+    Recycle,
+    /// Copy the timestamps of directory `src` to `dst` (after its contents were written).
+    DirTime,
 }
 
 impl Kind {
@@ -42,6 +46,8 @@ impl Kind {
             Kind::Rename => 'R',
             Kind::DelFile => 'X',
             Kind::DelDir => 'Y',
+            Kind::Recycle => 'Z',
+            Kind::DirTime => 'T',
         }
     }
     fn from_ch(c: char) -> Option<Self> {
@@ -51,6 +57,8 @@ impl Kind {
             'R' => Kind::Rename,
             'X' => Kind::DelFile,
             'Y' => Kind::DelDir,
+            'Z' => Kind::Recycle,
+            'T' => Kind::DirTime,
             _ => return None,
         })
     }
