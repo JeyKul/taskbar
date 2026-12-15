@@ -103,3 +103,4 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | af366b1 | progress window | dark theme, graph, sweep, Pause holds (counters frozen), Resume, auto-close at end |
 | 2026-12-15 | 6d07039 | folder timestamps after copy (3 levels, dated 2020) | all 3 copies keep 2020-01-02 03:04:05 |
 | 2026-12-15 | 6d07039 | `delete` folder + file | both in Recycle Bin, "deleted from C:\bench" |
+| 2026-12-15 | cafb4c1 | copy onto existing files with --ask: Keep both + "for all" | prompt shown with sizes/dates; f (2).txt written, 2nd conflict auto-answered, originals untouched |

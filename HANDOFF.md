@@ -1,6 +1,6 @@
 # Handoff — state on 2026-12-15
 
-Update 2026-12-15 (later): VM is dev+test machine (agent installs, runs, tests). Taskbar V1–V7/V9 run, wheel fix, start menu icons -3 MB. fileops built: journal (crash-resume verified), parallel CopyFile2 engine (direct writes, user decision), IPC Job (minor 1) + `tb-host --job`, progress window (Win11 + W7 sweep, pause/cancel). Next: small-file speed gap vs robocopy /MT, conflict prompt, then files (Explorer). Local MSVC install fails (cert error); CI builds.
+Update 2026-12-15 (later): VM now runs in shell mode (Winlogon Shell = C:\Users\admin\Taskbar\tb-host.exe --shell; update with C:\Users\admin\Taskbar\update.ps1 from a real terminal). fileops: Recycle Bin delete, folder times, conflict prompt done. VM is dev+test machine (agent installs, runs, tests). Taskbar V1–V7/V9 run, wheel fix, start menu icons -3 MB. fileops built: journal (crash-resume verified), parallel CopyFile2 engine (direct writes, user decision), IPC Job (minor 1) + `tb-host --job`, progress window (Win11 + W7 sweep, pause/cancel). Next: small-file speed gap vs robocopy /MT, conflict prompt, then files (Explorer). Local MSVC install fails (cert error); CI builds.
 
 Read first: `CLAUDE.md` (rules), then `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/BACKLOG.md`, `docs/TESTING.md`.
 
