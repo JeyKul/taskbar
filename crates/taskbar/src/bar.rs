@@ -41,17 +41,32 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+use crate::tray::{self, TrayIcon};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, ShowWindowAsync, CS_DBLCLKS, WM_COPYDATA, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_RBUTTONDOWN,
+};
 
 const APPBAR_CB: u32 = WM_USER + 1;
 const TIMER_CLOCK: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 static SHELLHOOK: AtomicU32 = AtomicU32::new(0);
 
+/// COPYDATASTRUCT (x64 layout), declared locally to avoid another feature.
+#[repr(C)]
+struct CopyData {
+    dw_data: usize,
+    cb_data: u32,
+    lp_data: *const u8,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     None,
     Start,
     Task(usize),
+    Tray(usize),
+    ShowDesk,
     Clock,
 }
 
@@ -66,6 +81,9 @@ struct State {
     theme: &'static Theme,
     width: i32,
     height: i32,
+    tray: Vec<TrayIcon>,
+    /// Windows minimized by "Show desktop", restored on the next click.
+    desk: Vec<HWND>,
 }
 
 thread_local! {
@@ -83,8 +101,26 @@ impl State {
     fn start_rect(&self) -> RECT {
         RECT { left: 0, top: 0, right: self.px(self.theme.start_w), bottom: self.height }
     }
+    fn showdesk_rect(&self) -> RECT {
+        RECT { left: self.width - self.px(self.theme.showdesk_w), top: 0, right: self.width, bottom: self.height }
+    }
     fn clock_rect(&self) -> RECT {
-        RECT { left: self.width - self.px(self.theme.clock_w), top: 0, right: self.width, bottom: self.height }
+        let r = self.showdesk_rect().left;
+        RECT { left: r - self.px(self.theme.clock_w), top: 0, right: r, bottom: self.height }
+    }
+    /// Indices of visible tray icons, left to right.
+    fn tray_visible(&self) -> Vec<usize> {
+        (0..self.tray.len()).filter(|&i| !self.tray[i].hidden && !self.tray[i].icon.is_null()).collect()
+    }
+    fn tray_left(&self) -> i32 {
+        let n = self.tray_visible().len() as i32;
+        self.clock_rect().left - n * self.px(self.theme.tray_cell) - if n > 0 { self.px(self.theme.gap * 3) } else { 0 }
+    }
+    /// Rect of the k-th visible tray icon.
+    fn tray_rect(&self, k: usize) -> RECT {
+        let c = self.px(self.theme.tray_cell);
+        let l = self.tray_left() + k as i32 * c;
+        RECT { left: l, top: 0, right: l + c, bottom: self.height }
     }
     fn task_rect(&self, i: usize) -> RECT {
         let w = self.px(self.theme.task_w);
@@ -95,8 +131,15 @@ impl State {
         if x < self.start_rect().right {
             return Hit::Start;
         }
+        if x >= self.showdesk_rect().left {
+            return Hit::ShowDesk;
+        }
         if x >= self.clock_rect().left {
             return Hit::Clock;
+        }
+        if x >= self.tray_left() {
+            let k = ((x - self.tray_left()) / self.px(self.theme.tray_cell).max(1)) as usize;
+            return self.tray_visible().get(k).map_or(Hit::None, |&i| Hit::Tray(i));
         }
         (0..self.tasks.len())
             .find(|&i| {
@@ -122,7 +165,7 @@ pub fn create() -> Option<HWND> {
         let inst = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -167,11 +210,16 @@ pub fn create() -> Option<HWND> {
             theme: &W7_FLAT,
             width: 0,
             height: 0,
+            tray: Vec::new(),
+            desk: Vec::new(),
         };
         ST.with(|c| *c.borrow_mut() = Some(st));
         slog!("bar created shell={shell} dpi={dpi}");
 
         SHELLHOOK.store(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), Ordering::Relaxed);
+        if shell {
+            set_taskman(h);
+        }
         if RegisterShellHookWindow(h) == 0 {
             slog!("RegisterShellHookWindow failed");
         }
@@ -292,7 +340,7 @@ fn paint(s: &State, hdc: HDC) {
             fill(mem, &RECT { left: l, top: tp, right: l + q, bottom: tp + q }, t.start_glyph);
         }
 
-        let limit = s.clock_rect().left;
+        let limit = s.tray_left();
         let ic = s.px(t.icon);
         for (i, task) in s.tasks.iter().enumerate() {
             let r = s.task_rect(i);
@@ -312,6 +360,23 @@ fn paint(s: &State, hdc: HDC) {
                 frame(mem, &b, t.border);
             }
             DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, task.icon, ic, ic, 0, null_mut(), DI_NORMAL);
+        }
+
+        // Notification area.
+        let ti = s.px(t.tray_icon);
+        for (k, &i) in s.tray_visible().iter().enumerate() {
+            let r = s.tray_rect(k);
+            if s.hover == Hit::Tray(i) {
+                fill(mem, &inset(r, s.px(2)), t.hover);
+            }
+            DrawIconEx(mem, r.left + (r.right - r.left - ti) / 2, r.top + (r.bottom - r.top - ti) / 2, s.tray[i].icon, ti, ti, 0, null_mut(), DI_NORMAL);
+        }
+
+        // Show desktop strip with a 1 px separator.
+        let dr = s.showdesk_rect();
+        fill(mem, &RECT { right: dr.left + 1, ..dr }, t.top_line);
+        if s.hover == Hit::ShowDesk {
+            fill(mem, &RECT { left: dr.left + 1, ..dr }, t.hover);
         }
 
         // Clock: time over short date, locale formatted.
@@ -421,8 +486,67 @@ fn start_menu(h: HWND) {
     }
 }
 
+/// Undocumented user32 export; alternative shells call it so the system treats
+/// this window as the task manager window (shell hook delivery, Alt+Tab ordering).
+fn set_taskman(h: HWND) {
+    unsafe {
+        let user32 = LoadLibraryW(wide("user32.dll").as_ptr());
+        if user32.is_null() {
+            return;
+        }
+        if let Some(f) = GetProcAddress(user32, c"SetTaskmanWindow".as_ptr().cast()) {
+            let f: unsafe extern "system" fn(HWND) -> i32 = std::mem::transmute(f);
+            f(h);
+        }
+    }
+}
+
+/// Forward a click to the icon's owner; drop icons whose owner died.
+fn tray_mouse(h: HWND, i: usize, m: u32) {
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut pt) };
+    let dead = with(|s| match s.tray.get(i) {
+        Some(t) if t.alive() => {
+            tray::notify(t, m, pt);
+            false
+        }
+        Some(_) => {
+            s.tray.remove(i);
+            true
+        }
+        None => false,
+    });
+    if dead == Some(true) {
+        unsafe { InvalidateRect(h, null(), 0) };
+    }
+}
+
+/// W7 "Show desktop": minimize all, next click restores what we minimized.
+fn show_desktop() {
+    let Some((restore, all)) = with(|s| (std::mem::take(&mut s.desk), s.tasks.iter().map(|t| t.hwnd).collect::<Vec<_>>())) else {
+        return;
+    };
+    unsafe {
+        if !restore.is_empty() {
+            for w in restore {
+                ShowWindowAsync(w, SW_RESTORE);
+            }
+            return;
+        }
+        let mut done = Vec::new();
+        for w in all {
+            if IsIconic(w) == 0 {
+                ShowWindowAsync(w, SW_MINIMIZE);
+                done.push(w);
+            }
+        }
+        with(|s| s.desk = done);
+    }
+}
+
 fn click(h: HWND, hit: Hit) {
     match hit {
+        Hit::ShowDesk => show_desktop(),
         Hit::Start => start_menu(h),
         Hit::Task(i) => {
             if let Some(Some((t, active))) = with(|s| s.tasks.get(i).map(|t| (t.hwnd, s.active))) {
@@ -508,17 +632,25 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(h, null(), 0);
             return 0;
         }
-        WM_LBUTTONUP => {
-            if let Some(hit) = with(|s| s.hit(lo(lp))) {
-                click(h, hit);
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONUP => {
+            let Some(hit) = with(|s| s.hit(lo(lp))) else { return 0 };
+            match (hit, m) {
+                (Hit::Tray(i), _) => tray_mouse(h, i, m),
+                (_, WM_LBUTTONUP) => click(h, hit),
+                (_, WM_RBUTTONUP) => right_click(h, hit, lo(lp)),
+                _ => {}
             }
             return 0;
         }
-        WM_RBUTTONUP => {
-            if let Some(hit) = with(|s| s.hit(lo(lp))) {
-                right_click(h, hit, lo(lp));
+        WM_COPYDATA => {
+            let cd = &*(lp as *const CopyData);
+            if cd.dw_data != 1 || cd.lp_data.is_null() {
+                return 0; // 0 = AppBar messages (later), 3 = icon rect query (later)
             }
-            return 0;
+            let data = std::slice::from_raw_parts(cd.lp_data, cd.cb_data as usize);
+            let ok = with(|s| tray::handle(&mut s.tray, data)).unwrap_or(false);
+            InvalidateRect(h, null(), 0);
+            return ok as LRESULT;
         }
         WM_TIMER if wp == TIMER_CLOCK => {
             KillTimer(h, TIMER_CLOCK);

@@ -4,6 +4,7 @@
 mod bar;
 mod tasks;
 mod theme;
+mod tray;
 
 use common::{child, slog, Msg, Role};
 

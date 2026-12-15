@@ -44,3 +44,4 @@ Do NOT run `--register` yet: no desktop/wallpaper and no tray yet.
 | date | build | test | result |
 |---|---|---|---|
 | 2026-12-15 | 756735a | T1/T2 (exes started by hand, host adopted them) | pass. host 1.69 MB private / 8.18 MB WS / 14 threads; each stub ~0.5 MB private / 3.9 MB WS / 1 thread |
+| 2026-12-15 | 36e5443 | B1–B10 (user: "looks ok, very fast") | pass. taskbar 2.08 MB private / 16.08 MB WS / 4 threads; host 1.36 MB / 6 threads |
