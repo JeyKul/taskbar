@@ -20,3 +20,6 @@ Found in testing or deferred. Top = next.
 - Start menu: file search, recent items (classic Programs menu done).
 - Multi-monitor bars, auto-hide, task button overflow paging.
 - Host: one WaitForMultipleObjects thread instead of one waiter thread per child.
+
+- Settings: native in-app pages (display, sound, network, personalization, apps...) instead of opening Windows Settings/Control Panel (user request 2026-12-15).
+- Files and Settings: dark mode (with the Aero theme work).
