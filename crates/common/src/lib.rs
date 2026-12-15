@@ -1,0 +1,60 @@
+//! Shared code for all Taskbar processes: IPC protocol, pipes, logging, single-instance.
+
+pub mod child;
+pub mod log;
+pub mod pipe;
+pub mod proto;
+
+pub use proto::{Msg, Role};
+
+use std::path::PathBuf;
+use std::ptr::null;
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
+
+/// NUL-terminated UTF-16.
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+pub fn session_id() -> u32 {
+    let mut s = 0u32;
+    unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut s) };
+    s
+}
+
+/// Pipe names are machine-global, so the session id is part of the name.
+pub fn host_pipe_name() -> String {
+    format!(r"\\.\pipe\taskbar.{}.host", session_id())
+}
+
+/// `%LOCALAPPDATA%\Taskbar`
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Taskbar")
+}
+
+/// Held for the process lifetime; releases the named mutex on drop.
+pub struct Instance(HANDLE);
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Per-session single instance (`Local\Taskbar.<name>`). `None` = another instance runs.
+pub fn single_instance(name: &str) -> Option<Instance> {
+    let w = wide(&format!(r"Local\Taskbar.{name}"));
+    unsafe {
+        let h = CreateMutexW(null(), 0, w.as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return None;
+        }
+        Some(Instance(h))
+    }
+}
