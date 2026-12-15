@@ -89,3 +89,15 @@ Dev mode works for V1–V7. V8 needs shell mode (snapshot, `--register`, Shift-a
 | V9 | `.\mem.ps1` after start menu used + 1 min idle | report tb-taskbar row |
 
 | 2026-12-15 | 3be5605 | start menu RAM (agent, VM) | fresh 2.09 MB; after Programs + Accessories opened 2.32 MB (was +3.0 MB with SHGetFileInfo). Icons visually unchanged |
+
+## fileops (agent-run on VM, 4 vCPU, SATA virtual disk, Defender on)
+Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops copy|move|delete [--threads N] [--overwrite] [--ui] SRC... DST`. IPC: `tb-host --job copy SRC... DST`.
+| date | commit | test | result |
+|---|---|---|---|
+| 2026-12-15 | b1774ce | copy small+big, MD5 compare | 20,001/20,001 identical |
+| 2026-12-15 | fceeb44 | kill CLI mid 2 GB copy, start service | resumed 1 item, identical |
+| 2026-12-15 | fceeb44 | kill CLI after 8,211 small files, start service | resumed 11,808 items, 0 failed, 20,000 identical |
+| 2026-12-15 | fceeb44 | IPC job via tb-host --job | copied, identical |
+| 2026-12-15 | 06d5a1a | benchmark small files (noisy VM) | tb-fileops 8 thr ~3.9-4.4 s; robocopy /MT:8 ~2.8-3.1 s; robocopy single ~6.4-6.6 s |
+| 2026-12-15 | 06d5a1a | benchmark 2 GB file | tb-fileops 1.7-2.2 s; robocopy /MT:8 1.8-2.9 s; single 1.8-2.2 s |
+| 2026-12-15 | af366b1 | progress window | dark theme, graph, sweep, Pause holds (counters frozen), Resume, auto-close at end |

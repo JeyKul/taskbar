@@ -1,6 +1,6 @@
 # Handoff — state on 2026-12-15
 
-Update 2026-12-15 (later): V1–V7/V9 run by agent on VM, wheel bug fixed (a0cb94e). Open: V7 menu actions, V5 red-cross icon, V8 (shell mode), start menu RAM (~9 MB), AppX apps in menu. Local MSVC install fails on VM (cert error 0x80096004); CI builds.
+Update 2026-12-15 (later): VM is dev+test machine (agent installs, runs, tests). Taskbar V1–V7/V9 run, wheel fix, start menu icons -3 MB. fileops built: journal (crash-resume verified), parallel CopyFile2 engine (direct writes, user decision), IPC Job (minor 1) + `tb-host --job`, progress window (Win11 + W7 sweep, pause/cancel). Next: small-file speed gap vs robocopy /MT, conflict prompt, then files (Explorer). Local MSVC install fails (cert error); CI builds.
 
 Read first: `CLAUDE.md` (rules), then `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/BACKLOG.md`, `docs/TESTING.md`.
 
