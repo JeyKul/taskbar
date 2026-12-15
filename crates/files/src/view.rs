@@ -61,6 +61,9 @@ const TIMER_CHANGED: usize = 1;
 const LVM_SETIMAGELIST: u32 = 0x1003;
 const LVM_GETNEXTITEM: u32 = 0x100C;
 const LVM_ENSUREVISIBLE: u32 = 0x1013;
+const LVM_GETITEMRECT: u32 = 0x100E;
+const LVM_SCROLL: u32 = 0x1014;
+const LVM_GETTOPINDEX: u32 = 0x1027;
 const LVM_GETEDITCONTROL: u32 = 0x1018;
 const LVM_GETHEADER: u32 = 0x101F;
 const LVM_SETITEMSTATE: u32 = 0x102B;
@@ -216,6 +219,7 @@ pub struct Win {
     tree_filled: HashSet<isize>,
     show_hidden: bool,
     il: [isize; 3],
+    scroll: std::collections::HashMap<PathBuf, i32>,
 }
 
 pub fn s(dpi: u32, v: i32) -> i32 {
@@ -442,6 +446,9 @@ impl Win {
             }
             return;
         }
+        // Remember where this folder was scrolled to, for Up and Back.
+        let top = send(self.list, LVM_GETTOPINDEX, 0, 0) as i32;
+        self.scroll.insert(self.path.clone(), top);
         if push {
             self.hist.truncate(self.hi + 1);
             if self.hist.last() != Some(&p) {
@@ -577,6 +584,9 @@ impl Win {
             }
         }
         self.apply_view();
+        if let Some(top) = self.scroll.remove(&self.path) {
+            self.scroll_to(top);
+        }
         let keep = std::mem::take(&mut self.keep_sel);
         if let Some(n) = self.rename_after.take() {
             self.select_names(&[n], true);
@@ -584,6 +594,16 @@ impl Win {
             self.select_names(&keep, false);
         }
         unsafe { InvalidateRect(self.h, null(), 0) };
+    }
+
+    fn scroll_to(&self, top: i32) {
+        if top <= 0 {
+            return;
+        }
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 }; // LVIR_BOUNDS
+        send(self.list, LVM_GETITEMRECT, 0, &mut r as *mut _ as isize);
+        let h = (r.bottom - r.top).max(1);
+        send(self.list, LVM_SCROLL, 0, (top * h) as isize);
     }
 
     fn refresh(&mut self) {
@@ -1430,6 +1450,7 @@ pub fn open_window(path: PathBuf) {
             tree_filled: HashSet::new(),
             show_hidden: false,
             il,
+            scroll: Default::default(),
         });
         let wp = Box::into_raw(w);
         SetWindowLongPtrW(h, GWLP_USERDATA, wp as isize);
