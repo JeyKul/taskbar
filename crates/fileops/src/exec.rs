@@ -42,6 +42,12 @@ pub struct Ctl {
     pub done: AtomicU64,
     pub failed: AtomicU64,
     pub skipped: AtomicU64,
+    /// Set by the job before running (progress UI).
+    pub total_bytes: AtomicU64,
+    pub total_items: AtomicU64,
+    /// Job ended (window closes itself).
+    pub finished: AtomicBool,
+    current: Mutex<String>,
 }
 
 impl Ctl {
@@ -62,6 +68,21 @@ impl Ctl {
             }
         }
         !self.cancel.load(Ordering::Relaxed)
+    }
+    pub fn is_paused(&self) -> bool {
+        self.paused.lock().map(|g| *g).unwrap_or(false)
+    }
+    pub fn set_current(&self, name: &str) {
+        if let Ok(mut c) = self.current.lock() {
+            c.clear();
+            c.push_str(name);
+        }
+    }
+    pub fn current(&self) -> String {
+        self.current.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+    pub fn items_done(&self) -> u64 {
+        self.done.load(Ordering::Relaxed) + self.skipped.load(Ordering::Relaxed) + self.failed.load(Ordering::Relaxed)
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -257,6 +278,9 @@ impl Run<'_> {
                 break;
             }
             let it = &self.items[k];
+            if let Some(n) = it.src.file_name() {
+                self.ctl.set_current(&n.to_string_lossy());
+            }
             let out = if it.kind == Kind::Copy { copy_file(it, self.ctl, overwrite) } else { run_one(it, self.o.conflict) };
             match out {
                 Outcome::Done => {

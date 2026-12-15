@@ -9,6 +9,7 @@
 mod exec;
 mod journal;
 mod plan;
+mod ui;
 
 use common::slog;
 use exec::{Conflict, Ctl, Opts};
@@ -16,6 +17,7 @@ use journal::{Journal, Loaded};
 use plan::Op;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 static JOB_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -113,12 +115,14 @@ fn cli(args: &[String]) -> i32 {
     };
     let mut threads = default_threads();
     let mut conflict = Conflict::Skip;
+    let mut show = false;
     let mut paths = Vec::new();
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--threads" => threads = it.next().and_then(|n| n.parse().ok()).unwrap_or(threads).clamp(1, 64),
             "--overwrite" => conflict = Conflict::Overwrite,
+            "--ui" => show = true,
             _ => paths.push(a.clone()),
         }
     }
@@ -134,7 +138,7 @@ fn cli(args: &[String]) -> i32 {
         Some(Err(())) => return 1,
         None => None,
     };
-    match execute(op, &sources, dest.as_deref(), threads, conflict) {
+    match execute(op, &sources, dest.as_deref(), threads, conflict, show) {
         Ok(s) => {
             println!("{}", s.line);
             for e in &s.errors {
@@ -155,15 +159,25 @@ struct Summary {
 }
 
 /// Plan, journal and run one job. Paths must be canonical.
-fn execute(op: Op, sources: &[PathBuf], dest: Option<&Path>, threads: usize, conflict: Conflict) -> Result<Summary, String> {
+fn execute(op: Op, sources: &[PathBuf], dest: Option<&Path>, threads: usize, conflict: Conflict, show: bool) -> Result<Summary, String> {
     let t0 = std::time::Instant::now();
     let plan = plan::build(op, sources, dest, same_volume).map_err(|e| format!("plan: {e}"))?;
     let scan = t0.elapsed();
     let j = Journal::create(&new_journal_path(), &plan.items).map_err(|e| format!("journal: {e}"))?;
-    let ctl = Ctl::default();
+    let ctl = Arc::new(Ctl::default());
+    ctl.total_bytes.store(plan.bytes, Ordering::Relaxed);
+    ctl.total_items.store(plan.items.len() as u64, Ordering::Relaxed);
+    let win = show.then(|| {
+        let (title, sub) = titles(op, sources, dest, &plan);
+        ui::spawn(title, sub, ctl.clone())
+    });
     let pending = vec![true; plan.items.len()];
     let r = exec::run(&plan.items, &pending, &[], &j, &ctl, &Opts { threads, conflict });
     let _ = j.finish();
+    ctl.finished.store(true, Ordering::Relaxed);
+    if let Some(w) = win {
+        let _ = w.join();
+    }
     let secs = (scan + r.elapsed).as_secs_f64().max(1e-6);
     let mb = ctl.bytes.load(Ordering::Relaxed) as f64 / 1048576.0;
     let files = plan.items.iter().filter(|i| i.kind == journal::Kind::Copy).count();
@@ -184,6 +198,24 @@ fn execute(op: Op, sources: &[PathBuf], dest: Option<&Path>, threads: usize, con
     );
     let errors = r.errors.iter().take(10).map(|(i, code)| format!("error {code}: {}", plan.items[*i].src.display())).collect();
     Ok(Summary { line, errors })
+}
+
+/// Window texts, W7/11 style: "Copying 20,101 items" / "from small to out".
+fn titles(op: Op, sources: &[PathBuf], dest: Option<&Path>, plan: &plan::Plan) -> (String, String) {
+    let files = plan.items.iter().filter(|i| matches!(i.kind, journal::Kind::Copy | journal::Kind::Rename | journal::Kind::DelFile)).count().max(sources.len());
+    let verb = match op {
+        Op::Copy => "Copying",
+        Op::Move => "Moving",
+        Op::Delete => "Deleting",
+    };
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string());
+    let from = if sources.len() == 1 { name(&sources[0]) } else { sources[0].parent().map(name).unwrap_or_default() };
+    let title = format!("{verb} {} item{}", ui::fmt_count(files as u64), if files == 1 { "" } else { "s" });
+    let sub = match dest {
+        Some(d) => format!("from {from} to {}", name(d)),
+        None => format!("from {from}"),
+    };
+    (title, sub)
 }
 
 /// Validate an IPC job (untrusted input) into canonical paths.
@@ -226,7 +258,7 @@ fn main() {
             match validate_job(op, conflict, &sources, &dest) {
                 // One thread per job; the progress window will attach to it.
                 Ok((op, conflict, sources, dest)) => {
-                    std::thread::spawn(move || match execute(op, &sources, dest.as_deref(), default_threads(), conflict) {
+                    std::thread::spawn(move || match execute(op, &sources, dest.as_deref(), default_threads(), conflict, true) {
                         Ok(s) => {
                             slog!("job {}", s.line);
                             for e in s.errors {

@@ -1,0 +1,556 @@
+//! Progress window of one job. Windows 11 look (DWM rounded corners, light/dark title
+//! bar and colors) with the W10/11 live speed graph, plus the W7-style light sweep on
+//! the progress bar. Custom GDI drawing, double-buffered, DPI aware.
+//! Runs on its own thread; reads the job's `Ctl` counters, never blocks the copy.
+
+use crate::exec::Ctl;
+use common::wide;
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Once};
+use std::time::Instant;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, GradientFill, InvalidateRect, LineTo, MoveToEx, Polygon,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, GRADIENT_FILL_RECT_H, GRADIENT_RECT, HDC, HFONT, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID,
+    SRCCOPY, TRANSPARENT, TRIVERTEX,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows_sys::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, MSG,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
+};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER: usize = 1;
+/// Animation frame (W7 sweep); counters are sampled every SAMPLE_EVERY frames.
+const FRAME_MS: u32 = 33;
+const SAMPLE_EVERY: u32 = 8;
+const W: i32 = 480;
+const H: i32 = 284;
+const PAD: i32 = 20;
+
+/// COLORREF from 0xRRGGBB.
+const fn rgb(c: u32) -> u32 {
+    ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
+}
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |s: u32| -> u32 {
+        let (x, y) = (((a >> s) & 0xFF) as f32, ((b >> s) & 0xFF) as f32);
+        ((x + (y - x) * t).round() as u32) << s
+    };
+    ch(0) | ch(8) | ch(16)
+}
+
+struct Theme {
+    dark: bool,
+    bg: u32,
+    text: u32,
+    sub: u32,
+    line: u32,
+    hover: u32,
+    accent: u32,
+}
+
+fn apps_dark() -> bool {
+    let (k, v) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("AppsUseLightTheme"));
+    let mut d: u32 = 1;
+    let mut n = size_of::<u32>() as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut d as *mut u32 as _, &mut n) };
+    r == 0 && d == 0
+}
+
+fn theme() -> Theme {
+    if apps_dark() {
+        Theme { dark: true, bg: rgb(0x202020), text: rgb(0xFFFFFF), sub: rgb(0xC5C5C5), line: rgb(0x3A3A3A), hover: rgb(0x2D2D2D), accent: rgb(0x60CDFF) }
+    } else {
+        Theme { dark: false, bg: rgb(0xF3F3F3), text: rgb(0x1A1A1A), sub: rgb(0x5F5F5F), line: rgb(0xE0E0E0), hover: rgb(0xE6E6E6), accent: rgb(0x005FB8) }
+    }
+}
+
+const PAUSED: u32 = rgb(0xE8B000);
+const ERROR: u32 = rgb(0xC42B1C);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Btn {
+    Pause,
+    Cancel,
+}
+
+struct State {
+    ctl: Arc<Ctl>,
+    title: Vec<u16>,
+    sub: Vec<u16>,
+    theme: Theme,
+    dpi: u32,
+    fonts: [HFONT; 4], // title, body, strong, icons
+    /// (progress 0..1, bytes/s) per sample: the graph is laid out by progress like W10/11.
+    samples: Vec<(f32, f32)>,
+    last_bytes: u64,
+    last_t: Instant,
+    start: Instant,
+    speed: f64,
+    eta: Option<f64>,
+    frame: u32,
+    hot: Option<Btn>,
+    tracking: bool,
+    last_pct: i32,
+}
+
+impl State {
+    fn s(&self, v: i32) -> i32 {
+        v * self.dpi as i32 / 96
+    }
+
+    fn progress(&self) -> f32 {
+        let (tb, ti) = (self.ctl.total_bytes.load(Ordering::Relaxed), self.ctl.total_items.load(Ordering::Relaxed));
+        // Bytes describe big copies; item counts describe deletes, renames and tiny files.
+        let fb = if tb >= 1 << 20 { Some(self.ctl.bytes.load(Ordering::Relaxed) as f32 / tb as f32) } else { None };
+        let fi = if ti > 0 { self.ctl.items_done() as f32 / ti as f32 } else { 0.0 };
+        fb.map_or(fi, |b| b.max(0.0)).clamp(0.0, 1.0)
+    }
+
+    fn sample(&mut self) {
+        let now = Instant::now();
+        let b = self.ctl.bytes.load(Ordering::Relaxed);
+        let dt = now.duration_since(self.last_t).as_secs_f64().max(1e-3);
+        let inst = b.saturating_sub(self.last_bytes) as f64 / dt;
+        (self.last_bytes, self.last_t) = (b, now);
+        if self.ctl.is_paused() {
+            return;
+        }
+        self.speed = if self.samples.is_empty() { inst } else { self.speed * 0.7 + inst * 0.3 };
+        let p = self.progress();
+        self.samples.push((p, self.speed as f32));
+        if self.samples.len() > 4096 {
+            self.samples.drain(..2048);
+        }
+        let el = self.start.elapsed().as_secs_f64();
+        if p > 0.01 {
+            let raw = el * (1.0 - p as f64) / p as f64;
+            self.eta = Some(self.eta.map_or(raw, |e| e * 0.8 + raw * 0.2));
+        }
+    }
+
+    fn btn_rect(&self, b: Btn, client_w: i32) -> RECT {
+        let (sz, gap) = (self.s(32), self.s(4));
+        let right = client_w - self.s(PAD) - if b == Btn::Pause { sz + gap } else { 0 };
+        let top = self.s(64);
+        RECT { left: right - sz, top, right, bottom: top + sz }
+    }
+}
+
+fn fonts(dpi: u32) -> [HFONT; 4] {
+    let f = |px: i32, weight: i32, face: &str| {
+        let w = wide(face);
+        unsafe { CreateFontW(-(px * dpi as i32 / 96), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w.as_ptr()) }
+    };
+    [f(17, 600, "Segoe UI"), f(12, 400, "Segoe UI"), f(13, 600, "Segoe UI"), f(16, 400, "Segoe Fluent Icons")]
+}
+
+fn free_fonts(f: &[HFONT; 4]) {
+    for &h in f {
+        unsafe { DeleteObject(h) };
+    }
+}
+
+pub fn fmt_count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn fmt_bytes(b: f64) -> String {
+    const U: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{} {}", v as u64, U[0])
+    } else if v < 10.0 {
+        format!("{v:.1} {}", U[i])
+    } else {
+        format!("{v:.0} {}", U[i])
+    }
+}
+
+fn fmt_eta(s: f64) -> String {
+    let s = s.round() as u64;
+    match s {
+        0..=4 => "A few seconds".into(),
+        5..=59 => format!("About {s} seconds"),
+        60..=119 => "About 1 minute".into(),
+        120..=3599 => format!("About {} minutes", s / 60),
+        _ => format!("About {} hours {} minutes", s / 3600, (s % 3600) / 60),
+    }
+}
+
+unsafe fn text(dc: HDC, font: HFONT, color: u32, s: &str, mut r: RECT, flags: u32) {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    SelectObject(dc, font);
+    SetTextColor(dc, color);
+    DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, flags | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+unsafe fn fill(dc: HDC, r: RECT, c: u32) {
+    let b = CreateSolidBrush(c);
+    FillRect(dc, &r, b);
+    DeleteObject(b);
+}
+
+unsafe fn round_rect(dc: HDC, r: RECT, rad: i32, fill_c: Option<u32>, pen_c: Option<u32>) {
+    let b = fill_c.map(|c| CreateSolidBrush(c));
+    let p = pen_c.map(|c| CreatePen(PS_SOLID, 1, c));
+    let ob = SelectObject(dc, b.unwrap_or(GetStockObject(NULL_BRUSH)));
+    let op = SelectObject(dc, p.unwrap_or(GetStockObject(NULL_PEN)));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    if let Some(b) = b {
+        DeleteObject(b);
+    }
+    if let Some(p) = p {
+        DeleteObject(p);
+    }
+}
+
+fn vertex(x: i32, y: i32, c: u32) -> TRIVERTEX {
+    let ch = |s: u32| (((c >> s) & 0xFF) as u16) << 8;
+    TRIVERTEX { x, y, Red: ch(0), Green: ch(8), Blue: ch(16), Alpha: 0 }
+}
+
+/// Horizontal gradient a -> b over r.
+unsafe fn hgrad(dc: HDC, r: RECT, a: u32, b: u32) {
+    if r.right <= r.left {
+        return;
+    }
+    let v = [vertex(r.left, r.top, a), vertex(r.right, r.bottom, b)];
+    let m = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
+    GradientFill(dc, v.as_ptr(), 2, &m as *const GRADIENT_RECT as _, 1, GRADIENT_FILL_RECT_H);
+}
+
+unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
+    let t = &st.theme;
+    let s = |v| st.s(v);
+    fill(dc, RECT { left: 0, top: 0, right: cw, bottom: ch }, t.bg);
+    SetBkMode(dc, TRANSPARENT as _);
+    let (l, r) = (s(PAD), cw - s(PAD));
+    let line = |top: i32, hgt: i32| RECT { left: l, top: s(top), right: r, bottom: s(top + hgt) };
+
+    // Header
+    let mut hr = line(14, 26);
+    hr.right = r - s(76);
+    text(dc, st.fonts[0], t.text, &String::from_utf16_lossy(&st.title), hr, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+    let mut sr = line(40, 18);
+    sr.right = r - s(76);
+    text(dc, st.fonts[1], t.sub, &String::from_utf16_lossy(&st.sub), sr, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+
+    let p = st.progress();
+    let paused = st.ctl.is_paused();
+    let errors = st.ctl.failed.load(Ordering::Relaxed) > 0;
+    let state_c = if paused { PAUSED } else if errors { ERROR } else { t.accent };
+    let status = if paused { format!("Paused - {}% complete", (p * 100.0) as i32) } else { format!("{}% complete", (p * 100.0) as i32) };
+    text(dc, st.fonts[2], t.text, &status, line(66, 28), DT_LEFT | DT_VCENTER);
+
+    // Buttons: pause/resume + cancel (Segoe Fluent Icons glyphs).
+    for b in [Btn::Pause, Btn::Cancel] {
+        let br = st.btn_rect(b, cw);
+        if st.hot == Some(b) {
+            round_rect(dc, br, s(8), Some(t.hover), None);
+        }
+        let g = match b {
+            Btn::Pause if paused => "\u{E768}",
+            Btn::Pause => "\u{E769}",
+            Btn::Cancel => "\u{E711}",
+        };
+        text(dc, st.fonts[3], t.text, g, br, 0x1 /* DT_CENTER */ | DT_VCENTER);
+    }
+
+    // Speed graph (W10/11): x = progress, y = speed. Done part tinted, area filled.
+    let g = line(104, 84);
+    let gw = (g.right - g.left).max(1);
+    let gh = g.bottom - g.top;
+    let px = g.left + (gw as f32 * p) as i32;
+    fill(dc, RECT { right: px, ..g }, mix(state_c, t.bg, 0.86));
+    let max = st.samples.iter().map(|x| x.1).fold(1.0f32, f32::max) * 1.15;
+    if st.samples.len() > 1 {
+        let mut pts: Vec<POINT> = Vec::with_capacity(st.samples.len() + 2);
+        pts.push(POINT { x: g.left, y: g.bottom });
+        for &(sp, v) in &st.samples {
+            pts.push(POINT { x: g.left + (gw as f32 * sp) as i32, y: g.bottom - (gh as f32 * (v / max)) as i32 });
+        }
+        pts.push(POINT { x: pts[pts.len() - 1].x, y: g.bottom });
+        let b = CreateSolidBrush(mix(state_c, t.bg, 0.55));
+        let pn = CreatePen(PS_SOLID, s(1).max(1), state_c);
+        let (ob, op) = (SelectObject(dc, b), SelectObject(dc, pn));
+        Polygon(dc, pts.as_ptr(), pts.len() as i32);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(b);
+        DeleteObject(pn);
+        // Current speed: dotted line + label.
+        if !paused && st.speed > 0.0 {
+            let y = g.bottom - (gh as f32 * (st.speed as f32 / max)) as i32;
+            let pn = CreatePen(PS_DOT, 1, t.text);
+            let op = SelectObject(dc, pn);
+            MoveToEx(dc, g.left, y, null_mut());
+            LineTo(dc, g.right, y);
+            SelectObject(dc, op);
+            DeleteObject(pn);
+            let lr = RECT { left: g.left, top: y - s(18), right: g.right - s(4), bottom: y - s(2) };
+            text(dc, st.fonts[1], t.text, &format!("Speed: {}/s", fmt_bytes(st.speed)), lr, DT_RIGHT | DT_VCENTER);
+        }
+    }
+    round_rect(dc, RECT { right: g.right + 1, bottom: g.bottom + 1, ..g }, s(6), None, Some(t.line));
+
+    // Progress bar with the W7 light sweep across the filled part.
+    let bar = RECT { left: l, top: s(196), right: r, bottom: s(200) };
+    round_rect(dc, bar, s(4), Some(t.line), None);
+    let fr = RECT { right: l + ((r - l) as f32 * p) as i32, ..bar };
+    if fr.right > fr.left {
+        round_rect(dc, RECT { right: fr.right + 1, bottom: fr.bottom + 1, ..fr }, s(4), Some(state_c), None);
+        if !paused {
+            let fw = fr.right - fr.left;
+            let hl = (s(120)).min(fw);
+            let period = 60u32; // frames per sweep (~2 s)
+            let x = fr.left - hl + ((fw + hl) as f32 * (st.frame % period) as f32 / period as f32) as i32;
+            let glow = mix(state_c, rgb(0xFFFFFF), if t.dark { 0.45 } else { 0.6 });
+            let mid = x + hl / 2;
+            hgrad(dc, RECT { left: x.max(fr.left), top: fr.top, right: mid.clamp(fr.left, fr.right), bottom: fr.bottom }, state_c, glow);
+            hgrad(dc, RECT { left: mid.clamp(fr.left, fr.right), top: fr.top, right: (x + hl).min(fr.right), bottom: fr.bottom }, glow, state_c);
+        }
+    }
+
+    // Details.
+    let tb = st.ctl.total_bytes.load(Ordering::Relaxed);
+    let ti = st.ctl.total_items.load(Ordering::Relaxed);
+    let left_items = ti.saturating_sub(st.ctl.items_done());
+    let left_bytes = tb.saturating_sub(st.ctl.bytes.load(Ordering::Relaxed));
+    let eta = if paused { "Paused".to_string() } else { st.eta.map_or("Calculating...".into(), fmt_eta) };
+    let fails = st.ctl.failed.load(Ordering::Relaxed);
+    let rows = [
+        ("Name:", st.ctl.current()),
+        ("Time remaining:", eta),
+        ("Items remaining:", format!("{} ({})", fmt_count(left_items), fmt_bytes(left_bytes as f64))),
+        ("Problems:", if fails == 0 { "None".into() } else { format!("{} item(s) could not be processed", fmt_count(fails)) }),
+    ];
+    for (i, (k, v)) in rows.iter().enumerate() {
+        let top = 212 + i as i32 * 17;
+        let kr = RECT { left: l, top: s(top), right: l + s(110), bottom: s(top + 17) };
+        text(dc, st.fonts[1], t.sub, k, kr, DT_LEFT | DT_VCENTER);
+        let vr = RECT { left: l + s(112), top: s(top), right: r, bottom: s(top + 17) };
+        let c = if i == 3 && fails > 0 { ERROR } else { t.text };
+        text(dc, st.fonts[1], c, v, vr, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+    }
+}
+
+unsafe fn state<'a>(h: HWND) -> Option<&'a mut State> {
+    (GetWindowLongPtrW(h, GWLP_USERDATA) as *mut State).as_mut()
+}
+
+fn hit(st: &State, h: HWND, lp: LPARAM) -> Option<Btn> {
+    let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+    let mut rc: RECT = unsafe { zeroed() };
+    unsafe { GetClientRect(h, &mut rc) };
+    [Btn::Pause, Btn::Cancel].into_iter().find(|&b| {
+        let r = st.btn_rect(b, rc.right);
+        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    })
+}
+
+unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m == WM_NCCREATE {
+        let cs = &*(lp as *const CREATESTRUCTW);
+        SetWindowLongPtrW(h, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return DefWindowProcW(h, m, wp, lp);
+    }
+    let Some(st) = state(h) else { return DefWindowProcW(h, m, wp, lp) };
+    match m {
+        WM_TIMER if wp == TIMER => {
+            st.frame = st.frame.wrapping_add(1);
+            if st.frame % SAMPLE_EVERY == 0 {
+                st.sample();
+                let pct = (st.progress() * 100.0) as i32;
+                if pct != st.last_pct {
+                    st.last_pct = pct;
+                    let t = wide(&format!("{pct}% complete"));
+                    SetWindowTextW(h, t.as_ptr());
+                }
+            }
+            if st.ctl.finished.load(Ordering::Relaxed) {
+                DestroyWindow(h);
+                return 0;
+            }
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            let mut rc: RECT = zeroed();
+            GetClientRect(h, &mut rc);
+            let mem = CreateCompatibleDC(dc);
+            let bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+            if !mem.is_null() && !bmp.is_null() {
+                let ob = SelectObject(mem, bmp);
+                paint(st, mem, rc.right, rc.bottom);
+                BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, ob);
+            }
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            EndPaint(h, &ps);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE => {
+            if !st.tracking {
+                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                st.tracking = TrackMouseEvent(&mut t) != 0;
+            }
+            st.hot = hit(st, h, lp);
+            0
+        }
+        WM_MOUSELEAVE => {
+            st.tracking = false;
+            st.hot = None;
+            0
+        }
+        WM_LBUTTONUP => {
+            match hit(st, h, lp) {
+                Some(Btn::Pause) => st.ctl.set_paused(!st.ctl.is_paused()),
+                Some(Btn::Cancel) => st.ctl.cancel(),
+                None => {}
+            }
+            0
+        }
+        // Closing the window cancels the job, like Explorer.
+        WM_CLOSE => {
+            st.ctl.cancel();
+            0
+        }
+        WM_DPICHANGED => {
+            st.dpi = ((wp >> 16) & 0xFFFF) as u32;
+            free_fonts(&st.fonts);
+            st.fonts = fonts(st.dpi);
+            let r = &*(lp as *const RECT);
+            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            0
+        }
+        WM_DESTROY => {
+            SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+            free_fonts(&st.fonts);
+            drop(Box::from_raw(st as *mut State));
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(h, m, wp, lp),
+    }
+}
+
+static REGISTER: Once = Once::new();
+const CLASS: &str = "TaskbarFileOpsProgress";
+
+/// Show the window on a new thread. It closes itself when `ctl.finished` is set.
+pub fn spawn(title: String, sub: String, ctl: Arc<Ctl>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || unsafe {
+        let hinst = GetModuleHandleW(null());
+        let cls = wide(CLASS);
+        REGISTER.call_once(|| {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wndproc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: null_mut(),
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: cls.as_ptr(),
+                hIconSm: null_mut(),
+            };
+            RegisterClassExW(&wc);
+        });
+        let dpi = GetDpiForSystem().max(96);
+        let st = Box::new(State {
+            ctl,
+            title: title.encode_utf16().collect(),
+            sub: sub.encode_utf16().collect(),
+            theme: theme(),
+            dpi,
+            fonts: fonts(dpi),
+            samples: Vec::new(),
+            last_bytes: 0,
+            last_t: Instant::now(),
+            start: Instant::now(),
+            speed: 0.0,
+            eta: None,
+            frame: 0,
+            hot: None,
+            tracking: false,
+            last_pct: -1,
+        });
+        let dark = st.theme.dark;
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let mut r = RECT { left: 0, top: 0, right: W * dpi as i32 / 96, bottom: H * dpi as i32 / 96 };
+        AdjustWindowRectExForDpi(&mut r, style, 0, 0, dpi);
+        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
+        let mut wa: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as _, 0);
+        let (x, y) = (wa.left + (wa.right - wa.left - ww) / 2, wa.top + (wa.bottom - wa.top - wh) / 2);
+        let t = wide("0% complete");
+        let raw = Box::into_raw(st);
+        let h = CreateWindowExW(0, cls.as_ptr(), t.as_ptr(), style, x, y, ww, wh, null_mut(), null_mut(), hinst, raw as _);
+        if h.is_null() {
+            let st = Box::from_raw(raw);
+            free_fonts(&st.fonts);
+            return;
+        }
+        // Window may have been created on another monitor DPI: re-read.
+        let wdpi = GetDpiForWindow(h);
+        if wdpi != 0 && wdpi != dpi {
+            if let Some(st) = state(h) {
+                st.dpi = wdpi;
+                free_fonts(&st.fonts);
+                st.fonts = fonts(wdpi);
+            }
+        }
+        let on: i32 = i32::from(dark);
+        DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &on as *const i32 as _, 4);
+        let round: i32 = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const i32 as _, 4);
+        ShowWindow(h, SW_SHOWNORMAL);
+        SetTimer(h, TIMER, FRAME_MS, None);
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    })
+}
