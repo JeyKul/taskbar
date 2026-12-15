@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM};
 use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_LONGDATE, DATE_SHORTDATE, TIME_NOSECONDS};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+    BeginPaint, BitBlt, ClientToScreen, ScreenToClient, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, InvalidateRect, SelectObject, SetBkMode,
     SetTextColor, DT_BOTTOM, DT_CENTER, DT_SINGLELINE, DT_TOP, HDC, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
@@ -43,7 +43,7 @@ use crate::tray::{self, TrayIcon};
 use crate::{startmenu, sys, tip, volume};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, ScreenToClient, ShowWindowAsync, CS_DBLCLKS, HMENU, WM_COPYDATA, WM_DRAWITEM, WM_LBUTTONDBLCLK,
+    GetCursorPos, ShowWindowAsync, CS_DBLCLKS, HMENU, WM_COPYDATA, WM_DRAWITEM, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
 };
 
