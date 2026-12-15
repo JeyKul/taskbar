@@ -712,6 +712,7 @@ fn popup(h: HWND, items: &[(usize, &str)], x: i32) -> usize {
                 AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
             }
         }
+        common::menuicon::apply(menu);
         let cmd = track(h, menu, x);
         DestroyMenu(menu);
         cmd

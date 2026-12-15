@@ -855,7 +855,7 @@ impl Win {
             }
             ctx::Action::Delete => self.delete(ext),
             ctx::Action::Rename => self.rename_focused(),
-            ctx::Action::None => {}
+            ctx::Action::None | ctx::Action::Extra(_) => {}
         }
     }
 

@@ -113,3 +113,11 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | 23068b8 | tb-files: open C:\Users\admin, double-click into code\taskbar, Back | Tree (Favorites/Libraries/Computer), breadcrumbs, folders-first sort, types, sizes, item count all shown; Back returns to code. Context menu, rename, paste, conflict flow not yet clicked through |
 | 2026-12-15 | 27758b7 | tb-settings: Home, category page, search | Home card shows name, QEMU model, Windows 11 Pro for Workstations 25H2 build 26200.6584, i7-13700K 4 threads, 7.9 GB RAM, VirtIO GPU, 99.4 of 128 GB free, uptime; 9 tiles with counts. Network page lists 10 items; "mouse" finds 3 across categories. Launching items not clicked |
 | 2026-12-15 | 27758b7 | tb-files: scroll System32, open a subfolder, Alt+Up | Same scroll position, previous folder selected |
+
+| date | commit | what | result |
+|---|---|---|---|
+| 2026-12-15 | (this) | shell mode installed at C:\tb (`--register`) | taskbar + desktop up; Explorer may auto-restart until next sign-in (Winlogon restarts the shell it started) |
+| 2026-12-15 | (this) | pinned + running merged (Claude Store app via alias reparse data) | pass |
+| 2026-12-15 | (this) | network glyph: Ethernet in VM | pass (Wi-Fi arcs untested: no Wi-Fi adapter in VM) |
+| 2026-12-15 | (this) | desktop: menu icons, Show icon names, per-icon Hide name, drag image | pass |
+| 2026-12-15 | (this) | tray: hide by dragging off bar, chevron popup, drag back | pass |

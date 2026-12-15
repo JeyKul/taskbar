@@ -840,6 +840,7 @@ fn popup(h: HWND, items: &[(usize, &str)]) -> usize {
         }
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
+        common::menuicon::apply(m);
         let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, null());
         DestroyMenu(m);
         c.max(0) as usize

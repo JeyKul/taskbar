@@ -30,7 +30,7 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APAR
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
-use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, LVITEMW, NMHDR, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN};
+use windows_sys::Win32::UI::Controls::{ImageList_BeginDrag, ImageList_Destroy, ImageList_DragEnter, ImageList_DragLeave, ImageList_DragMove, ImageList_EndDrag, ImageList_Merge, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, LVITEMW, NMHDR, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::Shell::{
     SHEmptyRecycleBinW, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderIDList, SHGetKnownFolderPath, ShellExecuteW, FOLDERID_ComputerFolder,
@@ -111,6 +111,11 @@ struct St {
     dirs: Vec<PathBuf>,
     small: bool,
     auto: bool,
+    /// Show icon names at all, and the icons whose name is hidden anyway.
+    names: bool,
+    nonames: std::collections::HashSet<String>,
+    /// Drag image while moving icons.
+    drag_img: isize,
     /// Items being moved: (item, offset from the cursor), and the start point.
     moving: Option<(Vec<(usize, POINT)>, POINT)>,
     /// A new folder: its name (to start renaming) and where it goes.
@@ -281,7 +286,8 @@ impl St {
         let mut next = 0i32;
         for (i, it) in self.items.iter().enumerate() {
             let (icon, overlay) = icon_of(it);
-            let text = wide(&it.name);
+            let label = if self.names && !self.nonames.contains(&it.name) { it.name.as_str() } else { "" };
+            let text = wide(label);
             let mut lv: LVITEMW = unsafe { zeroed() };
             lv.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM | LVIF_STATE;
             lv.iItem = i as i32;
@@ -370,6 +376,7 @@ fn popup(h: HWND, items: &[(usize, &str, bool)], x: i32, y: i32) -> usize {
                 AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, wide(t).as_ptr());
             }
         }
+        common::menuicon::apply(m);
         SetForegroundWindow(GetAncestor(h, GA_ROOT));
         let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, h, null());
         DestroyMenu(m);
@@ -384,8 +391,16 @@ fn exec(t: &str) {
 }
 
 fn background_menu(h: HWND, x: i32, y: i32) {
-    let Some((small, auto, list)) = with(|s| (s.small, s.auto, s.list)) else { return };
-    let mut items: Vec<(usize, &str, bool)> = vec![(1, "Medium icons", !small), (2, "Small icons", small), (3, "Auto arrange icons", auto), (0, "", false), (5, "Refresh", false), (0, "", false)];
+    let Some((small, auto, names, list)) = with(|s| (s.small, s.auto, s.names, s.list)) else { return };
+    let mut items: Vec<(usize, &str, bool)> = vec![
+        (1, "Medium icons", !small),
+        (2, "Small icons", small),
+        (3, "Auto arrange icons", auto),
+        (4, "Show icon names", names),
+        (0, "", false),
+        (5, "Refresh", false),
+        (0, "", false),
+    ];
     if ops::can_paste() {
         items.push((6, "Paste", false));
     }
@@ -396,6 +411,7 @@ fn background_menu(h: HWND, x: i32, y: i32) {
                 s.small = c == 2;
                 s.set_icons();
                 s.reload();
+                s.save_settings();
             });
         }
         3 => {
@@ -406,6 +422,14 @@ fn background_menu(h: HWND, x: i32, y: i32) {
                 unsafe { SetWindowLongW(s.list, GWL_STYLE, st as i32) };
                 s.reload();
                 s.save_layout();
+                s.save_settings();
+            });
+        }
+        4 => {
+            with(|s| {
+                s.names = !s.names;
+                s.reload();
+                s.save_settings();
             });
         }
         5 => {
@@ -434,21 +458,26 @@ fn background_menu(h: HWND, x: i32, y: i32) {
 }
 
 fn item_menu(h: HWND, x: i32, y: i32) {
-    let Some((sel, first, paths, list)) = with(|s| {
+    let Some((sel, first, paths, list, hidden)) = with(|s| {
         let sel = s.selected();
         let first = sel.first().map(|&i| (s.items[i].special, s.items[i].path.clone()));
-        (sel, first, s.sel_paths(), s.list)
+        // Name toggle state of the selection: hidden if all selected names are hidden.
+        let hidden = !sel.is_empty() && sel.iter().all(|&i| s.nonames.contains(&s.items[i].name));
+        (sel, first, s.sel_paths(), s.list, hidden)
     }) else {
         return;
     };
+    let name_item = if hidden { "Show name" } else { "Hide name" };
     if let (1, Some((special, path))) = (sel.len(), &first) {
         if *special != Special::No {
             let mut items = vec![(1, "Open", false)];
             if *special == Special::Recycle {
                 items.push((2, "Empty Recycle Bin", false));
             }
+            items.extend([(0, "", false), (3, name_item, false)]);
             match popup(h, &items, x, y) {
                 1 => open_item(*special, path, h),
+                3 => toggle_names(&sel, hidden),
                 2 => unsafe {
                     SHEmptyRecycleBinW(h, null(), 0);
                 },
@@ -461,7 +490,8 @@ fn item_menu(h: HWND, x: i32, y: i32) {
         return;
     }
     let ext = unsafe { GetKeyState(0x10) } < 0;
-    match ctx::show(h as isize, &paths, x, y, ext) {
+    match ctx::show_with(h as isize, &paths, x, y, ext, &[(1, name_item)]) {
+        ctx::Action::Extra(1) => toggle_names(&sel, hidden),
         ctx::Action::Cut => ops::set_clipboard(h, &paths, true),
         ctx::Action::Copy => ops::set_clipboard(h, &paths, false),
         ctx::Action::Paste => {
@@ -473,8 +503,24 @@ fn item_menu(h: HWND, x: i32, y: i32) {
         ctx::Action::Rename => {
             send(list, LVM_EDITLABELW, sel[0], 0);
         }
-        ctx::Action::None => {}
+        _ => {}
     }
+}
+
+/// Show or hide the names of the selected icons (`show` = they are hidden now).
+fn toggle_names(sel: &[usize], show: bool) {
+    with(|s| {
+        for &i in sel {
+            let n = s.items[i].name.clone();
+            if show {
+                s.nonames.remove(&n);
+            } else {
+                s.nonames.insert(n);
+            }
+        }
+        s.reload();
+        s.save_settings();
+    });
 }
 
 fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
@@ -509,15 +555,19 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
         LVN_BEGINDRAG => {
             // Move icons: remember each selected item's offset from the cursor.
             let nl = unsafe { &*(lp as *const NMLISTVIEW) };
+            let start = nl.ptAction;
             with(|s| {
-                let start = nl.ptAction;
                 let v = s.selected().into_iter().map(|i| {
                     let (x, y) = s.item_pos(i);
                     (i, POINT { x: x - start.x, y: y - start.y })
                 });
                 s.moving = Some((v.collect(), start));
+                s.drag_img = drag_image(s);
             });
-            unsafe { SetCapture(h) };
+            unsafe {
+                SetCapture(h);
+                ImageList_DragEnter(h, start.x, start.y);
+            }
             Some(0)
         }
         LVN_KEYDOWN => {
@@ -555,11 +605,20 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
         }
         LVN_BEGINLABELEDITW => {
             let di = unsafe { &*(lp as *const NMLVDISPINFOW) };
-            let Some((special, path, list)) = with(|s| s.items.get(di.item.iItem as usize).map(|it| (it.special, it.path.clone(), s.list))).flatten() else {
+            let Some((special, path, list, name, hidden)) = with(|s| {
+                s.items.get(di.item.iItem as usize).map(|it| (it.special, it.path.clone(), s.list, it.name.clone(), !s.names || s.nonames.contains(&it.name)))
+            })
+            .flatten() else {
                 return Some(1);
             };
             if special != Special::No {
                 return Some(1);
+            }
+            if hidden {
+                // The label is empty: edit the real name.
+                let ed = send(list, LVM_GETEDITCONTROL, 0, 0) as HWND;
+                let w = wide(&name);
+                unsafe { SetWindowTextW(ed, w.as_ptr()) };
             }
             // Select the name without the extension, like Explorer.
             let shown_ext = !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"));
@@ -596,16 +655,23 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
                     }
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                    with(|s| {
+                    let keep_hidden = with(|s| {
                         s.pos.remove(&old);
                         s.pos.insert(shown_name.clone(), at);
+                        let hidden = s.nonames.remove(&old);
+                        if hidden {
+                            s.nonames.insert(shown_name.clone());
+                            s.save_settings();
+                        }
                         if let Some(it) = s.items.get_mut(idx) {
                             it.name = shown_name;
                             it.path = to;
                         }
                         s.save_layout();
+                        hidden || !s.names
                     });
-                    Some(1)
+                    // 1 = take the typed text as the label; not when names are hidden.
+                    Some(if keep_hidden == Some(true) { 0 } else { 1 })
                 }
                 Err(e) => {
                     let (m, t) = (wide(&e), wide("Rename"));
@@ -652,12 +718,18 @@ unsafe extern "system" fn view_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_LBUTTONUP if with(|s| s.moving.is_some()) == Some(true) => {
             let x = (lp & 0xFFFF) as i16 as i32;
             let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            end_drag_image(h);
             finish_move(x, y);
             ReleaseCapture();
             return 0;
         }
         WM_CAPTURECHANGED => {
+            end_drag_image(h);
             with(|s| s.moving = None);
+        }
+        WM_MOUSEMOVE if with(|s| s.drag_img != 0) == Some(true) => {
+            ImageList_DragMove((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            return 0;
         }
         WM_TIMER if wp == TIMER_RELOAD => {
             KillTimer(h, TIMER_RELOAD);
@@ -879,7 +951,26 @@ fn main() {
         send(list, LVM_SETTEXTBKCOLOR, 0, CLR_NONE);
         send(list, LVM_SETTEXTCOLOR, 0, 0x00FF_FFFF);
         let dirs: Vec<PathBuf> = [known(&FOLDERID_Desktop), known(&FOLDERID_PublicDesktop)].into_iter().flatten().collect();
-        ST.with(|c| *c.borrow_mut() = Some(St { list, items: Vec::new(), pos: load_layout(), dirs: dirs.clone(), small: false, auto: false, moving: None, pending: None }));
+        let cfg = Settings::load();
+        ST.with(|c| {
+            *c.borrow_mut() = Some(St {
+                list,
+                items: Vec::new(),
+                pos: load_layout(),
+                dirs: dirs.clone(),
+                small: cfg.small,
+                auto: cfg.auto,
+                names: cfg.names,
+                nonames: cfg.nonames,
+                drag_img: 0,
+                moving: None,
+                pending: None,
+            })
+        });
+        if cfg.auto {
+            let st = GetWindowLongW(list, GWL_STYLE) as u32 | LVS_AUTOARRANGE;
+            SetWindowLongW(list, GWL_STYLE, st as i32);
+        }
         fit(progman);
         with(|s| {
             s.set_icons();
@@ -894,6 +985,94 @@ fn main() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// View options, kept in `%LOCALAPPDATA%\Taskbar\desktop-settings.txt`.
+struct Settings {
+    small: bool,
+    auto: bool,
+    names: bool,
+    nonames: std::collections::HashSet<String>,
+}
+
+impl Settings {
+    fn file() -> PathBuf {
+        common::data_dir().join("desktop-settings.txt")
+    }
+
+    fn load() -> Settings {
+        let mut s = Settings { small: false, auto: false, names: true, nonames: Default::default() };
+        for l in std::fs::read_to_string(Self::file()).unwrap_or_default().lines() {
+            match l.split_once('=') {
+                Some(("small", v)) => s.small = v == "1",
+                Some(("auto", v)) => s.auto = v == "1",
+                Some(("names", v)) => s.names = v != "0",
+                Some(("noname", v)) => {
+                    s.nonames.insert(v.to_string());
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+}
+
+impl St {
+    fn save_settings(&self) {
+        let b = |v: bool| if v { "1" } else { "0" };
+        let mut out = format!("small={}\nauto={}\nnames={}\n", b(self.small), b(self.auto), b(self.names));
+        let mut v: Vec<_> = self.nonames.iter().collect();
+        v.sort();
+        for n in v {
+            out += &format!("noname={n}\n");
+        }
+        let _ = std::fs::create_dir_all(common::data_dir());
+        let _ = std::fs::write(Settings::file(), out);
+    }
+}
+
+const LVM_CREATEDRAGIMAGE: u32 = 0x1021;
+
+/// Image of the selected icons (up to 16) for the move, as Explorer shows it under
+/// the cursor. Started with the hotspot at the cursor's offset into it.
+fn drag_image(s: &St) -> isize {
+    let Some((items, start)) = &s.moving else { return 0 };
+    let mut base: (isize, POINT) = (0, POINT { x: 0, y: 0 });
+    for &(i, _) in items.iter().take(16) {
+        let mut p = POINT { x: 0, y: 0 };
+        let img = send(s.list, LVM_CREATEDRAGIMAGE, i, &mut p as *mut _ as isize);
+        if img == 0 {
+            continue;
+        }
+        if base.0 == 0 {
+            base = (img, p);
+            continue;
+        }
+        // Merge into one image; the merged list grows to the left/up as needed.
+        let (dx, dy) = (p.x - base.1.x, p.y - base.1.y);
+        let merged = unsafe { ImageList_Merge(base.0 as _, 0, img as _, 0, dx, dy) } as isize;
+        unsafe { ImageList_Destroy(img as _) };
+        if merged != 0 {
+            unsafe { ImageList_Destroy(base.0 as _) };
+            base = (merged, POINT { x: base.1.x.min(p.x), y: base.1.y.min(p.y) });
+        }
+    }
+    if base.0 != 0 {
+        unsafe { ImageList_BeginDrag(base.0 as _, 0, start.x - base.1.x, start.y - base.1.y) };
+    }
+    base.0
+}
+
+fn end_drag_image(h: HWND) {
+    if let Some(img) = with(|s| std::mem::take(&mut s.drag_img)) {
+        if img != 0 {
+            unsafe {
+                ImageList_DragLeave(h);
+                ImageList_EndDrag();
+                ImageList_Destroy(img as _);
+            }
         }
     }
 }

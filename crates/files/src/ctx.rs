@@ -13,11 +13,13 @@ use windows::Win32::UI::Shell::{
     CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, GCS_VERBA,
 };
 use common::shell;
-use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, InsertMenuW, TrackPopupMenuEx, MF_BYPOSITION, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, GetMenuItemCount, InsertMenuW, MF_SEPARATOR, TrackPopupMenuEx, MF_BYPOSITION, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON};
 
 // Our own items, above the shell's id range.
 const ID_PIN_TB: u32 = 0x8001;
 const ID_PIN_SM: u32 = 0x8002;
+/// First id of the caller's extra items.
+const ID_EXTRA: u32 = 0x8100;
 
 /// Our own handling for these shell verbs.
 pub enum Action {
@@ -27,6 +29,9 @@ pub enum Action {
     Paste,
     Delete,
     Rename,
+    /// One of the caller's extra items (its id).
+    #[allow(dead_code)] // tb-files uses no extra items
+    Extra(u32),
 }
 
 thread_local! {
@@ -67,10 +72,15 @@ impl Drop for Pidls {
 
 /// Shows the menu for `paths` (all in one folder) at screen x, y.
 pub fn show(owner: isize, paths: &[PathBuf], x: i32, y: i32, extended: bool) -> Action {
-    unsafe { show_inner(HWND(owner as _), paths, x, y, extended) }.unwrap_or(Action::None)
+    show_with(owner, paths, x, y, extended, &[])
 }
 
-unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: bool) -> windows::core::Result<Action> {
+/// Like `show`, with the caller's own items (id, text) above Properties.
+pub fn show_with(owner: isize, paths: &[PathBuf], x: i32, y: i32, extended: bool, extra: &[(u32, &str)]) -> Action {
+    unsafe { show_inner(HWND(owner as _), paths, x, y, extended, extra) }.unwrap_or(Action::None)
+}
+
+unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: bool, extra: &[(u32, &str)]) -> windows::core::Result<Action> {
     let mut pidls = Pidls(Vec::new());
     for p in paths {
         let w = wide(&p.to_string_lossy());
@@ -100,10 +110,23 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
         let _ = InsertMenuW(menu, 1, MF_BYPOSITION | MF_STRING, ID_PIN_TB as usize, PCWSTR(w1.as_ptr()));
         let _ = InsertMenuW(menu, 2, MF_BYPOSITION | MF_STRING, ID_PIN_SM as usize, PCWSTR(w2.as_ptr()));
     }
+    if !extra.is_empty() {
+        let n = GetMenuItemCount(menu).max(1) as u32;
+        let at = n - 1; // above Properties
+        let _ = InsertMenuW(menu, at, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
+        for (k, (id, text)) in extra.iter().enumerate() {
+            let w = wide(text);
+            let _ = InsertMenuW(menu, at + 1 + k as u32, MF_BYPOSITION | MF_STRING, (ID_EXTRA + id) as usize, PCWSTR(w.as_ptr()));
+        }
+    }
     ACTIVE.with(|a| *a.borrow_mut() = Some(cm.clone()));
     let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None).0 as u32;
     ACTIVE.with(|a| *a.borrow_mut() = None);
     let mut out = Action::None;
+    if cmd >= ID_EXTRA && cmd < ID_EXTRA + 0x100 {
+        let _ = DestroyMenu(menu);
+        return Ok(Action::Extra(cmd - ID_EXTRA));
+    }
     if let (ID_PIN_TB | ID_PIN_SM, Some(p)) = (cmd, &pin_target) {
         if let Some(d) = if cmd == ID_PIN_TB { tb } else { sm } {
             if shell::is_pinned(&d, p) {
