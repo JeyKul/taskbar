@@ -110,3 +110,4 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | ef63f46 | Defender real-time OFF: small 8thr ours vs robocopy /MT:8 | 1.64-1.75 s vs 2.68-2.96 s (ours ~40% faster; robocopy unchanged vs Defender on) |
 | 2026-12-15 | ef63f46 | Defender OFF: small 1thr ours vs robocopy | 3.2-3.5 s vs 5.2-5.6 s |
 | 2026-12-15 | ef63f46 | Defender OFF: 2 GB file | ours 1.3 / 3.0 s, robocopy 1.9 / 1.2 s (disk noise, on par). md5 identical |
+| 2026-12-15 | 23068b8 | tb-files: open C:\Users\admin, double-click into code\taskbar, Back | Tree (Favorites/Libraries/Computer), breadcrumbs, folders-first sort, types, sizes, item count all shown; Back returns to code. Context menu, rename, paste, conflict flow not yet clicked through |

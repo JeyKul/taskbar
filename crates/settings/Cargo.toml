@@ -1,0 +1,9 @@
+[package]
+name = "tb-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+common.workspace = true
+windows-sys.workspace = true
