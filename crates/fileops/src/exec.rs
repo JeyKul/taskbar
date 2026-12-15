@@ -481,6 +481,22 @@ impl Run<'_> {
 }
 
 /// Run every item with `pending[i] == true`, in plan order. `started` comes from a resumed journal.
+/// Chunks of `size`, ordered round-robin across destination folders, so the
+/// workers write into different folders at the same time instead of queueing on
+/// one folder's lock (measured: 8 threads in one folder were no faster than 1).
+fn spread<'a>(items: &[Item], todo: &'a [usize], size: usize) -> Vec<&'a [usize]> {
+    let mut groups: Vec<Vec<&'a [usize]>> = Vec::new();
+    let mut start = 0;
+    for i in 1..=todo.len() {
+        if i == todo.len() || items[todo[i]].dst.parent() != items[todo[start]].dst.parent() {
+            groups.push(todo[start..i].chunks(size).collect());
+            start = i;
+        }
+    }
+    let longest = groups.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest).flat_map(|r| groups.iter().filter_map(move |g| g.get(r).copied())).collect()
+}
+
 pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -> Report {
     let t0 = Instant::now();
     let r = Run { items, started, j, ctl, o, errors: Mutex::new(Vec::new()), fresh: RwLock::new(HashSet::new()) };
@@ -497,7 +513,7 @@ pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl:
         if todo.len() > 1 && o.threads > 1 {
             // Small chunks when there are few items, so every thread gets work.
             let size = (todo.len() / o.threads).clamp(1, CHUNK);
-            let chunks: Vec<&[usize]> = todo.chunks(size).collect();
+            let chunks = spread(items, &todo, size);
             let next = AtomicUsize::new(0);
             std::thread::scope(|s| {
                 for _ in 0..o.threads.min(chunks.len()) {
