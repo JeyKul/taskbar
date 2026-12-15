@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GetStockObject, GradientFill, InvalidateRect,
     RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, GRADIENT_FILL_RECT_V, GRADIENT_RECT, HDC, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID, SRCCOPY,
@@ -1009,7 +1009,8 @@ impl Win {
             let ix = r.left + self.s(16);
             let iy = r.top + (r.bottom - r.top - ic) / 2;
             let tx = ix + ic + self.s(16);
-            let line = |i: i32| RECT { left: tx, top: r.top + self.s(8) + i * self.s(17), right: r.right - self.s(16), bottom: r.top + self.s(8) + (i + 1) * self.s(17) };
+            let (p8, p17, p16) = (self.s(8), self.s(17), self.s(16));
+            let line = move |i: i32| RECT { left: tx, top: r.top + p8 + i * p17, right: r.right - p16, bottom: r.top + p8 + (i + 1) * p17 };
             let f = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
             if let Some(e) = &self.error {
                 text(dc, self.font, rgb(0xC42B1C), e, line(1), f);
