@@ -107,3 +107,6 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | 113e1c4 | small files, 1 thread: fast path / CopyFile2 / robocopy | 3.8 s / 6.1-6.3 s / 6.1-6.5 s (fast path ~40% faster) |
 | 2026-12-15 | 113e1c4 | small files, 8 thr ours vs robocopy /MT:8 | 3.4-3.6 s vs 2.6-2.8 s; Defender CPU per run: ours ~8.5 s, robocopy ~2.0 s. Gap = Defender scanning our unsigned exe harder, not copy code. md5 + mtimes identical |
 | 2026-12-15 | 5e1f2e5 | pinned programs in shell mode | Claude (Admin), File Explorer, Edge pins shown left of tasks with icons; launch-as-admin not clicked by agent (UAC) |
+| 2026-12-15 | ef63f46 | Defender real-time OFF: small 8thr ours vs robocopy /MT:8 | 1.64-1.75 s vs 2.68-2.96 s (ours ~40% faster; robocopy unchanged vs Defender on) |
+| 2026-12-15 | ef63f46 | Defender OFF: small 1thr ours vs robocopy | 3.2-3.5 s vs 5.2-5.6 s |
+| 2026-12-15 | ef63f46 | Defender OFF: 2 GB file | ours 1.3 / 3.0 s, robocopy 1.9 / 1.2 s (disk noise, on par). md5 identical |
