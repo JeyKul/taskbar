@@ -16,7 +16,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, GradientFill, InvalidateRect, LineTo, MoveToEx, Polygon,
     RoundRect, SelectObject, SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, GRADIENT_FILL_RECT_H, GRADIENT_RECT, HDC, HFONT, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID,
+    DT_VCENTER, GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_RECT, HDC, HFONT, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID,
     SRCCOPY, TRANSPARENT, TRIVERTEX,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -106,6 +106,8 @@ struct State {
     speed: f64,
     eta: Option<f64>,
     frame: u32,
+    /// Header animation clock; stops while paused.
+    anim: u32,
     hot: Option<Btn>,
     tracking: bool,
     last_pct: i32,
@@ -252,6 +254,38 @@ unsafe fn hgrad(dc: HDC, r: RECT, a: u32, b: u32) {
     GradientFill(dc, v.as_ptr(), 2, &m as *const GRADIENT_RECT as _, 1, GRADIENT_FILL_RECT_H);
 }
 
+/// W7-style animated header: a tinted band behind the title with soft light streaks
+/// drifting across at different speeds, fading into the window background.
+unsafe fn header_band(dc: HDC, st: &State, cw: i32, c: u32) {
+    let t = &st.theme;
+    let (bh, fade) = (st.s(60), st.s(14));
+    let base = mix(c, t.bg, if t.dark { 0.72 } else { 0.80 });
+    let glow = if t.dark { mix(c, t.bg, 0.35) } else { mix(c, rgb(0xFFFFFF), 0.55) };
+    fill(dc, RECT { left: 0, top: 0, right: cw, bottom: bh }, base);
+    for i in 0..3u32 {
+        let w = (cw as f32 * (0.30 + 0.12 * i as f32)) as i32;
+        let period = 300 + 110 * i; // frames per pass: 10-17 s, unhurried like W7
+        let span = cw + w;
+        let off = (st.anim.wrapping_add(i * 97) % period) as i64 * span as i64 / period as i64;
+        let x = off as i32 - w;
+        let peak = mix(base, glow, 0.55 + 0.2 * i as f32);
+        let mid = x + w / 2;
+        hgrad(dc, RECT { left: x.max(0), top: 0, right: mid.clamp(0, cw), bottom: bh }, base, peak);
+        hgrad(dc, RECT { left: mid.clamp(0, cw), top: 0, right: (x + w).min(cw), bottom: bh }, peak, base);
+    }
+    vgrad(dc, RECT { left: 0, top: bh, right: cw, bottom: bh + fade }, base, t.bg);
+}
+
+/// Vertical gradient a (top) -> b (bottom) over r.
+unsafe fn vgrad(dc: HDC, r: RECT, a: u32, b: u32) {
+    if r.bottom <= r.top {
+        return;
+    }
+    let v = [vertex(r.left, r.top, a), vertex(r.right, r.bottom, b)];
+    let m = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
+    GradientFill(dc, v.as_ptr(), 2, &m as *const GRADIENT_RECT as _, 1, GRADIENT_FILL_RECT_V);
+}
+
 unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
     let t = &st.theme;
     let s = |v| st.s(v);
@@ -259,6 +293,11 @@ unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
     SetBkMode(dc, TRANSPARENT as _);
     let (l, r) = (s(PAD), cw - s(PAD));
     let line = |top: i32, hgt: i32| RECT { left: l, top: s(top), right: r, bottom: s(top + hgt) };
+
+    let paused = st.ctl.is_paused();
+    let errors = st.ctl.failed.load(Ordering::Relaxed) > 0;
+    let state_c = if paused { PAUSED } else if errors { ERROR } else { t.accent };
+    header_band(dc, st, cw, state_c);
 
     // Header
     let mut hr = line(14, 26);
@@ -269,9 +308,6 @@ unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
     text(dc, st.fonts[1], t.sub, &String::from_utf16_lossy(&st.sub), sr, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
 
     let p = st.progress();
-    let paused = st.ctl.is_paused();
-    let errors = st.ctl.failed.load(Ordering::Relaxed) > 0;
-    let state_c = if paused { PAUSED } else if errors { ERROR } else { t.accent };
     let status = if paused { format!("Paused - {}% complete", (p * 100.0) as i32) } else { format!("{}% complete", (p * 100.0) as i32) };
     text(dc, st.fonts[2], t.text, &status, line(66, 28), DT_LEFT | DT_VCENTER);
 
@@ -391,6 +427,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
     match m {
         WM_TIMER if wp == TIMER => {
             st.frame = st.frame.wrapping_add(1);
+            if !st.ctl.is_paused() {
+                st.anim = st.anim.wrapping_add(1);
+            }
             if st.frame % SAMPLE_EVERY == 0 {
                 st.sample();
                 let pct = (st.progress() * 100.0) as i32;
@@ -512,6 +551,7 @@ pub fn spawn(title: String, sub: String, ctl: Arc<Ctl>) -> std::thread::JoinHand
             speed: 0.0,
             eta: None,
             frame: 0,
+            anim: 0,
             hot: None,
             tracking: false,
             last_pct: -1,
