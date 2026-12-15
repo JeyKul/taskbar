@@ -10,7 +10,11 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::UI::Controls::{
+    CloseThemeData, DrawThemeBackground, GetThemePartSize, OpenThemeDataForDpi, HTHEME, PBFS_ERROR, PBFS_NORMAL, PBFS_PAUSED, PP_BAR, PP_FILL,
+    PP_MOVEOVERLAY, TS_TRUE,
+};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC,
@@ -30,7 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     SystemParametersInfoW, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, MSG,
     SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_THEMECHANGED, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
     WS_SYSMENU,
 };
 
@@ -111,6 +115,8 @@ struct State {
     hot: Option<Btn>,
     tracking: bool,
     last_pct: i32,
+    /// uxtheme PROGRESS class (0 = unavailable, use own drawing).
+    ptheme: HTHEME,
 }
 
 impl State {
@@ -362,21 +368,43 @@ unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
     }
     round_rect(dc, RECT { right: g.right + 1, bottom: g.bottom + 1, ..g }, s(6), None, Some(t.line));
 
-    // Progress bar with the W7 light sweep across the filled part.
-    let bar = RECT { left: l, top: s(196), right: r, bottom: s(200) };
-    round_rect(dc, bar, s(4), Some(t.line), None);
-    let fr = RECT { right: l + ((r - l) as f32 * p) as i32, ..bar };
-    if fr.right > fr.left {
-        round_rect(dc, RECT { right: fr.right + 1, bottom: fr.bottom + 1, ..fr }, s(4), Some(state_c), None);
-        if !paused {
-            let fw = fr.right - fr.left;
-            let hl = (s(120)).min(fw);
-            let period = 60u32; // frames per sweep (~2 s)
-            let x = fr.left - hl + ((fw + hl) as f32 * (st.frame % period) as f32 / period as f32) as i32;
-            let glow = mix(state_c, rgb(0xFFFFFF), if t.dark { 0.45 } else { 0.6 });
-            let mid = x + hl / 2;
-            hgrad(dc, RECT { left: x.max(fr.left), top: fr.top, right: mid.clamp(fr.left, fr.right), bottom: fr.bottom }, state_c, glow);
-            hgrad(dc, RECT { left: mid.clamp(fr.left, fr.right), top: fr.top, right: (x + hl).min(fr.right), bottom: fr.bottom }, glow, state_c);
+    // Progress bar. Preferred: the system theme's own PROGRESS parts (the Windows 7
+    // glossy bar and its moving glow, still shipped in Windows 11), drawn at runtime.
+    // Fallback: flat accent bar with our own light sweep.
+    if st.ptheme != 0 {
+        let bar = RECT { left: l, top: s(192), right: r, bottom: s(207) };
+        DrawThemeBackground(st.ptheme, dc, PP_BAR, 0, &bar, null());
+        let inner = RECT { left: bar.left + 1, top: bar.top + 1, right: bar.right - 1, bottom: bar.bottom - 1 };
+        let fr = RECT { right: inner.left + ((inner.right - inner.left) as f32 * p) as i32, ..inner };
+        if fr.right > fr.left {
+            let fs = if paused { PBFS_PAUSED } else if errors { PBFS_ERROR } else { PBFS_NORMAL };
+            DrawThemeBackground(st.ptheme, dc, PP_FILL, fs, &fr, null());
+            if !paused {
+                let mut sz: SIZE = zeroed();
+                let ow = if GetThemePartSize(st.ptheme, dc, PP_MOVEOVERLAY, 0, null(), TS_TRUE, &mut sz) >= 0 && sz.cx > 0 { sz.cx } else { s(80) };
+                let fw = fr.right - fr.left;
+                let period = 75u32; // ~2.5 s per pass, like W7
+                let x = fr.left - ow + ((fw + ow) as f32 * (st.frame % period) as f32 / period as f32) as i32;
+                let orc = RECT { left: x, top: fr.top, right: x + ow, bottom: fr.bottom };
+                DrawThemeBackground(st.ptheme, dc, PP_MOVEOVERLAY, 0, &orc, &fr);
+            }
+        }
+    } else {
+        let bar = RECT { left: l, top: s(196), right: r, bottom: s(200) };
+        round_rect(dc, bar, s(4), Some(t.line), None);
+        let fr = RECT { right: l + ((r - l) as f32 * p) as i32, ..bar };
+        if fr.right > fr.left {
+            round_rect(dc, RECT { right: fr.right + 1, bottom: fr.bottom + 1, ..fr }, s(4), Some(state_c), None);
+            if !paused {
+                let fw = fr.right - fr.left;
+                let hl = (s(120)).min(fw);
+                let period = 60u32; // frames per sweep (~2 s)
+                let x = fr.left - hl + ((fw + hl) as f32 * (st.frame % period) as f32 / period as f32) as i32;
+                let glow = mix(state_c, rgb(0xFFFFFF), if t.dark { 0.45 } else { 0.6 });
+                let mid = x + hl / 2;
+                hgrad(dc, RECT { left: x.max(fr.left), top: fr.top, right: mid.clamp(fr.left, fr.right), bottom: fr.bottom }, state_c, glow);
+                hgrad(dc, RECT { left: mid.clamp(fr.left, fr.right), top: fr.top, right: (x + hl).min(fr.right), bottom: fr.bottom }, glow, state_c);
+            }
         }
     }
 
@@ -496,10 +524,27 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             free_fonts(&st.fonts);
             st.fonts = fonts(st.dpi);
             let r = &*(lp as *const RECT);
+            if st.ptheme != 0 {
+                CloseThemeData(st.ptheme);
+            }
+            let cls = wide("PROGRESS");
+            st.ptheme = OpenThemeDataForDpi(h, cls.as_ptr(), st.dpi);
             SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             0
         }
+        WM_THEMECHANGED => {
+            if st.ptheme != 0 {
+                CloseThemeData(st.ptheme);
+            }
+            let cls = wide("PROGRESS");
+            st.ptheme = OpenThemeDataForDpi(h, cls.as_ptr(), st.dpi);
+            st.theme = theme();
+            0
+        }
         WM_DESTROY => {
+            if st.ptheme != 0 {
+                CloseThemeData(st.ptheme);
+            }
             SetWindowLongPtrW(h, GWLP_USERDATA, 0);
             free_fonts(&st.fonts);
             drop(Box::from_raw(st as *mut State));
@@ -555,6 +600,7 @@ pub fn spawn(title: String, sub: String, ctl: Arc<Ctl>) -> std::thread::JoinHand
             hot: None,
             tracking: false,
             last_pct: -1,
+            ptheme: 0,
         });
         let dark = st.theme.dark;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -580,6 +626,10 @@ pub fn spawn(title: String, sub: String, ctl: Arc<Ctl>) -> std::thread::JoinHand
                 free_fonts(&st.fonts);
                 st.fonts = fonts(wdpi);
             }
+        }
+        if let Some(st) = state(h) {
+            let cls = wide("PROGRESS");
+            st.ptheme = OpenThemeDataForDpi(h, cls.as_ptr(), st.dpi);
         }
         let on: i32 = i32::from(dark);
         DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &on as *const i32 as _, 4);
