@@ -1,0 +1,288 @@
+//! Folder contents: enumeration (worker thread), sorting, display text, icons.
+
+use common::wide;
+use std::collections::HashMap;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+use windows_sys::Win32::Storage::FileSystem::{
+    FileTimeToLocalFileTime, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM,
+};
+use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+use windows_sys::Win32::UI::Shell::{
+    SHGetFileInfoW, StrCmpLogicalW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+};
+
+pub struct Entry {
+    pub name: String,
+    /// NUL-terminated wide name (display, StrCmpLogicalW).
+    pub w: Vec<u16>,
+    pub dir: bool,
+    pub size: u64,
+    pub mtime: u64,
+    pub attrs: u32,
+    /// System image list index, -1 = not loaded yet.
+    pub icon: i32,
+    /// Drives only: total/free bytes and type text.
+    pub drive: Option<(u64, u64, &'static str)>,
+}
+
+impl Entry {
+    fn new(name: String, dir: bool, size: u64, mtime: u64, attrs: u32) -> Entry {
+        let w = wide(&name);
+        Entry { name, w, dir, size, mtime, attrs, icon: -1, drive: None }
+    }
+    pub fn hidden(&self) -> bool {
+        self.attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+    }
+}
+
+/// Full path of an entry in folder `dir` (empty = Computer: entry names are drive roots).
+pub fn join(dir: &Path, e: &Entry) -> PathBuf {
+    if dir.as_os_str().is_empty() {
+        PathBuf::from(format!("{}\\", &e.name[e.name.len().saturating_sub(3)..e.name.len().saturating_sub(1)]))
+    } else {
+        dir.join(&e.name)
+    }
+}
+
+/// Lists a folder. Empty path = Computer (drives).
+pub fn list(dir: &Path, show_hidden: bool) -> Result<Vec<Entry>, String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(drives());
+    }
+    let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let mut v = Vec::with_capacity(256);
+    for e in rd.flatten() {
+        let Ok(m) = e.metadata() else { continue }; // from the find data: no extra I/O
+        let attrs = m.file_attributes();
+        let ent = Entry::new(e.file_name().to_string_lossy().into_owned(), attrs & FILE_ATTRIBUTE_DIRECTORY != 0, m.file_size(), m.last_write_time(), attrs);
+        if show_hidden || !ent.hidden() {
+            v.push(ent);
+        }
+    }
+    Ok(v)
+}
+
+fn drives() -> Vec<Entry> {
+    let mask = unsafe { GetLogicalDrives() };
+    let mut v = Vec::new();
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let root = format!("{}:\\", (b'A' + i as u8) as char);
+        let rw = wide(&root);
+        let mut label = [0u16; 261];
+        let has = unsafe { GetVolumeInformationW(rw.as_ptr(), label.as_mut_ptr(), 261, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) } != 0;
+        let n = label.iter().position(|&c| c == 0).unwrap_or(0);
+        let kind: &'static str = match unsafe { GetDriveTypeW(rw.as_ptr()) } {
+            2 => "Removable Disk",
+            4 => "Network Drive",
+            5 => "CD Drive",
+            _ => "Local Disk",
+        };
+        let lab = if has && n > 0 { String::from_utf16_lossy(&label[..n]) } else { kind.to_string() };
+        let (mut free, mut total) = (0u64, 0u64);
+        unsafe { GetDiskFreeSpaceExW(rw.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+        let mut e = Entry::new(format!("{lab} ({}:)", (b'A' + i as u8) as char), true, total, 0, FILE_ATTRIBUTE_DIRECTORY);
+        e.drive = Some((total, free, kind));
+        v.push(e);
+    }
+    v
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Col {
+    Name,
+    Date,
+    Type,
+    Size,
+}
+
+pub const COLS: [Col; 4] = [Col::Name, Col::Date, Col::Type, Col::Size];
+
+/// Sort indices: folders first, then by column; names in Explorer's logical order.
+pub fn sort(all: &[Entry], idx: &mut [usize], col: Col, desc: bool, types: &mut Types) {
+    if col == Col::Type {
+        for &i in idx.iter() {
+            types.get(&all[i]);
+        }
+    }
+    idx.sort_by(|&a, &b| {
+        let (x, y) = (&all[a], &all[b]);
+        if x.dir != y.dir {
+            return y.dir.cmp(&x.dir);
+        }
+        let by_name = || unsafe { StrCmpLogicalW(x.w.as_ptr(), y.w.as_ptr()) }.cmp(&0);
+        let o = match col {
+            Col::Name => by_name(),
+            Col::Date => x.mtime.cmp(&y.mtime).then_with(by_name),
+            Col::Size => x.size.cmp(&y.size).then_with(by_name),
+            Col::Type => types.peek(x).cmp(types.peek(y)).then_with(by_name),
+        };
+        if desc {
+            o.reverse()
+        } else {
+            o
+        }
+    });
+}
+
+/// "Type" column text, cached per extension.
+#[derive(Default)]
+pub struct Types(HashMap<String, String>);
+
+fn ext_key(e: &Entry) -> String {
+    if e.drive.is_some() {
+        return "<drive>".into();
+    }
+    if e.dir {
+        return "<dir>".into();
+    }
+    Path::new(&e.name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+impl Types {
+    pub fn get(&mut self, e: &Entry) -> &str {
+        if let Some((_, _, k)) = e.drive {
+            return k;
+        }
+        let key = ext_key(e);
+        self.0.entry(key).or_insert_with(|| {
+            let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+            let attr = if e.dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+            unsafe { SHGetFileInfoW(e.w.as_ptr(), attr, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) };
+            let n = fi.szTypeName.iter().position(|&c| c == 0).unwrap_or(0);
+            String::from_utf16_lossy(&fi.szTypeName[..n])
+        })
+    }
+    fn peek(&self, e: &Entry) -> &str {
+        if let Some((_, _, k)) = e.drive {
+            return k;
+        }
+        self.0.get(&ext_key(e)).map(String::as_str).unwrap_or("")
+    }
+}
+
+/// Icon index in the system image list. Per-file icons (exe, lnk, ...) need the real
+/// file; everything else is shared per extension (fast, no disk access).
+#[derive(Default)]
+pub struct Icons(HashMap<String, i32>);
+
+const OWN_ICON: [&str; 9] = ["exe", "lnk", "ico", "url", "cpl", "msc", "scr", "appref-ms", "msi"];
+
+impl Icons {
+    pub fn get(&mut self, dir: &Path, e: &mut Entry) -> i32 {
+        if e.icon >= 0 {
+            return e.icon;
+        }
+        let key = ext_key(e);
+        let own = e.drive.is_some() || OWN_ICON.contains(&key.as_str());
+        e.icon = if own {
+            sys_icon(&join(dir, e), 0, false)
+        } else {
+            let attr = if e.dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+            let name = e.name.clone();
+            *self.0.entry(key).or_insert_with(|| sys_icon(Path::new(&name), attr, true))
+        };
+        e.icon
+    }
+}
+
+pub fn sys_icon(p: &Path, attr: u32, fake: bool) -> i32 {
+    let w = wide(&p.to_string_lossy());
+    let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let f = SHGFI_SYSICONINDEX | if fake { SHGFI_USEFILEATTRIBUTES } else { 0 };
+    unsafe { SHGetFileInfoW(w.as_ptr(), attr, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, f) };
+    fi.iIcon
+}
+
+/// Explorer-style size: "0 KB" .. "1,234 KB" for files (rounded up), GB/TB for drives.
+pub fn fmt_size_kb(b: u64) -> String {
+    let kb = b.div_ceil(1024);
+    format!("{} KB", group(kb))
+}
+
+pub fn fmt_bytes(b: u64) -> String {
+    let u = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < u.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{} bytes", group(b))
+    } else if v < 10.0 {
+        format!("{v:.2} {}", u[i])
+    } else if v < 100.0 {
+        format!("{v:.1} {}", u[i])
+    } else {
+        format!("{v:.0} {}", u[i])
+    }
+}
+
+pub fn group(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Local date + time in the user's locale.
+pub fn fmt_time(ft: u64) -> String {
+    if ft == 0 {
+        return String::new();
+    }
+    let utc = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+    let mut l = utc;
+    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe {
+        FileTimeToLocalFileTime(&utc, &mut l);
+        FileTimeToSystemTime(&l, &mut st);
+    }
+    let mut d = [0u16; 64];
+    let mut t = [0u16; 64];
+    let dn = unsafe { GetDateFormatEx(std::ptr::null(), DATE_SHORTDATE, &st, std::ptr::null(), d.as_mut_ptr(), 64, std::ptr::null()) };
+    let tn = unsafe { GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, &st, std::ptr::null(), t.as_mut_ptr(), 64) };
+    format!("{} {}", String::from_utf16_lossy(&d[..(dn.max(1) - 1) as usize]), String::from_utf16_lossy(&t[..(tn.max(1) - 1) as usize]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(fmt_size_kb(0), "0 KB");
+        assert_eq!(fmt_size_kb(1), "1 KB");
+        assert_eq!(fmt_size_kb(1_500_000), "1.465 KB");
+        assert_eq!(group(1234567), "1.234.567");
+        assert_eq!(fmt_bytes(512), "512 bytes");
+        assert_eq!(fmt_bytes(1536), "1.50 KB");
+    }
+
+    #[test]
+    fn logical_sort_dirs_first() {
+        let mut v = vec![Entry::new("file10.txt".into(), false, 1, 0, 0), Entry::new("file2.txt".into(), false, 1, 0, 0), Entry::new("zdir".into(), true, 0, 0, 16)];
+        v[2].attrs = FILE_ATTRIBUTE_DIRECTORY;
+        let mut idx: Vec<usize> = (0..3).collect();
+        sort(&v, &mut idx, Col::Name, false, &mut Types::default());
+        assert_eq!(idx, vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn drive_join() {
+        let mut e = Entry::new("Local Disk (C:)".into(), true, 0, 0, 16);
+        e.drive = Some((0, 0, "Local Disk"));
+        assert_eq!(join(Path::new(""), &e), PathBuf::from("C:\\"));
+    }
+}

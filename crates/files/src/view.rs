@@ -1,0 +1,1630 @@
+//! One Explorer window, laid out like Windows 7: navigation bar (back/forward,
+//! breadcrumb address, refresh, search), command bar (Organize, Open, New folder,
+//! Views), navigation tree, virtual list view, details pane.
+//! Own drawing for the bars (no system artwork), system controls for tree and list.
+
+use crate::model::{self, Col, Entry, Icons, Types, COLS};
+use crate::{ctx, ops};
+use common::wide;
+use std::collections::HashSet;
+use std::mem::{size_of, zeroed};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GetStockObject, GradientFill, InvalidateRect,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, GRADIENT_FILL_RECT_V, GRADIENT_RECT, HDC, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    TRANSPARENT, TRIVERTEX,
+};
+use windows_sys::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
+use windows_sys::Win32::UI::Controls::{
+    ImageList_Draw, SetWindowTheme, HDITEMW, LVCOLUMNW, NMHDR, NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVFINDITEMW, NMLVKEYDOWN,
+    NMTREEVIEWW, TVINSERTSTRUCTW, TVITEMW,
+};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Shell::{
+    SHGetImageList, SHGetKnownFolderPath, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Videos,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub const WM_LOADED: u32 = WM_APP + 1;
+pub const WM_CHANGED: u32 = WM_APP + 2;
+pub const WM_NAV: u32 = WM_APP + 4;
+pub const CLASS: &str = "TbFilesWindow";
+
+// WM_NAV codes (keyboard shortcuts from the message loop).
+pub const NAV_BACK: usize = 0;
+pub const NAV_FWD: usize = 1;
+pub const NAV_UP: usize = 2;
+pub const NAV_REFRESH: usize = 3;
+pub const NAV_ADDR: usize = 4;
+pub const NAV_SEARCH: usize = 5;
+pub const NAV_NEWWIN: usize = 6;
+pub const NAV_CLOSE: usize = 7;
+pub const NAV_ADDR_GO: usize = 8;
+pub const NAV_ADDR_CANCEL: usize = 9;
+pub const NAV_SEARCH_CLEAR: usize = 10;
+
+pub const ID_LIST: i32 = 100;
+pub const ID_TREE: i32 = 101;
+pub const ID_ADDR: i32 = 102;
+pub const ID_SEARCH: i32 = 103;
+const TIMER_CHANGED: usize = 1;
+
+// Common controls messages/notifications (numeric: stable Win32 ABI).
+const LVM_SETIMAGELIST: u32 = 0x1003;
+const LVM_GETNEXTITEM: u32 = 0x100C;
+const LVM_ENSUREVISIBLE: u32 = 0x1013;
+const LVM_GETEDITCONTROL: u32 = 0x1018;
+const LVM_GETHEADER: u32 = 0x101F;
+const LVM_SETITEMSTATE: u32 = 0x102B;
+const LVM_SETITEMCOUNT: u32 = 0x102F;
+const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
+const LVM_INSERTCOLUMNW: u32 = 0x1061;
+const LVM_EDITLABELW: u32 = 0x1076;
+const LVM_SETVIEW: u32 = 0x108E;
+const LVN_ITEMCHANGED: i32 = -101;
+const LVN_ITEMACTIVATE: i32 = -114;
+const LVN_COLUMNCLICK: i32 = -108;
+const LVN_KEYDOWN: i32 = -155;
+const LVN_BEGINLABELEDITW: i32 = -175;
+const LVN_ENDLABELEDITW: i32 = -176;
+const LVN_GETDISPINFOW: i32 = -177;
+const LVN_ODFINDITEMW: i32 = -179;
+const NM_RCLICK: i32 = -5;
+const LVS_REPORT: u32 = 1;
+const LVS_SHOWSELALWAYS: u32 = 8;
+const LVS_SHAREIMAGELISTS: u32 = 0x40;
+const LVS_EDITLABELS: u32 = 0x200;
+const LVS_OWNERDATA: u32 = 0x1000;
+const LVS_EX_FULLROWSELECT: usize = 0x20;
+const LVS_EX_HEADERDRAGDROP: usize = 0x10;
+const LVS_EX_LABELTIP: usize = 0x4000;
+const LVS_EX_DOUBLEBUFFER: usize = 0x10000;
+const LVIF_TEXT: u32 = 1;
+const LVIF_IMAGE: u32 = 2;
+const LVIS_FOCUSED: u32 = 1;
+const LVIS_SELECTED: u32 = 2;
+const LVNI_FOCUSED: usize = 1;
+const LVNI_SELECTED: usize = 2;
+const LVSIL_NORMAL: usize = 0;
+const LVSIL_SMALL: usize = 1;
+const LVCF_FMT: u32 = 1;
+const LVCF_WIDTH: u32 = 2;
+const LVCF_TEXT: u32 = 4;
+const LVCFMT_RIGHT: i32 = 1;
+const LVFI_STRING: u32 = 2;
+const LVFI_PARTIAL: u32 = 8;
+const LVSICF_NOSCROLL: isize = 2;
+const LV_VIEW_ICON: usize = 0;
+const LV_VIEW_DETAILS: usize = 1;
+const LV_VIEW_SMALLICON: usize = 2;
+const LV_VIEW_LIST: usize = 3;
+const LV_VIEW_TILE: usize = 4;
+const HDM_GETITEMW: u32 = 0x120B;
+const HDM_SETITEMW: u32 = 0x120C;
+const HDI_FORMAT: u32 = 4;
+const HDF_SORTDOWN: i32 = 0x200;
+const HDF_SORTUP: i32 = 0x400;
+const TVS_HASBUTTONS: u32 = 1;
+const TVS_SHOWSELALWAYS: u32 = 0x20;
+const TVS_TRACKSELECT: u32 = 0x200;
+const TVS_FULLROWSELECT: u32 = 0x1000;
+const TVS_NOHSCROLL: u32 = 0x8000;
+const TVS_EX_DOUBLEBUFFER: usize = 4;
+const TVS_EX_AUTOHSCROLL: usize = 0x20;
+const TVS_EX_FADEINOUTEXPANDOS: usize = 0x40;
+const TVM_INSERTITEMW: u32 = 0x1132;
+const TVM_EXPAND: u32 = 0x1102;
+const TVM_SETIMAGELIST: u32 = 0x1109;
+const TVM_SETEXTENDEDSTYLE: u32 = 0x112C;
+const TVM_SETITEMHEIGHT: u32 = 0x111B;
+const TVN_SELCHANGEDW: i32 = -451;
+const TVN_ITEMEXPANDINGW: i32 = -454;
+const TVE_EXPAND: usize = 2;
+const TVIF_TEXT: u32 = 1;
+const TVIF_IMAGE: u32 = 2;
+const TVIF_PARAM: u32 = 4;
+const TVIF_STATE: u32 = 8;
+const TVIF_SELECTEDIMAGE: u32 = 0x20;
+const TVIF_CHILDREN: u32 = 0x40;
+const TVIS_BOLD: u32 = 0x10;
+const TVI_LAST: isize = -0xFFFE;
+const EM_SETSEL: u32 = 0xB1;
+const EM_SETCUEBANNER: u32 = 0x1501;
+const EN_CHANGE: u32 = 0x300;
+const EN_KILLFOCUS: u32 = 0x200;
+const SHIL_LARGE: i32 = 0;
+const SHIL_SMALL: i32 = 1;
+const SHIL_EXTRALARGE: i32 = 2;
+const IID_IIMAGELIST: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
+const ILD_TRANSPARENT: u32 = 1;
+const WM_MOUSELEAVE: u32 = 0x2A3;
+
+const fn rgb(c: u32) -> u32 {
+    ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
+}
+// Windows 7 Aero-like palette (own values).
+const NAV_TOP: u32 = rgb(0xF4F8FC);
+const NAV_BOT: u32 = rgb(0xDCE6F2);
+const CMD_TOP: u32 = rgb(0xF7FAFD);
+const CMD_BOT: u32 = rgb(0xE3EBF5);
+const LINE: u32 = rgb(0xA0B4CC);
+const TEXT: u32 = rgb(0x1E395B);
+const TEXT_DIM: u32 = rgb(0x5A6E86);
+const HOT_FILL: u32 = rgb(0xE6F0FB);
+const HOT_LINE: u32 = rgb(0x8EB3DC);
+const BTN_ON: u32 = rgb(0x3874B5);
+const BTN_HOT: u32 = rgb(0x4C90D8);
+const BTN_OFF: u32 = rgb(0xB9C6D6);
+const DET_TOP: u32 = rgb(0xF3F7FB);
+const DET_BOT: u32 = rgb(0xE2EAF4);
+const WHITE: u32 = rgb(0xFFFFFF);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hot {
+    None,
+    Back,
+    Fwd,
+    Refresh,
+    Address,
+    Crumb(usize),
+    Organize,
+    Open,
+    NewFolder,
+    Views,
+}
+
+pub struct Win {
+    h: HWND,
+    list: HWND,
+    tree: HWND,
+    addr: HWND,
+    search: HWND,
+    dpi: u32,
+    font: HFONT,
+    bold: HFONT,
+    big: HFONT,
+    glyph: HFONT,
+    path: PathBuf,
+    hist: Vec<PathBuf>,
+    hi: usize,
+    all: Vec<Entry>,
+    view: Vec<usize>,
+    filter: String,
+    sort: Col,
+    desc: bool,
+    gen: u32,
+    watch_stop: usize,
+    types: Types,
+    icons: Icons,
+    error: Option<String>,
+    loading: bool,
+    hot: Hot,
+    tracking: bool,
+    crumbs: Vec<(String, PathBuf)>,
+    crumb_rects: Vec<RECT>,
+    keep_sel: Vec<String>,
+    rename_after: Option<String>,
+    tree_paths: Vec<Option<PathBuf>>,
+    tree_filled: HashSet<isize>,
+    show_hidden: bool,
+    il: [isize; 3],
+}
+
+pub fn s(dpi: u32, v: i32) -> i32 {
+    v * dpi as i32 / 96
+}
+
+fn known(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    let mut p = null_mut();
+    unsafe {
+        if SHGetKnownFolderPath(id, 0, null_mut(), &mut p) < 0 || p.is_null() {
+            return None;
+        }
+        let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+        CoTaskMemFree(p as _);
+        Some(PathBuf::from(s))
+    }
+}
+
+fn image_list(kind: i32) -> isize {
+    let mut p = null_mut();
+    unsafe { SHGetImageList(kind, &IID_IIMAGELIST, &mut p) };
+    p as isize
+}
+
+fn send(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    unsafe { SendMessageW(h, m, w, l) }
+}
+
+fn get_text(h: HWND) -> String {
+    let n = unsafe { GetWindowTextLengthW(h) } as usize;
+    let mut b = vec![0u16; n + 1];
+    unsafe { GetWindowTextW(h, b.as_mut_ptr(), b.len() as i32) };
+    String::from_utf16_lossy(&b[..n])
+}
+
+fn set_text(h: HWND, t: &str) {
+    let w = wide(t);
+    unsafe { SetWindowTextW(h, w.as_ptr()) };
+}
+
+fn fonts(dpi: u32) -> (HFONT, HFONT, HFONT, HFONT) {
+    unsafe {
+        let mut ncm: NONCLIENTMETRICSW = zeroed();
+        ncm.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
+        SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as _, 0, dpi);
+        let lf: LOGFONTW = ncm.lfMessageFont;
+        let mut b = lf;
+        b.lfWeight = 700;
+        let mut g = lf;
+        g.lfHeight = lf.lfHeight * 5 / 4;
+        let face = wide("Segoe Fluent Icons");
+        let glyph = CreateFontW(-s(dpi, 14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        (CreateFontIndirectW(&lf), CreateFontIndirectW(&b), CreateFontIndirectW(&g), glyph)
+    }
+}
+
+impl Win {
+    fn s(&self, v: i32) -> i32 {
+        s(self.dpi, v)
+    }
+
+    fn client(&self) -> (i32, i32) {
+        let mut r: RECT = unsafe { zeroed() };
+        unsafe { GetClientRect(self.h, &mut r) };
+        (r.right, r.bottom)
+    }
+
+    // ---- layout ----
+    fn nav_h(&self) -> i32 {
+        self.s(40)
+    }
+    fn cmd_h(&self) -> i32 {
+        self.s(32)
+    }
+    fn det_h(&self) -> i32 {
+        self.s(64)
+    }
+    fn tree_w(&self) -> i32 {
+        self.s(210)
+    }
+    fn back_rect(&self) -> RECT {
+        let (x, y, d) = (self.s(8), self.s(7), self.s(26));
+        RECT { left: x, top: y, right: x + d, bottom: y + d }
+    }
+    fn fwd_rect(&self) -> RECT {
+        let b = self.back_rect();
+        RECT { left: b.right + self.s(4), right: b.right + self.s(4) + (b.right - b.left), ..b }
+    }
+    fn addr_rect(&self) -> RECT {
+        let (cw, _) = self.client();
+        RECT { left: self.s(72), top: self.s(8), right: cw - self.s(256), bottom: self.s(32) }
+    }
+    fn refresh_rect(&self) -> RECT {
+        let a = self.addr_rect();
+        RECT { left: a.right - self.s(26), ..a }
+    }
+    fn search_rect(&self) -> RECT {
+        let (cw, _) = self.client();
+        RECT { left: cw - self.s(248), top: self.s(8), right: cw - self.s(8), bottom: self.s(32) }
+    }
+    fn cmd_rect(&self, h: Hot) -> RECT {
+        let (cw, _) = self.client();
+        let (top, bot) = (self.nav_h() + self.s(4), self.nav_h() + self.cmd_h() - self.s(4));
+        let mut x = self.s(8);
+        for (b, w) in [(Hot::Organize, 86), (Hot::Open, 60), (Hot::NewFolder, 86)] {
+            if b == Hot::Open && !self.can_open() {
+                continue;
+            }
+            let r = RECT { left: x, top, right: x + self.s(w), bottom: bot };
+            if b == h {
+                return r;
+            }
+            x = r.right + self.s(4);
+        }
+        if h == Hot::Views {
+            return RECT { left: cw - self.s(52), top, right: cw - self.s(8), bottom: bot };
+        }
+        RECT { left: 0, top: 0, right: 0, bottom: 0 }
+    }
+
+    fn layout(&mut self) {
+        let (cw, ch) = self.client();
+        let top = self.nav_h() + self.cmd_h();
+        let bot = ch - self.det_h();
+        let tw = self.tree_w();
+        unsafe {
+            MoveWindow(self.tree, 0, top, tw, (bot - top).max(0), 1);
+            MoveWindow(self.list, tw + 1, top, (cw - tw - 1).max(0), (bot - top).max(0), 1);
+            let sr = self.search_rect();
+            let inset = self.s(4);
+            MoveWindow(self.search, sr.left + inset, sr.top + inset, sr.right - sr.left - 2 * inset, sr.bottom - sr.top - 2 * inset, 1);
+            let ar = self.addr_rect();
+            MoveWindow(self.addr, ar.left + inset, ar.top + inset, ar.right - ar.left - self.s(30) - inset, ar.bottom - ar.top - 2 * inset, 1);
+        }
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Hot {
+        let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        if inside(self.back_rect()) {
+            return Hot::Back;
+        }
+        if inside(self.fwd_rect()) {
+            return Hot::Fwd;
+        }
+        if inside(self.refresh_rect()) {
+            return Hot::Refresh;
+        }
+        for (i, r) in self.crumb_rects.iter().enumerate() {
+            if inside(*r) {
+                return Hot::Crumb(i);
+            }
+        }
+        if inside(self.addr_rect()) {
+            return Hot::Address;
+        }
+        for b in [Hot::Organize, Hot::Open, Hot::NewFolder, Hot::Views] {
+            if inside(self.cmd_rect(b)) {
+                return b;
+            }
+        }
+        Hot::None
+    }
+
+    // ---- data ----
+    fn selected(&self) -> Vec<usize> {
+        let mut v = Vec::new();
+        let mut i = -1isize;
+        loop {
+            i = send(self.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            if i < 0 {
+                break;
+            }
+            if let Some(&k) = self.view.get(i as usize) {
+                v.push(k);
+            }
+        }
+        v
+    }
+    fn sel_paths(&self) -> Vec<PathBuf> {
+        self.selected().into_iter().map(|k| model::join(&self.path, &self.all[k])).collect()
+    }
+    fn can_open(&self) -> bool {
+        !self.selected().is_empty()
+    }
+    fn in_folder(&self) -> bool {
+        !self.path.as_os_str().is_empty()
+    }
+
+    fn build_crumbs(&mut self) {
+        let mut c = vec![("Computer".to_string(), PathBuf::new())];
+        let mut acc = PathBuf::new();
+        for comp in self.path.components() {
+            use std::path::Component;
+            match comp {
+                Component::Prefix(p) => {
+                    let s = p.as_os_str().to_string_lossy().into_owned();
+                    acc.push(format!("{s}\\"));
+                    c.push((s, acc.clone()));
+                }
+                Component::RootDir => {}
+                Component::Normal(n) => {
+                    acc.push(n);
+                    c.push((n.to_string_lossy().into_owned(), acc.clone()));
+                }
+                _ => {}
+            }
+        }
+        self.crumbs = c;
+    }
+
+    fn folder_name(&self) -> String {
+        self.crumbs.last().map(|c| c.0.clone()).unwrap_or_else(|| "Computer".into())
+    }
+
+    pub fn navigate(&mut self, p: PathBuf, push: bool) {
+        if !p.as_os_str().is_empty() && !p.is_dir() {
+            if p.exists() {
+                ops::open(self.h, &p);
+            } else {
+                let m = wide(&format!("Windows can't find '{}'. Check the spelling and try again.", p.display()));
+                let t = wide("Files");
+                unsafe { MessageBoxW(self.h, m.as_ptr(), t.as_ptr(), MB_ICONERROR) };
+            }
+            return;
+        }
+        if push {
+            self.hist.truncate(self.hi + 1);
+            if self.hist.last() != Some(&p) {
+                self.hist.push(p.clone());
+            }
+            self.hi = self.hist.len() - 1;
+        }
+        self.path = p;
+        self.build_crumbs();
+        self.filter.clear();
+        set_text(self.search, "");
+        let cue = wide(&format!("Search {}", self.folder_name()));
+        send(self.search, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
+        set_text(self.h, &self.folder_name());
+        self.keep_sel.clear();
+        self.all.clear();
+        self.view.clear();
+        send(self.list, LVM_SETITEMCOUNT, 0, 0);
+        self.reload();
+        self.watch();
+        unsafe { InvalidateRect(self.h, null(), 0) };
+    }
+
+    /// Re-list the folder on a worker thread; results come back as WM_LOADED.
+    fn reload(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
+        self.loading = true;
+        let (gen, path, hidden, h) = (self.gen, self.path.clone(), self.show_hidden, self.h as usize);
+        std::thread::spawn(move || {
+            let r = Box::new(model::list(&path, hidden));
+            unsafe { PostMessageW(h as HWND, WM_LOADED, gen as usize, Box::into_raw(r) as isize) };
+        });
+    }
+
+    /// Folder change watcher: posts WM_CHANGED; replaced on every navigation.
+    fn watch(&mut self) {
+        if self.watch_stop != 0 {
+            unsafe { SetEvent(self.watch_stop as HANDLE) };
+        }
+        self.watch_stop = 0;
+        if !self.in_folder() {
+            return;
+        }
+        let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if stop.is_null() {
+            return;
+        }
+        self.watch_stop = stop as usize;
+        let (path, h, stop) = (wide(&self.path.to_string_lossy()), self.h as usize, stop as usize);
+        std::thread::spawn(move || unsafe {
+            // FILE_NOTIFY_CHANGE_FILE_NAME | DIR_NAME | ATTRIBUTES | SIZE | LAST_WRITE
+            let c = FindFirstChangeNotificationW(path.as_ptr(), 0, 0x1 | 0x2 | 0x4 | 0x8 | 0x10);
+            if c == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                CloseHandle(stop as HANDLE);
+                return;
+            }
+            let hs = [c, stop as HANDLE];
+            loop {
+                let r = WaitForMultipleObjects(2, hs.as_ptr(), 0, u32::MAX);
+                if r != 0 {
+                    break;
+                }
+                PostMessageW(h as HWND, WM_CHANGED, 0, 0);
+                if FindNextChangeNotification(c) == 0 {
+                    break;
+                }
+            }
+            FindCloseChangeNotification(c);
+            CloseHandle(stop as HANDLE);
+        });
+    }
+
+    fn apply_view(&mut self) {
+        let f = self.filter.to_lowercase();
+        self.view = (0..self.all.len()).filter(|&i| f.is_empty() || self.all[i].name.to_lowercase().contains(&f)).collect();
+        model::sort(&self.all, &mut self.view, self.sort, self.desc, &mut self.types);
+        send(self.list, LVM_SETITEMCOUNT, self.view.len(), LVSICF_NOSCROLL);
+        unsafe { InvalidateRect(self.list, null(), 0) };
+        self.sort_arrows();
+    }
+
+    fn sort_arrows(&self) {
+        let hdr = send(self.list, LVM_GETHEADER, 0, 0) as HWND;
+        for (i, c) in COLS.iter().enumerate() {
+            let mut it: HDITEMW = unsafe { zeroed() };
+            it.mask = HDI_FORMAT;
+            send(hdr, HDM_GETITEMW, i, &mut it as *mut _ as isize);
+            it.fmt &= !(HDF_SORTUP | HDF_SORTDOWN);
+            if *c == self.sort {
+                it.fmt |= if self.desc { HDF_SORTDOWN } else { HDF_SORTUP };
+            }
+            send(hdr, HDM_SETITEMW, i, &it as *const _ as isize);
+        }
+    }
+
+    fn select_names(&mut self, names: &[String], edit: bool) {
+        let mut first = None;
+        for (row, &k) in self.view.iter().enumerate() {
+            if names.iter().any(|n| n.eq_ignore_ascii_case(&self.all[k].name)) {
+                self.set_state(row as isize, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                first.get_or_insert(row);
+            }
+        }
+        if let Some(r) = first {
+            send(self.list, LVM_ENSUREVISIBLE, r, 0);
+            if edit {
+                unsafe { SetFocus(self.list) };
+                send(self.list, LVM_EDITLABELW, r, 0);
+            }
+        }
+    }
+
+    fn set_state(&self, row: isize, state: u32, mask: u32) {
+        let mut it: windows_sys::Win32::UI::Controls::LVITEMW = unsafe { zeroed() };
+        it.state = state;
+        it.stateMask = mask;
+        send(self.list, LVM_SETITEMSTATE, row as usize, &it as *const _ as isize);
+    }
+
+    fn on_loaded(&mut self, gen: u32, r: Box<Result<Vec<Entry>, String>>) {
+        if gen != self.gen {
+            return;
+        }
+        self.loading = false;
+        match *r {
+            Ok(v) => {
+                self.all = v;
+                self.error = None;
+            }
+            Err(e) => {
+                self.all.clear();
+                self.error = Some(e);
+            }
+        }
+        self.apply_view();
+        let keep = std::mem::take(&mut self.keep_sel);
+        if let Some(n) = self.rename_after.take() {
+            self.select_names(&[n], true);
+        } else if !keep.is_empty() {
+            self.select_names(&keep, false);
+        }
+        unsafe { InvalidateRect(self.h, null(), 0) };
+    }
+
+    fn refresh(&mut self) {
+        self.keep_sel = self.selected().into_iter().map(|k| self.all[k].name.clone()).collect();
+        self.reload();
+    }
+
+    fn cell(&mut self, k: usize, col: i32) -> String {
+        let e = &self.all[k];
+        match COLS.get(col as usize) {
+            Some(Col::Name) => e.name.clone(),
+            Some(Col::Date) => model::fmt_time(e.mtime),
+            Some(Col::Type) => {
+                let e = &self.all[k];
+                self.types.get(e).to_string()
+            }
+            Some(Col::Size) => match e.drive {
+                Some((total, free, _)) if total > 0 => format!("{} free of {}", model::fmt_bytes(free), model::fmt_bytes(total)),
+                Some(_) => String::new(),
+                None if e.dir => String::new(),
+                None => model::fmt_size_kb(e.size),
+            },
+            None => String::new(),
+        }
+    }
+
+    // ---- actions ----
+    fn open_selected(&mut self) {
+        let sel = self.selected();
+        if sel.len() == 1 && self.all[sel[0]].dir {
+            let p = model::join(&self.path, &self.all[sel[0]]);
+            self.navigate(p, true);
+            return;
+        }
+        for k in sel {
+            if !self.all[k].dir {
+                ops::open(self.h, &model::join(&self.path, &self.all[k]));
+            }
+        }
+    }
+
+    fn back(&mut self) {
+        if self.hi > 0 {
+            self.hi -= 1;
+            let p = self.hist[self.hi].clone();
+            self.navigate(p, false);
+        }
+    }
+    fn forward(&mut self) {
+        if self.hi + 1 < self.hist.len() {
+            self.hi += 1;
+            let p = self.hist[self.hi].clone();
+            self.navigate(p, false);
+        }
+    }
+    fn up(&mut self) {
+        if !self.in_folder() {
+            return;
+        }
+        let up = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let from = self.path.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.navigate(up, true);
+        if let Some(n) = from {
+            self.keep_sel = vec![n];
+        }
+    }
+
+    fn paste(&self) {
+        if !self.in_folder() {
+            return;
+        }
+        if let Some((paths, cut)) = ops::get_clipboard(self.h) {
+            ops::transfer(&paths, &self.path, cut);
+        }
+    }
+
+    fn new_folder(&mut self) {
+        if !self.in_folder() {
+            return;
+        }
+        if let Some(n) = ops::new_folder(&self.path) {
+            self.rename_after = Some(n);
+            self.reload();
+        }
+    }
+
+    fn rename_focused(&self) {
+        let r = send(self.list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
+        if r >= 0 {
+            unsafe { SetFocus(self.list) };
+            send(self.list, LVM_EDITLABELW, r as usize, 0);
+        }
+    }
+
+    fn delete(&self, permanent: bool) {
+        if self.in_folder() {
+            ops::delete(self.h, &self.sel_paths(), permanent);
+        }
+    }
+
+    fn set_view_mode(&self, mode: usize, xl: bool) {
+        send(self.list, LVM_SETIMAGELIST, LVSIL_NORMAL, if xl { self.il[2] } else { self.il[1] });
+        send(self.list, LVM_SETVIEW, mode, 0);
+    }
+
+    fn edit_address(&self) {
+        let t = if self.in_folder() { self.path.to_string_lossy().into_owned() } else { "Computer".into() };
+        set_text(self.addr, &t);
+        unsafe {
+            ShowWindow(self.addr, SW_SHOW);
+            SetFocus(self.addr);
+        }
+        send(self.addr, EM_SETSEL, 0, -1);
+    }
+
+    fn address_go(&mut self) {
+        let t = get_text(self.addr).trim().trim_matches('"').to_string();
+        unsafe {
+            ShowWindow(self.addr, SW_HIDE);
+            SetFocus(self.list);
+        }
+        if t.eq_ignore_ascii_case("computer") || t.eq_ignore_ascii_case("this pc") {
+            self.navigate(PathBuf::new(), true);
+            return;
+        }
+        let expanded = expand_env(&t);
+        let p = if Path::new(&expanded).is_absolute() { PathBuf::from(&expanded) } else { self.path.join(&expanded) };
+        if p.exists() || p.as_os_str().is_empty() {
+            self.navigate(p, true);
+        } else {
+            // Not a path: let the shell try (URLs, shell: folders, programs).
+            ops::open(self.h, Path::new(&expanded));
+        }
+    }
+
+    // ---- menus ----
+    fn popup(&self, items: &[(usize, &str)], x: i32, y: i32) -> usize {
+        unsafe {
+            let m = CreatePopupMenu();
+            for &(id, t) in items {
+                if t.is_empty() {
+                    AppendMenuW(m, MF_SEPARATOR, 0, null());
+                } else {
+                    let w = wide(t);
+                    AppendMenuW(m, MF_STRING, id, w.as_ptr());
+                }
+            }
+            let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, self.h, null());
+            DestroyMenu(m);
+            c as usize
+        }
+    }
+
+    fn organize(&mut self) {
+        let r = self.cmd_rect(Hot::Organize);
+        let mut pt = POINT { x: r.left, y: r.bottom };
+        unsafe { ClientToScreen(self.h, &mut pt) };
+        let c = self.popup(
+            &[(1, "Cut"), (2, "Copy"), (3, "Paste"), (0, ""), (4, "Select all"), (0, ""), (5, "Delete"), (6, "Rename"), (7, "Properties"), (0, ""), (8, "Close")],
+            pt.x,
+            pt.y,
+        );
+        self.command(c);
+    }
+
+    fn command(&mut self, c: usize) {
+        match c {
+            1 => ops::set_clipboard(self.h, &self.sel_paths(), true),
+            2 => ops::set_clipboard(self.h, &self.sel_paths(), false),
+            3 => self.paste(),
+            4 => self.set_state(-1, LVIS_SELECTED, LVIS_SELECTED),
+            5 => self.delete(false),
+            6 => self.rename_focused(),
+            7 => {
+                let p = self.sel_paths();
+                let target = p.first().cloned().unwrap_or_else(|| self.path.clone());
+                if !target.as_os_str().is_empty() {
+                    ops::properties(self.h, &target);
+                }
+            }
+            8 => unsafe {
+                DestroyWindow(self.h);
+            },
+            _ => {}
+        }
+    }
+
+    fn views_menu(&self) {
+        let r = self.cmd_rect(Hot::Views);
+        let mut pt = POINT { x: r.left, y: r.bottom };
+        unsafe { ClientToScreen(self.h, &mut pt) };
+        let c = self.popup(&[(1, "Large icons"), (2, "Medium icons"), (3, "Small icons"), (4, "List"), (5, "Details"), (6, "Tiles")], pt.x, pt.y);
+        match c {
+            1 => self.set_view_mode(LV_VIEW_ICON, true),
+            2 => self.set_view_mode(LV_VIEW_ICON, false),
+            3 => self.set_view_mode(LV_VIEW_SMALLICON, false),
+            4 => self.set_view_mode(LV_VIEW_LIST, false),
+            5 => self.set_view_mode(LV_VIEW_DETAILS, false),
+            6 => self.set_view_mode(LV_VIEW_TILE, true),
+            _ => {}
+        }
+    }
+
+    fn background_menu(&mut self, x: i32, y: i32) {
+        let paste = if ops::can_paste() && self.in_folder() { "Paste" } else { "" };
+        let mut items = vec![(10, "Refresh"), (0, "")];
+        if !paste.is_empty() {
+            items.push((3, paste));
+            items.push((0, ""));
+        }
+        if self.in_folder() {
+            items.push((11, "New folder"));
+            items.push((0, ""));
+        }
+        items.push((7, "Properties"));
+        match self.popup(&items, x, y) {
+            10 => self.refresh(),
+            11 => self.new_folder(),
+            3 => self.paste(),
+            7 => {
+                if self.in_folder() {
+                    ops::properties(self.h, &self.path.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn context_menu(&mut self, item: i32) {
+        let mut pt: POINT = unsafe { zeroed() };
+        unsafe { GetCursorPos(&mut pt) };
+        if item < 0 {
+            self.background_menu(pt.x, pt.y);
+            return;
+        }
+        let paths = self.sel_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let ext = unsafe { GetKeyState(0x10) } < 0;
+        match ctx::show(self.h as isize, &paths, pt.x, pt.y, ext) {
+            ctx::Action::Cut => ops::set_clipboard(self.h, &paths, true),
+            ctx::Action::Copy => ops::set_clipboard(self.h, &paths, false),
+            ctx::Action::Paste => {
+                // Paste onto a folder pastes into it.
+                if let (Some((src, cut)), true) = (ops::get_clipboard(self.h), paths.len() == 1 && paths[0].is_dir()) {
+                    ops::transfer(&src, &paths[0], cut);
+                }
+            }
+            ctx::Action::Delete => self.delete(ext),
+            ctx::Action::Rename => self.rename_focused(),
+            ctx::Action::None => {}
+        }
+    }
+
+    // ---- tree ----
+    fn tree_add(&mut self, parent: isize, text: &str, path: Option<PathBuf>, icon: i32, children: bool, bold: bool) -> isize {
+        let w = wide(text);
+        self.tree_paths.push(path);
+        let mut ins: TVINSERTSTRUCTW = unsafe { zeroed() };
+        ins.hParent = parent;
+        ins.hInsertAfter = TVI_LAST;
+        let mut it: TVITEMW = unsafe { zeroed() };
+        it.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_PARAM | TVIF_CHILDREN | TVIF_STATE;
+        it.pszText = w.as_ptr() as *mut u16;
+        it.iImage = icon;
+        it.iSelectedImage = icon;
+        it.cChildren = i32::from(children);
+        it.lParam = (self.tree_paths.len() - 1) as isize;
+        if bold {
+            it.state = TVIS_BOLD;
+            it.stateMask = TVIS_BOLD;
+        }
+        ins.Anonymous.item = it;
+        send(self.tree, TVM_INSERTITEMW, 0, &ins as *const _ as isize)
+    }
+
+    fn build_tree(&mut self) {
+        let folder_icon = model::sys_icon(Path::new("x"), 0x10, true);
+        let fav = self.tree_add(0, "Favorites", None, folder_icon, true, true);
+        for (name, id) in [("Desktop", &FOLDERID_Desktop), ("Downloads", &FOLDERID_Downloads)] {
+            if let Some(p) = known(id) {
+                let ic = model::sys_icon(&p, 0, false);
+                let h = self.tree_add(fav, name, Some(p), ic, true, false);
+                let _ = h;
+            }
+        }
+        let lib = self.tree_add(0, "Libraries", None, folder_icon, true, true);
+        for (name, id) in [("Documents", &FOLDERID_Documents), ("Music", &FOLDERID_Music), ("Pictures", &FOLDERID_Pictures), ("Videos", &FOLDERID_Videos)] {
+            if let Some(p) = known(id) {
+                let ic = model::sys_icon(&p, 0, false);
+                self.tree_add(lib, name, Some(p), ic, true, false);
+            }
+        }
+        let comp_icon = model::sys_icon(Path::new("C:\\"), 0, false);
+        let comp = self.tree_add(0, "Computer", Some(PathBuf::new()), comp_icon, true, true);
+        for d in model::list(Path::new(""), false).unwrap_or_default() {
+            let p = model::join(Path::new(""), &d);
+            let ic = model::sys_icon(&p, 0, false);
+            self.tree_add(comp, &d.name, Some(p), ic, true, false);
+        }
+        self.tree_filled.insert(comp);
+        for h in [fav, lib, comp] {
+            self.tree_filled.insert(h);
+            send(self.tree, TVM_EXPAND, TVE_EXPAND, h);
+        }
+    }
+
+    fn tree_expand(&mut self, item: isize, param: isize) {
+        if self.tree_filled.contains(&item) {
+            return;
+        }
+        self.tree_filled.insert(item);
+        let Some(Some(p)) = self.tree_paths.get(param as usize).cloned() else { return };
+        if p.as_os_str().is_empty() {
+            return;
+        }
+        let mut dirs: Vec<Entry> = model::list(&p, false).unwrap_or_default().into_iter().filter(|e| e.dir).collect();
+        let mut idx: Vec<usize> = (0..dirs.len()).collect();
+        model::sort(&dirs, &mut idx, Col::Name, false, &mut self.types);
+        let fi = model::sys_icon(Path::new("x"), 0x10, true);
+        for k in idx {
+            let e = &mut dirs[k];
+            let child = p.join(&e.name);
+            let name = e.name.clone();
+            self.tree_add(item, &name, Some(child), fi, true, false);
+        }
+    }
+
+    // ---- painting ----
+    fn paint(&mut self, dc: HDC, cw: i32, ch: i32) {
+        unsafe {
+            fill(dc, RECT { left: 0, top: 0, right: cw, bottom: ch }, WHITE);
+            let nav = RECT { left: 0, top: 0, right: cw, bottom: self.nav_h() };
+            vgrad(dc, nav, NAV_TOP, NAV_BOT);
+            let cmd = RECT { left: 0, top: nav.bottom, right: cw, bottom: nav.bottom + self.cmd_h() };
+            vgrad(dc, cmd, CMD_TOP, CMD_BOT);
+            fill(dc, RECT { top: cmd.bottom - 1, ..cmd }, LINE);
+            SetBkMode(dc, TRANSPARENT as _);
+
+            // Back / forward: round blue buttons.
+            for (hot, r, on, g) in [(Hot::Back, self.back_rect(), self.hi > 0, "\u{E72B}"), (Hot::Fwd, self.fwd_rect(), self.hi + 1 < self.hist.len(), "\u{E72A}")] {
+                let c = if !on { BTN_OFF } else if self.hot == hot { BTN_HOT } else { BTN_ON };
+                circle(dc, r, c);
+                text(dc, self.glyph, WHITE, g, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+
+            // Address box with breadcrumbs.
+            let a = self.addr_rect();
+            fill(dc, a, WHITE);
+            frame(dc, a, if self.hot == Hot::Address { HOT_LINE } else { LINE });
+            self.crumb_rects.clear();
+            if IsWindowVisible(self.addr) == 0 {
+                let mut x = a.left + self.s(8);
+                let limit = self.refresh_rect().left - self.s(4);
+                // Drop leading crumbs that do not fit (W7 shows the tail).
+                let widths: Vec<i32> = self.crumbs.iter().map(|c| measure(dc, self.font, &c.0) + self.s(22)).collect();
+                let mut start = 0;
+                while start + 1 < self.crumbs.len() && widths[start..].iter().sum::<i32>() > limit - x {
+                    start += 1;
+                }
+                self.crumb_rects = vec![RECT { left: 0, top: 0, right: 0, bottom: 0 }; start];
+                for (i, c) in self.crumbs.iter().enumerate().skip(start) {
+                    let w = widths[i] - self.s(14);
+                    let r = RECT { left: x, top: a.top + 2, right: (x + w).min(limit), bottom: a.bottom - 2 };
+                    if self.hot == Hot::Crumb(i) {
+                        fill(dc, r, HOT_FILL);
+                        frame(dc, r, HOT_LINE);
+                    }
+                    text(dc, self.font, TEXT, &c.0, RECT { left: r.left + self.s(4), ..r }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    self.crumb_rects.push(r);
+                    x = r.right;
+                    if i + 1 < self.crumbs.len() {
+                        let sr = RECT { left: x, top: a.top, right: x + self.s(14), bottom: a.bottom };
+                        text(dc, self.glyph, TEXT_DIM, "\u{E76C}", sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        x = sr.right;
+                    }
+                }
+            }
+            let rr = self.refresh_rect();
+            if self.hot == Hot::Refresh {
+                fill(dc, RECT { left: rr.left + 1, top: rr.top + 1, right: rr.right - 1, bottom: rr.bottom - 1 }, HOT_FILL);
+            }
+            fill(dc, RECT { left: rr.left, top: rr.top + self.s(4), right: rr.left + 1, bottom: rr.bottom - self.s(4) }, LINE);
+            text(dc, self.glyph, TEXT, "\u{E72C}", rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            // Search box frame (edit control sits inside).
+            let sr = self.search_rect();
+            fill(dc, sr, WHITE);
+            frame(dc, sr, LINE);
+
+            // Command bar.
+            for (b, label) in [(Hot::Organize, "Organize \u{25BE}"), (Hot::Open, "Open"), (Hot::NewFolder, "New folder"), (Hot::Views, "")] {
+                let r = self.cmd_rect(b);
+                if r.right == 0 {
+                    continue;
+                }
+                if self.hot == b {
+                    round(dc, r, self.s(3), HOT_FILL, HOT_LINE);
+                }
+                if b == Hot::Views {
+                    text(dc, self.glyph, TEXT, "\u{E8FD}  \u{E70D}", r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                } else {
+                    text(dc, self.font, TEXT, label, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                }
+            }
+
+            // Separator between tree and list.
+            let top = cmd.bottom;
+            let bot = ch - self.det_h();
+            fill(dc, RECT { left: self.tree_w(), top, right: self.tree_w() + 1, bottom: bot }, rgb(0xD5DFE5));
+
+            self.paint_details(dc, RECT { left: 0, top: bot, right: cw, bottom: ch });
+        }
+    }
+
+    fn paint_details(&mut self, dc: HDC, r: RECT) {
+        unsafe {
+            vgrad(dc, r, DET_TOP, DET_BOT);
+            fill(dc, RECT { bottom: r.top + 1, ..r }, rgb(0xC5D3E3));
+            let sel = self.selected();
+            let ic = self.s(48);
+            let ix = r.left + self.s(16);
+            let iy = r.top + (r.bottom - r.top - ic) / 2;
+            let tx = ix + ic + self.s(16);
+            let line = |i: i32| RECT { left: tx, top: r.top + self.s(8) + i * self.s(17), right: r.right - self.s(16), bottom: r.top + self.s(8) + (i + 1) * self.s(17) };
+            let f = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+            if let Some(e) = &self.error {
+                text(dc, self.font, rgb(0xC42B1C), e, line(1), f);
+                return;
+            }
+            match sel.len() {
+                0 => {
+                    let icon = model::sys_icon(if self.in_folder() { &self.path } else { Path::new("C:\\") }, 0, false);
+                    ImageList_Draw(self.il[2], icon, dc, ix, iy, ILD_TRANSPARENT);
+                    let n = self.view.len();
+                    let what = if self.loading && n == 0 { "Working on it...".to_string() } else { format!("{} item{}", model::group(n as u64), if n == 1 { "" } else { "s" }) };
+                    text(dc, self.big, TEXT, &what, RECT { top: line(0).top, bottom: line(1).bottom, ..line(0) }, f);
+                }
+                1 => {
+                    let k = sel[0];
+                    let path = self.path.clone();
+                    let icon = self.icons.get(&path, &mut self.all[k]);
+                    ImageList_Draw(self.il[2], icon, dc, ix, iy, ILD_TRANSPARENT);
+                    let e = &self.all[k];
+                    let (name, dir, mtime, size, drive) = (e.name.clone(), e.dir, e.mtime, e.size, e.drive);
+                    text(dc, self.bold, TEXT, &name, line(0), f);
+                    let ty = self.types.get(&self.all[k]).to_string();
+                    text(dc, self.font, TEXT_DIM, &ty, line(1), f);
+                    if let Some((total, free, _)) = drive {
+                        text(dc, self.font, TEXT, &format!("Space free: {}     Total size: {}", model::fmt_bytes(free), model::fmt_bytes(total)), line(2), f);
+                    } else {
+                        text(dc, self.font, TEXT, &format!("Date modified: {}", model::fmt_time(mtime)), line(2), f);
+                        if !dir {
+                            let mut r3 = line(2);
+                            r3.left += self.s(260);
+                            text(dc, self.font, TEXT, &format!("Size: {}", model::fmt_bytes(size)), r3, f);
+                        }
+                    }
+                }
+                n => {
+                    let total: u64 = sel.iter().filter(|&&k| !self.all[k].dir).map(|&k| self.all[k].size).sum();
+                    ImageList_Draw(self.il[2], model::sys_icon(Path::new("x"), 0x80, true), dc, ix, iy, ILD_TRANSPARENT);
+                    text(dc, self.bold, TEXT, &format!("{} items selected", model::group(n as u64)), line(0), f);
+                    text(dc, self.font, TEXT, &format!("Size: {}", model::fmt_bytes(total)), line(1), f);
+                }
+            }
+        }
+    }
+
+    // ---- notifications ----
+    fn notify(&mut self, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
+        let code = nm.code as i32;
+        if nm.idFrom == ID_TREE as usize {
+            let tv = unsafe { &*(lp as *const NMTREEVIEWW) };
+            match code {
+                TVN_ITEMEXPANDINGW => self.tree_expand(tv.itemNew.hItem, tv.itemNew.lParam),
+                TVN_SELCHANGEDW if tv.action != 0 => {
+                    if let Some(Some(p)) = self.tree_paths.get(tv.itemNew.lParam as usize).cloned() {
+                        self.navigate(p, true);
+                    }
+                }
+                _ => {}
+            }
+            return None;
+        }
+        if nm.idFrom != ID_LIST as usize {
+            return None;
+        }
+        match code {
+            LVN_GETDISPINFOW => unsafe {
+                let di = &mut *(lp as *mut NMLVDISPINFOW);
+                let Some(&k) = self.view.get(di.item.iItem as usize) else { return Some(0) };
+                if di.item.mask & LVIF_IMAGE != 0 {
+                    let path = self.path.clone();
+                    di.item.iImage = self.icons.get(&path, &mut self.all[k]);
+                }
+                if di.item.mask & LVIF_TEXT != 0 && !di.item.pszText.is_null() && di.item.cchTextMax > 0 {
+                    let s = self.cell(k, di.item.iSubItem);
+                    let w: Vec<u16> = s.encode_utf16().take(di.item.cchTextMax as usize - 1).collect();
+                    std::ptr::copy_nonoverlapping(w.as_ptr(), di.item.pszText, w.len());
+                    *di.item.pszText.add(w.len()) = 0;
+                }
+                Some(0)
+            },
+            LVN_ODFINDITEMW => unsafe {
+                let fi = &*(lp as *const NMLVFINDITEMW);
+                if fi.lvfi.flags & (LVFI_STRING | LVFI_PARTIAL) == 0 || fi.lvfi.psz.is_null() {
+                    return Some(-1);
+                }
+                let n = (0..).take_while(|&i| *fi.lvfi.psz.add(i) != 0).count();
+                let needle = String::from_utf16_lossy(std::slice::from_raw_parts(fi.lvfi.psz, n)).to_lowercase();
+                let len = self.view.len();
+                let start = (fi.iStart.max(0) as usize).min(len);
+                let found = (0..len).map(|i| (start + i) % len).find(|&row| self.all[self.view[row]].name.to_lowercase().starts_with(&needle));
+                Some(found.map_or(-1, |r| r as isize))
+            },
+            LVN_ITEMACTIVATE => {
+                self.open_selected();
+                Some(0)
+            }
+            LVN_ITEMCHANGED => {
+                let det = { let (cw, ch) = self.client(); RECT { left: 0, top: ch - self.det_h(), right: cw, bottom: ch } };
+                let cmd = RECT { left: 0, top: self.nav_h(), right: self.client().0, bottom: self.nav_h() + self.cmd_h() };
+                unsafe {
+                    InvalidateRect(self.h, &det, 0);
+                    InvalidateRect(self.h, &cmd, 0);
+                }
+                let _ = unsafe { &*(lp as *const NMLISTVIEW) };
+                Some(0)
+            }
+            LVN_COLUMNCLICK => {
+                let lv = unsafe { &*(lp as *const NMLISTVIEW) };
+                let c = COLS.get(lv.iSubItem as usize).copied().unwrap_or(Col::Name);
+                if c == self.sort {
+                    self.desc = !self.desc;
+                } else {
+                    self.sort = c;
+                    self.desc = matches!(c, Col::Date | Col::Size);
+                }
+                self.keep_sel = self.selected().into_iter().map(|k| self.all[k].name.clone()).collect();
+                for r in 0..self.view.len() {
+                    self.set_state(r as isize, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                }
+                self.apply_view();
+                let keep = std::mem::take(&mut self.keep_sel);
+                self.select_names(&keep, false);
+                Some(0)
+            }
+            NM_RCLICK => {
+                let ia = unsafe { &*(lp as *const NMITEMACTIVATE) };
+                self.context_menu(ia.iItem);
+                Some(0)
+            }
+            LVN_KEYDOWN => {
+                let kd = unsafe { &*(lp as *const NMLVKEYDOWN) };
+                let ctrl = unsafe { GetKeyState(0x11) } < 0;
+                let shift = unsafe { GetKeyState(0x10) } < 0;
+                match (kd.wVKey, ctrl, shift) {
+                    (0x2E, _, sh) => self.delete(sh),     // Delete
+                    (0x71, _, _) => self.rename_focused(), // F2
+                    (0x08, _, _) => self.back(),           // Backspace (W7: back)
+                    (0x41, true, _) => self.set_state(-1, LVIS_SELECTED, LVIS_SELECTED),
+                    (0x43, true, _) => ops::set_clipboard(self.h, &self.sel_paths(), false),
+                    (0x58, true, _) => ops::set_clipboard(self.h, &self.sel_paths(), true),
+                    (0x56, true, _) => self.paste(),
+                    (0x4E, true, true) => self.new_folder(),
+                    (0x48, true, _) => {
+                        self.show_hidden = !self.show_hidden;
+                        self.refresh();
+                    }
+                    _ => {}
+                }
+                Some(0)
+            }
+            LVN_BEGINLABELEDITW => {
+                if !self.in_folder() {
+                    return Some(1);
+                }
+                // Select the name without the extension, like Explorer.
+                let di = unsafe { &*(lp as *const NMLVDISPINFOW) };
+                if let Some(&k) = self.view.get(di.item.iItem as usize) {
+                    let e = &self.all[k];
+                    if !e.dir {
+                        if let Some(dot) = e.name.rfind('.') {
+                            let n = e.name[..dot].encode_utf16().count();
+                            let ed = send(self.list, LVM_GETEDITCONTROL, 0, 0) as HWND;
+                            unsafe { PostMessageW(ed, EM_SETSEL, 0, n as isize) };
+                        }
+                    }
+                }
+                Some(0)
+            }
+            LVN_ENDLABELEDITW => {
+                let di = unsafe { &*(lp as *const NMLVDISPINFOW) };
+                if di.item.pszText.is_null() {
+                    return Some(0);
+                }
+                let Some(&k) = self.view.get(di.item.iItem as usize) else { return Some(0) };
+                let n = (0..).take_while(|&i| unsafe { *di.item.pszText.add(i) } != 0).count();
+                let new = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(di.item.pszText, n) });
+                let from = model::join(&self.path, &self.all[k]);
+                match ops::rename(&from, &new) {
+                    Ok(to) => {
+                        self.keep_sel = vec![to.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()];
+                        self.reload();
+                    }
+                    Err(e) => {
+                        let m = wide(&e);
+                        let t = wide("Rename");
+                        unsafe { MessageBoxW(self.h, m.as_ptr(), t.as_ptr(), MB_ICONERROR) };
+                    }
+                }
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+
+    fn nav(&mut self, code: usize) {
+        match code {
+            NAV_BACK => self.back(),
+            NAV_FWD => self.forward(),
+            NAV_UP => self.up(),
+            NAV_REFRESH => self.refresh(),
+            NAV_ADDR => self.edit_address(),
+            NAV_SEARCH => unsafe {
+                SetFocus(self.search);
+                send(self.search, EM_SETSEL, 0, -1);
+            },
+            NAV_NEWWIN => {
+                let p = self.path.clone();
+                open_window(p);
+            }
+            NAV_CLOSE => unsafe {
+                DestroyWindow(self.h);
+            },
+            NAV_ADDR_GO => self.address_go(),
+            NAV_ADDR_CANCEL => unsafe {
+                ShowWindow(self.addr, SW_HIDE);
+                SetFocus(self.list);
+                InvalidateRect(self.h, null(), 0);
+            },
+            NAV_SEARCH_CLEAR => {
+                set_text(self.search, "");
+                unsafe { SetFocus(self.list) };
+            }
+            _ => {}
+        }
+    }
+
+    fn click(&mut self, hot: Hot) {
+        match hot {
+            Hot::Back => self.back(),
+            Hot::Fwd => self.forward(),
+            Hot::Refresh => self.refresh(),
+            Hot::Crumb(i) => {
+                if let Some(p) = self.crumbs.get(i).map(|c| c.1.clone()) {
+                    self.navigate(p, true);
+                }
+            }
+            Hot::Address => self.edit_address(),
+            Hot::Organize => self.organize(),
+            Hot::Open => self.open_selected(),
+            Hot::NewFolder => self.new_folder(),
+            Hot::Views => self.views_menu(),
+            Hot::None => {}
+        }
+    }
+}
+
+fn expand_env(s: &str) -> String {
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+    let src = wide(s);
+    let mut buf = vec![0u16; 2048];
+    let n = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n > buf.len() {
+        return s.to_string();
+    }
+    String::from_utf16_lossy(&buf[..n - 1])
+}
+
+// ---- GDI helpers ----
+fn fill(dc: HDC, r: RECT, c: u32) {
+    unsafe {
+        let b = CreateSolidBrush(c);
+        FillRect(dc, &r, b);
+        DeleteObject(b);
+    }
+}
+fn frame(dc: HDC, r: RECT, c: u32) {
+    fill(dc, RECT { bottom: r.top + 1, ..r }, c);
+    fill(dc, RECT { top: r.bottom - 1, ..r }, c);
+    fill(dc, RECT { right: r.left + 1, ..r }, c);
+    fill(dc, RECT { left: r.right - 1, ..r }, c);
+}
+fn vgrad(dc: HDC, r: RECT, a: u32, b: u32) {
+    let v = |x: i32, y: i32, c: u32| TRIVERTEX { x, y, Red: ((c & 0xFF) << 8) as u16, Green: (c & 0xFF00) as u16, Blue: ((c >> 8) & 0xFF00) as u16, Alpha: 0 };
+    let vs = [v(r.left, r.top, a), v(r.right, r.bottom, b)];
+    let m = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
+    unsafe { GradientFill(dc, vs.as_ptr(), 2, &m as *const _ as _, 1, GRADIENT_FILL_RECT_V) };
+}
+fn circle(dc: HDC, r: RECT, c: u32) {
+    unsafe {
+        let b = CreateSolidBrush(c);
+        let p = CreatePen(PS_SOLID, 1, c);
+        let (ob, op) = (SelectObject(dc, b), SelectObject(dc, p));
+        Ellipse(dc, r.left, r.top, r.right, r.bottom);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(b);
+        DeleteObject(p);
+    }
+}
+fn round(dc: HDC, r: RECT, rad: i32, f: u32, l: u32) {
+    unsafe {
+        let b = CreateSolidBrush(f);
+        let p = CreatePen(PS_SOLID, 1, l);
+        let (ob, op) = (SelectObject(dc, b), SelectObject(dc, p));
+        RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(b);
+        DeleteObject(p);
+    }
+}
+fn text(dc: HDC, font: HFONT, c: u32, s: &str, mut r: RECT, f: u32) {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    unsafe {
+        let o = SelectObject(dc, font);
+        SetTextColor(dc, c);
+        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, f | DT_NOPREFIX);
+        SelectObject(dc, o);
+    }
+}
+fn measure(dc: HDC, font: HFONT, s: &str) -> i32 {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe {
+        let o = SelectObject(dc, font);
+        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, o);
+    }
+    r.right - r.left
+}
+
+unsafe fn state<'a>(h: HWND) -> Option<&'a mut Win> {
+    (GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Win).as_mut()
+}
+
+thread_local! {
+    static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Opens a new window on `path` (empty = Computer).
+pub fn open_window(path: PathBuf) {
+    unsafe {
+        let class = wide(CLASS);
+        let title = wide("Files");
+        let h = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            null_mut(),
+            null_mut(),
+            crate::instance(),
+            null(),
+        );
+        if h.is_null() {
+            return;
+        }
+        let dpi = GetDpiForWindow(h).max(96);
+        SetWindowPos(h, null_mut(), 0, 0, s(dpi, 980), s(dpi, 640), SWP_NOMOVE | SWP_NOZORDER);
+        let (font, bold, big, glyph) = fonts(dpi);
+        let mk = |cls: &str, style: u32, ex: u32, id: i32| {
+            let c = wide(cls);
+            CreateWindowExW(ex, c.as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style, 0, 0, 0, 0, h, id as usize as _, crate::instance(), null())
+        };
+        let list = mk("SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_EDITLABELS | LVS_OWNERDATA | LVS_SHAREIMAGELISTS | WS_TABSTOP, 0, ID_LIST);
+        let tree = mk("SysTreeView32", TVS_HASBUTTONS | TVS_SHOWSELALWAYS | TVS_TRACKSELECT | TVS_FULLROWSELECT | TVS_NOHSCROLL | WS_TABSTOP, 0, ID_TREE);
+        let search = mk("Edit", 0x80 /* ES_AUTOHSCROLL */ | WS_TABSTOP, 0, ID_SEARCH);
+        let addr = mk("Edit", 0x80, 0, ID_ADDR);
+        ShowWindow(addr, SW_HIDE);
+        let ex = wide("Explorer");
+        SetWindowTheme(list, ex.as_ptr(), null());
+        SetWindowTheme(tree, ex.as_ptr(), null());
+        for c in [list, tree, search, addr] {
+            SendMessageW(c, WM_SETFONT, font as usize, 1);
+        }
+        send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP | LVS_EX_DOUBLEBUFFER) as isize);
+        send(tree, TVM_SETEXTENDEDSTYLE, 0, (TVS_EX_DOUBLEBUFFER | TVS_EX_AUTOHSCROLL | TVS_EX_FADEINOUTEXPANDOS) as isize);
+        send(tree, TVM_SETITEMHEIGHT, s(dpi, 22) as usize, 0);
+        let il = [image_list(SHIL_SMALL), image_list(SHIL_LARGE), image_list(SHIL_EXTRALARGE)];
+        send(list, LVM_SETIMAGELIST, LVSIL_SMALL, il[0]);
+        send(list, LVM_SETIMAGELIST, LVSIL_NORMAL, il[1]);
+        send(tree, TVM_SETIMAGELIST, 0, il[0]);
+        for (i, (name, w, right)) in [("Name", 260, false), ("Date modified", 150, false), ("Type", 150, false), ("Size", 100, true)].iter().enumerate() {
+            let t = wide(name);
+            let mut c: LVCOLUMNW = zeroed();
+            c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+            c.cx = s(dpi, *w);
+            c.fmt = if *right { LVCFMT_RIGHT } else { 0 };
+            c.pszText = t.as_ptr() as *mut u16;
+            send(list, LVM_INSERTCOLUMNW, i, &c as *const _ as isize);
+        }
+        let w = Box::new(Win {
+            h,
+            list,
+            tree,
+            addr,
+            search,
+            dpi,
+            font,
+            bold,
+            big,
+            glyph,
+            path: PathBuf::new(),
+            hist: Vec::new(),
+            hi: 0,
+            all: Vec::new(),
+            view: Vec::new(),
+            filter: String::new(),
+            sort: Col::Name,
+            desc: false,
+            gen: 0,
+            watch_stop: 0,
+            types: Types::default(),
+            icons: Icons::default(),
+            error: None,
+            loading: false,
+            hot: Hot::None,
+            tracking: false,
+            crumbs: Vec::new(),
+            crumb_rects: Vec::new(),
+            keep_sel: Vec::new(),
+            rename_after: None,
+            tree_paths: Vec::new(),
+            tree_filled: HashSet::new(),
+            show_hidden: false,
+            il,
+        });
+        let wp = Box::into_raw(w);
+        SetWindowLongPtrW(h, GWLP_USERDATA, wp as isize);
+        COUNT.with(|c| c.set(c.get() + 1));
+        let w = &mut *wp;
+        w.build_tree();
+        w.layout();
+        w.navigate(path, true);
+        ShowWindow(h, SW_SHOWNORMAL);
+        SetFocus(list);
+    }
+}
+
+pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(r) = ctx::handle_msg(m, wp, lp) {
+        if matches!(m, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
+            return r;
+        }
+    }
+    let Some(w) = state(h) else { return DefWindowProcW(h, m, wp, lp) };
+    match m {
+        WM_SIZE => {
+            w.layout();
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            let (cw, ch) = w.client();
+            let mem = CreateCompatibleDC(dc);
+            let bmp = CreateCompatibleBitmap(dc, cw.max(1), ch.max(1));
+            let ob = SelectObject(mem, bmp);
+            w.paint(mem, cw, ch);
+            BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, ob);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            EndPaint(h, &ps);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE => {
+            if !w.tracking {
+                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                w.tracking = TrackMouseEvent(&mut t) != 0;
+            }
+            let hot = w.hit((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            if hot != w.hot {
+                w.hot = hot;
+                let r = RECT { left: 0, top: 0, right: w.client().0, bottom: w.nav_h() + w.cmd_h() };
+                InvalidateRect(h, &r, 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            w.tracking = false;
+            w.hot = Hot::None;
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_LBUTTONUP => {
+            let hot = w.hit((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            w.click(hot);
+            0
+        }
+        WM_NOTIFY => {
+            let nm = &*(lp as *const NMHDR);
+            match w.notify(nm, lp) {
+                Some(r) => r,
+                None => DefWindowProcW(h, m, wp, lp),
+            }
+        }
+        WM_COMMAND => {
+            let (id, code) = ((wp & 0xFFFF) as i32, ((wp >> 16) & 0xFFFF) as u32);
+            if id == ID_SEARCH && code == EN_CHANGE {
+                w.filter = get_text(w.search);
+                w.apply_view();
+                InvalidateRect(h, null(), 0);
+            } else if id == ID_ADDR && code == EN_KILLFOCUS {
+                ShowWindow(w.addr, SW_HIDE);
+                InvalidateRect(h, null(), 0);
+            }
+            0
+        }
+        WM_CTLCOLOREDIT => {
+            let dc = wp as HDC;
+            SetTextColor(dc, rgb(0x000000));
+            GetStockObject(0 /* WHITE_BRUSH */) as LRESULT
+        }
+        WM_LOADED => {
+            let r = Box::from_raw(lp as *mut Result<Vec<Entry>, String>);
+            w.on_loaded(wp as u32, r);
+            0
+        }
+        WM_CHANGED => {
+            SetTimer(h, TIMER_CHANGED, 250, None);
+            0
+        }
+        WM_TIMER if wp == TIMER_CHANGED => {
+            KillTimer(h, TIMER_CHANGED);
+            w.refresh();
+            0
+        }
+        WM_NAV => {
+            w.nav(wp);
+            0
+        }
+        WM_SETFOCUS => {
+            SetFocus(w.list);
+            0
+        }
+        WM_DPICHANGED => {
+            w.dpi = ((wp >> 16) & 0xFFFF) as u32;
+            for f in [w.font, w.bold, w.big, w.glyph] {
+                DeleteObject(f);
+            }
+            (w.font, w.bold, w.big, w.glyph) = fonts(w.dpi);
+            for c in [w.list, w.tree, w.search, w.addr] {
+                SendMessageW(c, WM_SETFONT, w.font as usize, 1);
+            }
+            let r = &*(lp as *const RECT);
+            SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            0
+        }
+        WM_DESTROY => {
+            if w.watch_stop != 0 {
+                SetEvent(w.watch_stop as HANDLE);
+            }
+            for f in [w.font, w.bold, w.big, w.glyph] {
+                DeleteObject(f);
+            }
+            SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+            drop(Box::from_raw(w as *mut Win));
+            let left = COUNT.with(|c| {
+                c.set(c.get().saturating_sub(1));
+                c.get()
+            });
+            if left == 0 {
+                PostQuitMessage(0);
+            }
+            0
+        }
+        _ => DefWindowProcW(h, m, wp, lp),
+    }
+}
+
+/// Keyboard shortcuts that work anywhere in a Files window (called from the message loop).
+/// Returns true if the message was consumed.
+pub fn pre_translate(msg: &MSG) -> bool {
+    unsafe {
+        let root = GetAncestor(msg.hwnd, GA_ROOT);
+        if root.is_null() || state(root).is_none() {
+            return false;
+        }
+        let id = GetDlgCtrlID(msg.hwnd);
+        let ctrl = GetKeyState(0x11) < 0;
+        let code = match msg.message {
+            WM_SYSKEYDOWN => match msg.wParam {
+                0x25 => Some(NAV_BACK),
+                0x27 => Some(NAV_FWD),
+                0x26 => Some(NAV_UP),
+                0x44 => Some(NAV_ADDR), // Alt+D
+                _ => None,
+            },
+            WM_KEYDOWN => match (msg.wParam, ctrl, id) {
+                (0x0D, _, ID_ADDR) => Some(NAV_ADDR_GO),
+                (0x1B, _, ID_ADDR) => Some(NAV_ADDR_CANCEL),
+                (0x1B, _, ID_SEARCH) => Some(NAV_SEARCH_CLEAR),
+                (0x0D, _, ID_SEARCH) => {
+                    let w = state(root).unwrap();
+                    SetFocus(w.list);
+                    return true;
+                }
+                (0xA6, _, _) => Some(NAV_BACK),
+                (0xA7, _, _) => Some(NAV_FWD),
+                (0x74, _, _) => Some(NAV_REFRESH),       // F5
+                (0x73, _, _) | (0x4C, true, _) => Some(NAV_ADDR), // F4, Ctrl+L
+                (0x72, _, _) | (0x45, true, _) | (0x46, true, _) => Some(NAV_SEARCH), // F3, Ctrl+E, Ctrl+F
+                (0x4E, true, _) if GetKeyState(0x10) >= 0 => Some(NAV_NEWWIN), // Ctrl+N
+                (0x57, true, _) => Some(NAV_CLOSE),      // Ctrl+W
+                _ => None,
+            },
+            WM_XBUTTONUP => match (msg.wParam >> 16) & 0xFFFF {
+                1 => Some(NAV_BACK),
+                2 => Some(NAV_FWD),
+                _ => None,
+            },
+            _ => None,
+        };
+        match code {
+            Some(c) => {
+                SendMessageW(root, WM_NAV, c, 0);
+                true
+            }
+            None => false,
+        }
+    }
+}
