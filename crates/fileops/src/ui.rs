@@ -12,7 +12,7 @@ use std::sync::{Arc, Once};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::UI::Controls::{
-    CloseThemeData, DrawThemeBackground, GetThemePartSize, OpenThemeDataForDpi, HTHEME, PBFS_ERROR, PBFS_NORMAL, PBFS_PAUSED, PP_BAR, PP_FILL,
+    CloseThemeData, DrawThemeBackground, GetThemePartSize, HTHEME, PBFS_ERROR, PBFS_NORMAL, PBFS_PAUSED, PP_BAR, PP_FILL,
     PP_MOVEOVERLAY, TS_TRUE,
 };
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE};
@@ -26,7 +26,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::HiDpi::{
-    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, OpenThemeDataForDpi, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
