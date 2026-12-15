@@ -78,6 +78,8 @@ struct Row {
     /// All Programs folder row: key into `expanded`.
     tree: Option<PathBuf>,
     frequent: bool,
+    /// Dim text at the right (file results: where it is, shortened).
+    hint: String,
 }
 
 impl Row {
@@ -574,7 +576,9 @@ impl St {
             for p in &self.files {
                 let act = if p.is_dir() { Act::Folder(p.clone()) } else { Act::File(p.clone()) };
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                rows.push(Row::item(name, act, Some(p.clone()), false));
+                let mut row = Row::item(name, act, Some(p.clone()), false);
+                row.hint = short_dir(p);
+                rows.push(row);
             }
         }
         if rows.is_empty() {
@@ -661,7 +665,14 @@ impl St {
                         DrawIconEx(dc, ix, rc.top + (rc.bottom - rc.top - size) / 2, ic, size, size, 0, null_mut(), DI_NORMAL);
                     }
                 }
-                text(dc, self.font, TEXT, &row.text, r(ix + size + self.s(8), rc.top, rc.right - self.s(4), rc.bottom), one);
+                let mut right = rc.right - self.s(4);
+                if !row.hint.is_empty() {
+                    // Location right-aligned, up to half the row; the name gets the rest.
+                    let hw = text_width(dc, self.font, &row.hint).min((rc.right - rc.left) / 2);
+                    text(dc, self.font, HINT, &row.hint, r(right - hw, rc.top, right, rc.bottom), (one & !DT_END_ELLIPSIS) | DT_RIGHT | DT_PATH_ELLIPSIS);
+                    right -= hw + self.s(10);
+                }
+                text(dc, self.font, TEXT, &row.text, r(ix + size + self.s(8), rc.top, right, rc.bottom), one);
             }
             RestoreDC(dc, saved);
 
@@ -1352,4 +1363,37 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         _ => {}
     }
     DefWindowProcW(h, msg, wp, lp)
+}
+
+/// Dim location text.
+const HINT: u32 = 0x0080_7870;
+
+fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
+    let w: Vec<u16> = s.encode_utf16().collect();
+    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe {
+        let o = SelectObject(dc, font);
+        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, o);
+    }
+    rc.right
+}
+
+/// Folder of `p`, short: `~\Documents\Work`, `C:\…\System32\drivers`.
+fn short_dir(p: &std::path::Path) -> String {
+    let Some(dir) = p.parent() else { return String::new() };
+    let d = dir.to_string_lossy().into_owned();
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let (prefix, rest) = if !home.is_empty() && d.to_lowercase().starts_with(&home.to_lowercase()) {
+        ("~".to_string(), d[home.len()..].trim_start_matches('\\').to_string())
+    } else {
+        let (a, b) = d.split_once('\\').unwrap_or((d.as_str(), ""));
+        (a.to_string(), b.to_string())
+    };
+    let parts: Vec<&str> = rest.split('\\').filter(|s| !s.is_empty()).collect();
+    match parts.len() {
+        0 => format!("{prefix}\\"),
+        1 | 2 => format!("{prefix}\\{}", parts.join("\\")),
+        n => format!("{prefix}\\…\\{}\\{}", parts[n - 2], parts[n - 1]),
+    }
 }
