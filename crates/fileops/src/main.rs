@@ -56,7 +56,7 @@ fn resume_all() {
                 let left = pending.iter().filter(|&&x| x).count();
                 slog!("resume {} ({left} of {} items)", p.display(), items.len());
                 let ctl = Ctl::default();
-                let r = exec::run(&items, &pending, &j, &ctl, &Opts { threads: default_threads(), conflict: Conflict::Skip });
+                let r = exec::run(&items, &pending, &j, &ctl, &Opts { threads: default_threads(), conflict: Conflict::Skip, direct: false });
                 slog!("resumed: {} done, {} failed, {:?}", ctl.done.load(Ordering::Relaxed), r.errors.len(), r.elapsed);
                 let _ = j.finish();
             }
@@ -87,12 +87,14 @@ fn cli(args: &[String]) -> i32 {
     };
     let mut threads = default_threads();
     let mut conflict = Conflict::Skip;
+    let mut direct = false;
     let mut paths = Vec::new();
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--threads" => threads = it.next().and_then(|n| n.parse().ok()).unwrap_or(threads).clamp(1, 64),
             "--overwrite" => conflict = Conflict::Overwrite,
+            "--direct" => direct = true,
             _ => paths.push(a.clone()),
         }
     }
@@ -127,7 +129,7 @@ fn cli(args: &[String]) -> i32 {
     };
     let ctl = Ctl::default();
     let pending = vec![true; plan.items.len()];
-    let r = exec::run(&plan.items, &pending, &j, &ctl, &Opts { threads, conflict });
+    let r = exec::run(&plan.items, &pending, &j, &ctl, &Opts { threads, conflict, direct });
     let _ = j.finish();
     let secs = (scan + r.elapsed).as_secs_f64().max(1e-6);
     let mb = ctl.bytes.load(Ordering::Relaxed) as f64 / 1048576.0;

@@ -71,6 +71,8 @@ impl Ctl {
 pub struct Opts {
     pub threads: usize,
     pub conflict: Conflict,
+    /// Copy straight to the destination name (no .tbpart + rename). Benchmarks only.
+    pub direct: bool,
 }
 
 fn w(p: &Path) -> Vec<u16> {
@@ -123,12 +125,12 @@ enum Outcome {
     Failed(i32),
 }
 
-fn copy_file(it: &Item, ctl: &Ctl, conflict: Conflict) -> Outcome {
+fn copy_file(it: &Item, ctl: &Ctl, conflict: Conflict, direct: bool) -> Outcome {
     if conflict == Conflict::Skip && it.dst.exists() {
         return Outcome::Skipped;
     }
     let size = std::fs::symlink_metadata(&it.src).map(|m| m.len()).unwrap_or(0);
-    let tmp = temp_of(&it.dst);
+    let tmp = if direct { it.dst.clone() } else { temp_of(&it.dst) };
     let ctx = CopyCtx { ctl, last: AtomicU64::new(0) };
     let mut cancel: BOOL = 0;
     let params = COPYFILE2_EXTENDED_PARAMETERS {
@@ -140,6 +142,9 @@ fn copy_file(it: &Item, ctl: &Ctl, conflict: Conflict) -> Outcome {
     };
     let (s, t, d) = (w(&it.src), w(&tmp), w(&it.dst));
     let hr = unsafe { CopyFile2(s.as_ptr(), t.as_ptr(), &params) };
+    if hr >= 0 && direct {
+        return Outcome::Done;
+    }
     if hr < 0 {
         let _ = std::fs::remove_file(&tmp);
         // Undo the byte count of a partial copy.
@@ -186,9 +191,9 @@ fn del_file(it: &Item) -> Outcome {
     }
 }
 
-fn run_one(it: &Item, ctl: &Ctl, conflict: Conflict) -> Outcome {
+fn run_one(it: &Item, ctl: &Ctl, conflict: Conflict, direct: bool) -> Outcome {
     match it.kind {
-        Kind::Copy => copy_file(it, ctl, conflict),
+        Kind::Copy => copy_file(it, ctl, conflict, direct),
         Kind::DelFile => del_file(it),
         Kind::Mkdir => {
             let (s, d) = (w(&it.src), w(&it.dst));
@@ -273,7 +278,7 @@ pub fn run(items: &[Item], pending: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -
                         if !ctl.gate() {
                             break;
                         }
-                        record(k, run_one(&items[k], ctl, o.conflict), ctl, j, &errors);
+                        record(k, run_one(&items[k], ctl, o.conflict, o.direct), ctl, j, &errors);
                     });
                 }
             });
@@ -282,7 +287,7 @@ pub fn run(items: &[Item], pending: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -
                 if !ctl.gate() {
                     break;
                 }
-                record(k, run_one(&items[k], ctl, o.conflict), ctl, j, &errors);
+                record(k, run_one(&items[k], ctl, o.conflict, o.direct), ctl, j, &errors);
             }
         }
         i = end;
