@@ -242,7 +242,7 @@ fn filter(a: &mut App) {
     a.view = (0..ITEMS.len())
         .filter(|&i| {
             let it = &ITEMS[i];
-            (a.cat == 0 || it.cat == CATS[a.cat])
+            (a.cat == 0 || !words.is_empty() || it.cat == CATS[a.cat])
                 && words.iter().all(|w| {
                     it.name.to_lowercase().contains(w) || it.words.contains(w) || it.target.to_lowercase().contains(w) || it.cat.to_lowercase().contains(w)
                 })
