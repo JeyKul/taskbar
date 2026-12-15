@@ -10,6 +10,7 @@
 mod exec;
 mod journal;
 mod plan;
+mod raw;
 mod ui;
 
 use common::slog;

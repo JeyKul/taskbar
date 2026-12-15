@@ -3,6 +3,7 @@
 //! Native path: CopyFile2 per file (keeps attributes, timestamps, ADS). A custom chunked
 //! engine replaces it only with benchmark proof (CLAUDE.md rule 6).
 
+use crate::raw;
 use crate::journal::{Item, Journal, Kind};
 use common::wide;
 use std::ffi::c_void;
@@ -218,6 +219,18 @@ enum Outcome {
 /// The caller journals a `B` record before this runs (see `chunk`).
 fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool, size: Option<u64>) -> Outcome {
     let size = size.unwrap_or_else(|| std::fs::symlink_metadata(&it.src).map(|m| m.len()).unwrap_or(0));
+    let (s, d) = (w(&it.src), w(&it.dst));
+    if size <= raw::SMALL_MAX && raw::enabled() {
+        match raw::copy(&s, &d, overwrite) {
+            Some(raw::Raw::Done(n)) => {
+                ctl.bytes.fetch_add(n, Ordering::Relaxed);
+                return Outcome::Done;
+            }
+            Some(raw::Raw::Exists) => return Outcome::Skipped, // not ours, keep it
+            Some(raw::Raw::Failed(c)) => return Outcome::Failed(c),
+            None => {} // special file: CopyFile2 below
+        }
+    }
     let ctx = CopyCtx { ctl, last: AtomicU64::new(0) };
     let mut cancel: BOOL = 0;
     let params = COPYFILE2_EXTENDED_PARAMETERS {
@@ -229,7 +242,6 @@ fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool, size: Option<u64>) -> Outcom
         pProgressRoutine: Some(progress),
         pvCallbackContext: &ctx as *const CopyCtx as *mut c_void,
     };
-    let (s, d) = (w(&it.src), w(&it.dst));
     let hr = unsafe { CopyFile2(s.as_ptr(), d.as_ptr(), &params) };
     if hr >= 0 {
         return Outcome::Done;
