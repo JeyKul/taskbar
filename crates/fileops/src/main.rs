@@ -42,15 +42,40 @@ fn default_threads() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16)
 }
 
-/// Resume every journal left by a crash. Skips journals of running jobs (locked).
+/// Resume every journal left by a crash. A locked journal belongs to a running job, or
+/// to a process that is still exiting (killed CLI, crashed instance being torn down):
+/// those are retried with backoff for ~30 s, then left to that job or the next start.
 fn resume_all() {
-    let Ok(rd) = std::fs::read_dir(journal_dir()) else { return };
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let mut delay = std::time::Duration::from_millis(250);
+    let mut waited = std::time::Duration::ZERO;
+    loop {
+        let locked = resume_pass(ERROR_SHARING_VIOLATION);
+        if !locked || waited >= std::time::Duration::from_secs(30) {
+            return;
+        }
+        std::thread::sleep(delay);
+        waited += delay;
+        delay = (delay * 2).min(std::time::Duration::from_secs(8));
+    }
+}
+
+/// One pass over the journal folder. Returns true if any journal was locked.
+fn resume_pass(sharing_violation: i32) -> bool {
+    let Ok(rd) = std::fs::read_dir(journal_dir()) else { return false };
+    let mut locked = false;
     for e in rd.flatten() {
         let p = e.path();
         if p.extension().map_or(true, |x| x != "journal") {
             continue;
         }
-        let Ok((j, loaded)) = Journal::open_existing(&p) else { continue };
+        let (j, loaded) = match Journal::open_existing(&p) {
+            Ok(x) => x,
+            Err(e) => {
+                locked |= e.raw_os_error() == Some(sharing_violation);
+                continue;
+            }
+        };
         match loaded {
             Some(Loaded::Resume { items, pending, started }) => {
                 let left = pending.iter().filter(|&&x| x).count();
@@ -67,6 +92,7 @@ fn resume_all() {
             }
         }
     }
+    locked
 }
 
 fn attach_console() {
