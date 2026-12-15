@@ -20,8 +20,25 @@ Run in PowerShell in `C:\tb\`:
 
 Report: mem.ps1 output from T2, pass/fail per test, `host.log` if anything fails.
 
+## Step 2: taskbar (dev mode, explorer keeps running)
+Start only `.\tb-host.exe`. Our bar docks at the TOP (explorer's stays at the bottom).
+| # | do | expect |
+|---|---|---|
+| B1 | look at top edge | dark bar 40 px: blue start square left, icons of open windows, clock+date right; maximized windows stop below it |
+| B2 | open/close Notepad | icon appears/disappears within ~0.5 s |
+| B3 | click a non-active icon / click the active one | window activates / minimizes; again restores |
+| B4 | right-click icon > Close window | window closes |
+| B5 | click start square | menu: Command Prompt, Task Manager, Settings, Sign out, Restart, Shut down. Test only the first 3 |
+| B6 | wait for the minute to change | clock updates |
+| B7 | `Stop-Process -Name tb-taskbar -Force` | bar reappears within ~1 s, work area restored |
+| B8 | `.\tb-host.exe --stop` | bar disappears, top work area released |
+| B9 | `.\mem.ps1` after 1 min idle | report tb-taskbar private/WS |
+| B10 | 150 % scaling (if possible) | bar 60 px, sharp text |
+
+Report: pass/fail per row, mem.ps1 output, `taskbar.log` + screenshot if something looks wrong.
+
 ## Not yet
-Do NOT run `--register` yet: desktop/taskbar are stubs, the session would be a black screen.
+Do NOT run `--register` yet: no desktop/wallpaper and no tray yet.
 
 ## Results
 | date | build | test | result |
