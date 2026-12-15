@@ -78,7 +78,7 @@ struct Row {
     /// All Programs folder row: key into `expanded`.
     tree: Option<PathBuf>,
     frequent: bool,
-    /// Dim text at the right (file results: where it is, shortened).
+    /// Dim prefix before the text (file results: the last two folders).
     hint: String,
 }
 
@@ -665,14 +665,17 @@ impl St {
                         DrawIconEx(dc, ix, rc.top + (rc.bottom - rc.top - size) / 2, ic, size, size, 0, null_mut(), DI_NORMAL);
                     }
                 }
-                let mut right = rc.right - self.s(4);
+                let mut left = ix + size + self.s(8);
+                let right = rc.right - self.s(4);
                 if !row.hint.is_empty() {
-                    // Location right-aligned, up to half the row; the name gets the rest.
-                    let hw = text_width(dc, self.font, &row.hint).min((rc.right - rc.left) / 2);
-                    text(dc, self.font, HINT, &row.hint, r(right - hw, rc.top, right, rc.bottom), (one & !DT_END_ELLIPSIS) | DT_RIGHT | DT_PATH_ELLIPSIS);
-                    right -= hw + self.s(10);
+                    // `parent\folder\` dimmed, then the name. The name always shows in full;
+                    // the folder part gets what is left (shortened with '...').
+                    let nw = text_width(dc, self.font, &row.text);
+                    let hw = text_width(dc, self.font, &row.hint).min((right - left - nw).max(0));
+                    text(dc, self.font, HINT, &row.hint, r(left, rc.top, left + hw, rc.bottom), (one & !DT_END_ELLIPSIS) | DT_PATH_ELLIPSIS);
+                    left += hw;
                 }
-                text(dc, self.font, TEXT, &row.text, r(ix + size + self.s(8), rc.top, right, rc.bottom), one);
+                text(dc, self.font, TEXT, &row.text, r(left, rc.top, right, rc.bottom), one);
             }
             RestoreDC(dc, saved);
 
@@ -1379,21 +1382,19 @@ fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
     rc.right
 }
 
-/// Folder of `p`, short: `~\Documents\Work`, `C:\…\System32\drivers`.
+/// The last two folders above `p`, as a prefix: `drivers\etc\`.
 fn short_dir(p: &std::path::Path) -> String {
     let Some(dir) = p.parent() else { return String::new() };
-    let d = dir.to_string_lossy().into_owned();
-    let home = std::env::var("USERPROFILE").unwrap_or_default();
-    let (prefix, rest) = if !home.is_empty() && d.to_lowercase().starts_with(&home.to_lowercase()) {
-        ("~".to_string(), d[home.len()..].trim_start_matches('\\').to_string())
-    } else {
-        let (a, b) = d.split_once('\\').unwrap_or((d.as_str(), ""));
-        (a.to_string(), b.to_string())
-    };
-    let parts: Vec<&str> = rest.split('\\').filter(|s| !s.is_empty()).collect();
-    match parts.len() {
-        0 => format!("{prefix}\\"),
-        1 | 2 => format!("{prefix}\\{}", parts.join("\\")),
-        n => format!("{prefix}\\…\\{}\\{}", parts[n - 2], parts[n - 1]),
-    }
+    use std::path::Component;
+    let parts: Vec<String> = dir
+        .components()
+        .rev()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .take(2)
+        .collect();
+    parts.iter().rev().map(|s| format!("{s}\\")).collect()
 }
