@@ -981,6 +981,8 @@ fn main() {
         watch(dirs, view);
         ipc(progman as usize);
         slog!("desktop up, {} items", with(|s| s.items.len()).unwrap_or(0));
+        // Startup touched a lot (shell icon code, GDI+): give those pages back.
+        windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(windows_sys::Win32::System::Threading::GetCurrentProcess(), usize::MAX, usize::MAX);
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

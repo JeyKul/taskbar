@@ -64,6 +64,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const APPBAR_CB: u32 = WM_USER + 1;
 const TIMER_CLOCK: usize = 1;
+/// One-shot, a few seconds after start: give back pages startup touched.
+const TIMER_TRIM: usize = 7;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TIP: usize = 2;
 const TIP_DELAY_MS: u32 = 500;
@@ -343,6 +345,7 @@ pub fn create() -> Option<HWND> {
             tip::init(f);
         }
         crate::apps::refresh();
+        SetTimer(h, TIMER_TRIM, 8000, None);
         sys::watch_network(h);
         volume::open(h);
         ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -1185,6 +1188,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_DRAWITEM => {
             let dpi = with(|s| s.dpi).unwrap_or(96);
             return startmenu::draw(&*(lp as *const startmenu::DrawItem), dpi) as LRESULT;
+        }
+        WM_TIMER if wp == TIMER_TRIM => {
+            KillTimer(h, TIMER_TRIM);
+            windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(windows_sys::Win32::System::Threading::GetCurrentProcess(), usize::MAX, usize::MAX);
+            return 0;
         }
         WM_TIMER if wp == TIMER_CLOCK => {
             KillTimer(h, TIMER_CLOCK);

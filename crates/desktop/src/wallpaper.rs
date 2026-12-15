@@ -37,13 +37,12 @@ fn reg(name: &str) -> String {
     String::from_utf16_lossy(&buf[..n])
 }
 
-fn startup() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe {
-        let mut token = 0usize;
-        let input = GdiplusStartupInput { GdiplusVersion: 1, DebugEventCallback: 0, SuppressBackgroundThread: 0, SuppressExternalCodecs: 0 };
-        GdiplusStartup(&mut token, &input, null_mut());
-    });
+/// GDI+ only lives while rendering (it keeps a few MB of heap and a thread).
+fn startup() -> usize {
+    let mut token = 0usize;
+    let input = GdiplusStartupInput { GdiplusVersion: 1, DebugEventCallback: 0, SuppressBackgroundThread: 0, SuppressExternalCodecs: 0 };
+    unsafe { GdiplusStartup(&mut token, &input, null_mut()) };
+    token
 }
 
 /// Drop the cached bitmap (wallpaper or screen size changed).
@@ -70,7 +69,7 @@ fn render(w: i32, h: i32) -> HBITMAP {
         let style: i32 = reg("WallpaperStyle").parse().unwrap_or(10);
         let tile = reg("TileWallpaper") == "1";
         if !path.is_empty() {
-            startup();
+            let token = startup();
             let p = wide(&path);
             let mut img: *mut GpBitmap = null_mut();
             let st = GdipCreateBitmapFromFile(p.as_ptr(), &mut img);
@@ -115,6 +114,7 @@ fn render(w: i32, h: i32) -> HBITMAP {
                 GdipDeleteGraphics(g);
                 GdipDisposeImage(img as _);
             }
+            GdiplusShutdown(token);
         }
         SelectObject(dc, old);
         DeleteDC(dc);
