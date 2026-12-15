@@ -14,6 +14,7 @@ mod volume;
 mod keyhook;
 mod search;
 mod start7;
+mod apps;
 #[allow(dead_code)]
 #[path = "../../settings/src/items.rs"]
 mod settings_items;

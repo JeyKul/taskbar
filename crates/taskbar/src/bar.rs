@@ -286,6 +286,7 @@ pub fn create() -> Option<HWND> {
         if let Some(f) = with(|s| s.font) {
             tip::init(f);
         }
+        crate::apps::refresh();
         sys::watch_network(h);
         volume::open(h);
         ShowWindow(h, SW_SHOWNOACTIVATE);

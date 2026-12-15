@@ -10,7 +10,7 @@
 //! send a message back to this window (SetWindowText, ShowWindow, menus, launching)
 //! runs outside the borrow.
 
-use crate::{search, settings_items as si, startmenu};
+use crate::{apps, search, settings_items as si, startmenu};
 use common::{shell, wide};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -25,7 +25,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, LockWorkStation, EWX_LOGOFF};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{
     SHGetKnownFolderPath, ShellExecuteW, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
 };
@@ -77,7 +77,6 @@ struct Row {
     depth: i32,
     /// All Programs folder row: key into `expanded`.
     tree: Option<PathBuf>,
-    open: bool,
     frequent: bool,
 }
 
@@ -183,6 +182,9 @@ fn known(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 
 /// Name shown for a program path.
 fn disp(p: &Path) -> String {
+    if let Some(id) = p.to_str().and_then(|s| s.strip_prefix(apps::PREFIX)) {
+        return apps::name_of(id).unwrap_or_else(|| id.to_string());
+    }
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "exe" {
@@ -252,7 +254,7 @@ fn flatten(nodes: &[Node], depth: i32, expanded: &HashSet<PathBuf>, rows: &mut V
     for n in nodes {
         if n.dir {
             let open = expanded.contains(&n.path);
-            rows.push(Row { text: n.name.clone(), icon: Some(n.path.clone()), depth, tree: Some(n.path.clone()), open, ..Default::default() });
+            rows.push(Row { text: n.name.clone(), icon: Some(n.path.clone()), depth, tree: Some(n.path.clone()), ..Default::default() });
             if open {
                 flatten(&n.kids, depth + 1, expanded, rows);
             }
@@ -299,7 +301,14 @@ fn mru_remove(p: &Path) {
 }
 
 fn is_program(p: &Path) -> bool {
+    if is_app(p) {
+        return true;
+    }
     p.extension().is_some_and(|e| ["lnk", "exe", "msc", "bat", "cmd"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn is_app(p: &Path) -> bool {
+    p.to_str().is_some_and(|s| s.starts_with(apps::PREFIX))
 }
 
 fn sys_dir() -> PathBuf {
@@ -318,7 +327,7 @@ fn home_rows() -> Vec<Row> {
     for p in &pinned {
         rows.push(Row::item(disp(p), Act::File(p.clone()), Some(p.clone()), true));
     }
-    let mut freq: Vec<PathBuf> = mru_load().into_iter().map(|e| e.1).filter(|p| p.exists()).collect();
+    let mut freq: Vec<PathBuf> = mru_load().into_iter().map(|e| e.1).filter(|p| is_app(p) || p.exists()).collect();
     if freq.is_empty() {
         freq = [shell::sibling("tb-files.exe"), shell::sibling("tb-settings.exe"), Some(sys_dir().join(r"System32\cmd.exe")), Some(sys_dir().join(r"System32\notepad.exe"))]
             .into_iter()
@@ -518,7 +527,15 @@ impl St {
             return rows;
         }
         // Programs: Start menu entries, plus `<query>.exe` from System32 / Windows.
-        let mut progs: Vec<(u32, &String, &PathBuf)> = self.progs.iter().filter_map(|(n, p)| score(n, &words).map(|s| (s, n, p))).collect();
+        let mut progs: Vec<(u32, &String, &PathBuf)> = self
+            .progs
+            .iter()
+            .filter_map(|(n, p)| {
+                // Store apps also match on their app id ("Editor" is Microsoft.WindowsNotepad).
+                let by_id = || p.to_str().filter(|_| is_app(p)).and_then(|id| score(id, &words)).map(|s| s + 3);
+                score(n, &words).or_else(by_id).map(|s| (s, n, p))
+            })
+            .collect();
         progs.sort_by_key(|(s, n, _)| (*s, n.to_lowercase()));
         let mut prog_rows: Vec<Row> = progs.iter().take(10).map(|(_, n, p)| Row::item((*n).clone(), Act::File((*p).clone()), Some((*p).clone()), false)).collect();
         if words.len() == 1 && words[0].chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -571,7 +588,10 @@ impl St {
         if let Some(&h) = self.icons.get(&key) {
             return h;
         }
-        let h = startmenu::file_icon(p, size);
+        let h = match p.to_str().and_then(|s| s.strip_prefix(apps::PREFIX)) {
+            Some(id) => apps::icon(id, size),
+            None => startmenu::file_icon(p, size),
+        };
         self.icons.insert(key, h);
         h
     }
@@ -963,8 +983,16 @@ pub fn visible() -> bool {
 }
 
 pub fn hide() {
+    hide_why(false);
+}
+
+/// `lost_focus`: hidden because another window activated (maybe by clicking Start,
+/// which must then not reopen it).
+fn hide_why(lost_focus: bool) {
     let Some(h) = with(|s| {
-        s.hidden_at = unsafe { GetTickCount64() };
+        if lost_focus {
+            s.hidden_at = unsafe { GetTickCount64() };
+        }
         s.h
     }) else {
         return;
@@ -1071,10 +1099,23 @@ pub fn toggle(button: RECT, bottom: bool, dpi: u32) {
     }
     set_dpi(dpi);
     let Some((h, edit, w, ht)) = with(|s| {
-        s.tree = build_tree(&startmenu::programs_dirs());
+        apps::refresh();
+        let mut tree = build_tree(&startmenu::programs_dirs());
+        for (name, id) in apps::list() {
+            if !tree.iter().any(|n| !n.dir && n.name.eq_ignore_ascii_case(&name)) {
+                tree.push(Node { name, path: PathBuf::from(format!("{}{id}", apps::PREFIX)), dir: false, kids: Vec::new() });
+            }
+        }
+        tree.sort_by_key(|n| (n.dir, n.name.to_lowercase()));
+        s.tree = tree;
         s.progs.clear();
         let mut progs = Vec::new();
         collect(&s.tree, &mut progs);
+        for exe in ["tb-files.exe", "tb-settings.exe"] {
+            if let Some(p) = shell::sibling(exe) {
+                progs.push((disp(&p), p));
+            }
+        }
         s.progs = progs;
         s.links = links();
         s.mode = Mode::Home;
@@ -1120,6 +1161,10 @@ pub fn pre_translate(m: &MSG) -> bool {
     let Some((h, edit, mode, empty)) = with(|s| (s.h, s.edit, s.mode, s.query.is_empty())) else { return false };
     if m.hwnd != edit && m.hwnd != h {
         return false;
+    }
+    if m.wParam == 0x41 && unsafe { GetKeyState(0x11) } < 0 {
+        unsafe { SendMessageW(edit, 0xB1 /* EM_SETSEL */, 0, -1) };
+        return true;
     }
     match m.wParam as u16 {
         0x28 => {
@@ -1187,7 +1232,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return 0;
         }
         WM_ACTIVATE if (wp & 0xFFFF) == 0 => {
-            hide();
+            hide_why(true);
             return 0;
         }
         WM_MOUSEMOVE => {
