@@ -23,3 +23,7 @@ Found in testing or deferred. Top = next.
 
 - Settings: native in-app pages (display, sound, network, personalization, apps...) instead of opening Windows Settings/Control Panel (user request 2026-12-15).
 - Files and Settings: dark mode (with the Aero theme work).
+
+- Tablet mode (idea from user, 2026-12-15): touch-friendly bar/Start (bigger targets, full-screen Start), auto when no keyboard (convertible) or by toggle.
+- Taskbar: thumbnail list for grouped windows (W7 peek); currently click cycles.
+- Desktop: drop icons onto folders (move into), drag image with labels.
