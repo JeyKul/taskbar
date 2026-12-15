@@ -47,6 +47,7 @@ use std::collections::HashSet;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SetCursor, IDC_SIZEALL, HICON};
 use crate::overflow;
+use crate::thumbs;
 use windows_sys::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SendNotifyMessageW, HWND_BROADCAST};
 use std::path::PathBuf;
@@ -823,7 +824,36 @@ fn long_date() -> String {
     }
 }
 
+/// Windows of the hovered task/pin button and its rect (client).
+fn hover_windows(s: &State) -> Option<(Vec<HWND>, RECT)> {
+    match s.hover {
+        Hit::Task(i) => s.tasks.get(i).map(|t| (vec![t.hwnd], s.task_rect(i))),
+        Hit::Pin(i) => {
+            let ws: Vec<HWND> = s.pin_windows(i).into_iter().map(|k| s.tasks[k].hwnd).collect();
+            (!ws.is_empty()).then(|| (ws, s.pin_rect(i)))
+        }
+        _ => None,
+    }
+}
+
+/// Live previews for the hovered button; false when it has no windows.
+fn show_thumbs(h: HWND) -> bool {
+    let Some(Some((ws, r, shell, active, dpi))) = with(|s| hover_windows(s).map(|(w, r)| (w, r, s.shell, s.active, s.dpi))) else { return false };
+    let mut a = POINT { x: r.left, y: r.top };
+    let mut b = POINT { x: r.right, y: r.bottom };
+    unsafe {
+        ClientToScreen(h, &mut a);
+        ClientToScreen(h, &mut b);
+    }
+    tip::hide();
+    thumbs::show(&ws, RECT { left: a.x, top: a.y, right: b.x, bottom: b.y }, shell, active, dpi);
+    true
+}
+
 fn show_tip(h: HWND) {
+    if show_thumbs(h) {
+        return;
+    }
     let Some((text, r)) = with(|s| tip_text(s)) else { return };
     let (x, y, above) = anchor(h, &r);
     tip::show(&text, x, y, above);
@@ -1109,7 +1139,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if changed {
                     InvalidateRect(h, null(), 0);
                     tip::hide();
-                    SetTimer(h, TIMER_TIP, TIP_DELAY_MS, None);
+                    // List already open: follow the mouse to the next button at once.
+                    if !(thumbs::visible() && show_thumbs(h)) {
+                        SetTimer(h, TIMER_TIP, TIP_DELAY_MS, None);
+                    }
                 }
             }
             return 0;
@@ -1137,6 +1170,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             KillTimer(h, TIMER_TIP);
             tip::hide();
+            thumbs::hide();
             match (hit, m) {
                 (Hit::Tray(i), _) => tray_mouse(h, i, m),
                 (_, WM_LBUTTONUP) => click(h, hit),

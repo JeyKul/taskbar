@@ -16,6 +16,7 @@ mod search;
 mod start7;
 mod apps;
 mod overflow;
+mod thumbs;
 #[allow(dead_code)]
 #[path = "../../settings/src/items.rs"]
 mod settings_items;
