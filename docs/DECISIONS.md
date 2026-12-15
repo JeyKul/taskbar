@@ -4,6 +4,7 @@
 |---|---|---|
 | 2026-12-15 | Name: Taskbar (user choice); crates/exes prefixed `tb-` | avoids `taskbar-taskbar.exe`; data dir `%LOCALAPPDATA%\Taskbar` |
 | 2026-12-15 | `windows-sys` 0.59 for host/common, `windows` crate later only for COM-heavy parts | raw FFI, smaller compile, no wrapper overhead |
+| 2026-12-15 | Stay on windows-sys 0.59 for now (latest 0.101); upgrade together with adding the `windows` crate | user OK; no local compiler, 0.59 API known best, FFI decls have no runtime cost |
 | 2026-12-15 | Overlapped pipe handles on both ends | sync handles serialize read+write on one file object; a blocked reader would deadlock replies |
 | 2026-12-15 | One thread per pipe client, blocking waits, no polling | ≤ 6 clients; zero idle CPU; 64–128 KiB stacks |
 | 2026-12-15 | files + fileops start on demand | fast logon, lower idle RAM |
