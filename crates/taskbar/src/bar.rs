@@ -47,7 +47,8 @@ use std::collections::HashSet;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SetCursor, IDC_SIZEALL, HICON};
 use crate::overflow;
-use windows_sys::Win32::Graphics::Gdi::DT_VCENTER;
+use windows_sys::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SendNotifyMessageW, HWND_BROADCAST};
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -324,6 +325,10 @@ pub fn create() -> Option<HWND> {
         sys::watch_network(h);
         volume::open(h);
         ShowWindow(h, SW_SHOWNOACTIVATE);
+        if shell {
+            // Tell running apps to (re-)add their notification icons, as Explorer does.
+            SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), 0, 0);
+        }
         Some(h)
     }
 }
@@ -486,10 +491,15 @@ fn paint(s: &State, hdc: HDC) {
             if s.hover == Hit::Chevron || s.drag.is_some_and(|d| d.3) {
                 fill(mem, &inset(r, s.px(2)), t.hover);
             }
-            let mut rr = r;
-            let w: Vec<u16> = "\u{25B4}".encode_utf16().collect();
-            SetTextColor(mem, t.text);
-            DrawTextW(mem, w.as_ptr(), w.len() as i32, &mut rr, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            // Up chevron (W7 "Show hidden icons"), drawn: fonts lack a good glyph.
+            let (cx, cy, a) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2, s.px(4));
+            let pen = CreatePen(PS_SOLID, s.px(1).max(1) + 1, t.text);
+            let old = SelectObject(mem, pen);
+            MoveToEx(mem, cx - a, cy + a / 2, null_mut());
+            LineTo(mem, cx, cy - a / 2);
+            LineTo(mem, cx + a + 1, cy + a / 2 + 1);
+            SelectObject(mem, old);
+            DeleteObject(pen);
         }
 
         // System icons: network, volume.
