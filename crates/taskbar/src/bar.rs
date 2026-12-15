@@ -43,12 +43,18 @@ use crate::pins;
 use crate::tray::{self, TrayIcon};
 use crate::{keyhook, start7, startmenu, sys, tip, volume};
 use common::shell;
+use std::collections::HashSet;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SetCursor, IDC_SIZEALL, HICON};
+use crate::overflow;
+use windows_sys::Win32::Graphics::Gdi::DT_VCENTER;
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, WM_SYSCOMMAND};
 
 static PINSMSG: AtomicU32 = AtomicU32::new(0);
+static BAR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, ShowWindowAsync, CS_DBLCLKS, HMENU, WM_COPYDATA, WM_DRAWITEM, WM_LBUTTONDBLCLK,
@@ -77,6 +83,7 @@ enum Hit {
     Pin(usize),
     Task(usize),
     Tray(usize),
+    Chevron,
     ShowDesk,
     Net,
     Vol,
@@ -101,6 +108,10 @@ struct State {
     net: i32,
     pins: Vec<pins::Pin>,
     pin_stamp: pins::Stamp,
+    /// Keys of tray icons the user moved to the overflow popup.
+    tray_hidden: HashSet<String>,
+    /// Tray icon being pressed/dragged: (index, start x, start y, moved).
+    drag: Option<(usize, i32, i32, bool)>,
 }
 
 thread_local! {
@@ -127,7 +138,23 @@ impl State {
     }
     /// Indices of visible tray icons, left to right.
     fn tray_visible(&self) -> Vec<usize> {
-        (0..self.tray.len()).filter(|&i| !self.tray[i].hidden && !self.tray[i].icon.is_null()).collect()
+        (0..self.tray.len()).filter(|&i| !self.tray[i].hidden && !self.tray[i].icon.is_null() && !self.tray_hidden.contains(&self.tray[i].key)).collect()
+    }
+    /// Icons the user hid: shown in the overflow popup.
+    pub fn overflow(&self) -> Vec<usize> {
+        (0..self.tray.len()).filter(|&i| !self.tray[i].hidden && !self.tray[i].icon.is_null() && self.tray_hidden.contains(&self.tray[i].key)).collect()
+    }
+    /// Width of the "show hidden icons" chevron (0 when there is nothing to show).
+    fn chev_w(&self) -> i32 {
+        if !self.overflow().is_empty() || self.drag.is_some_and(|d| d.3) {
+            self.px(self.theme.tray_cell)
+        } else {
+            0
+        }
+    }
+    fn chevron_rect(&self) -> RECT {
+        let l = self.tray_left() + self.px(self.theme.gap * 3);
+        RECT { left: l, top: 0, right: l + self.chev_w(), bottom: self.height }
     }
     /// System icons (0 = network, 1 = volume) sit between app icons and the clock.
     fn sys_left(&self) -> i32 {
@@ -140,12 +167,12 @@ impl State {
     }
     fn tray_left(&self) -> i32 {
         let n = self.tray_visible().len() as i32;
-        self.sys_left() - n * self.px(self.theme.tray_cell) - self.px(self.theme.gap * 3)
+        self.sys_left() - n * self.px(self.theme.tray_cell) - self.px(self.theme.gap * 3) - self.chev_w()
     }
     /// Rect of the k-th visible tray icon.
     fn tray_rect(&self, k: usize) -> RECT {
         let c = self.px(self.theme.tray_cell);
-        let l = self.tray_left() + self.px(self.theme.gap * 3) + k as i32 * c;
+        let l = self.tray_left() + self.px(self.theme.gap * 3) + self.chev_w() + k as i32 * c;
         RECT { left: l, top: 0, right: l + c, bottom: self.height }
     }
     fn pin_rect(&self, i: usize) -> RECT {
@@ -174,10 +201,14 @@ impl State {
             return if x < self.sys_rect(1).left { Hit::Net } else { Hit::Vol };
         }
         if x >= self.tray_left() {
-            let off = x - self.tray_left() - self.px(self.theme.gap * 3);
+            let mut off = x - self.tray_left() - self.px(self.theme.gap * 3);
             if off < 0 {
                 return Hit::None;
             }
+            if off < self.chev_w() {
+                return Hit::Chevron;
+            }
+            off -= self.chev_w();
             let k = (off / self.px(self.theme.tray_cell).max(1)) as usize;
             return self.tray_visible().get(k).map_or(Hit::None, |&i| Hit::Tray(i));
         }
@@ -244,6 +275,7 @@ pub fn create() -> Option<HWND> {
         if h.is_null() {
             return None;
         }
+        BAR.store(h as isize, Ordering::Relaxed);
         let dpi = GetDpiForWindow(h).max(96);
         let st = State {
             shell,
@@ -261,6 +293,8 @@ pub fn create() -> Option<HWND> {
             net: 0,
             pins: Vec::new(),
             pin_stamp: Vec::new(),
+            tray_hidden: tray::load_hidden(),
+            drag: None,
         };
         ST.with(|c| *c.borrow_mut() = Some(st));
         refresh_pins(h);
@@ -447,6 +481,17 @@ fn paint(s: &State, hdc: HDC) {
             DrawIconEx(mem, r.left + (r.right - r.left - ti) / 2, r.top + (r.bottom - r.top - ti) / 2, s.tray[i].icon, ti, ti, 0, null_mut(), DI_NORMAL);
         }
 
+        if s.chev_w() > 0 {
+            let r = s.chevron_rect();
+            if s.hover == Hit::Chevron || s.drag.is_some_and(|d| d.3) {
+                fill(mem, &inset(r, s.px(2)), t.hover);
+            }
+            let mut rr = r;
+            let w: Vec<u16> = "\u{25B4}".encode_utf16().collect();
+            SetTextColor(mem, t.text);
+            DrawTextW(mem, w.as_ptr(), w.len() as i32, &mut rr, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        }
+
         // System icons: network, volume.
         let gs = s.px(t.tray_icon);
         for (k, hit) in [(0, Hit::Net), (1, Hit::Vol)] {
@@ -495,6 +540,67 @@ fn paint(s: &State, hdc: HDC) {
         DeleteObject(bmp);
         DeleteDC(mem);
     }
+}
+
+fn hi(lp: LPARAM) -> i32 {
+    ((lp >> 16) & 0xffff) as u16 as i16 as i32
+}
+
+/// Button up after pressing a tray icon: no movement = a click for the app; dragged
+/// onto the chevron or off the bar = hide it in the overflow popup. True if a press
+/// was pending.
+fn tray_drop(h: HWND, x: i32, y: i32) -> bool {
+    let Some(Some(((i, _, _, moved), cr, height))) = with(|s| {
+        let d = s.drag?;
+        let cr = s.chevron_rect();
+        s.drag = None;
+        Some((d, cr, s.height))
+    }) else {
+        return false;
+    };
+    unsafe { ReleaseCapture() };
+    if !moved {
+        tray_mouse(h, i, WM_LBUTTONDOWN);
+        tray_mouse(h, i, WM_LBUTTONUP);
+        return true;
+    }
+    let off_bar = y < 0 || y >= height;
+    if off_bar || (x >= cr.left && x < cr.right) {
+        with(|s| {
+            if let Some(t) = s.tray.get(i) {
+                s.tray_hidden.insert(t.key.clone());
+                tray::save_hidden(&s.tray_hidden);
+            }
+        });
+    }
+    unsafe { InvalidateRect(h, null(), 0) };
+    true
+}
+
+// ---- for the overflow popup (same thread) ----
+
+pub fn hwnd() -> HWND {
+    BAR.load(Ordering::Relaxed) as HWND
+}
+
+/// (tray index, icon, tooltip) of the hidden icons.
+pub fn overflow_items() -> Vec<(usize, HICON, String)> {
+    with(|s| s.overflow().into_iter().map(|i| (i, s.tray[i].icon, s.tray[i].tip.clone())).collect()).unwrap_or_default()
+}
+
+pub fn tray_click(i: usize, m: u32) {
+    tray_mouse(hwnd(), i, m);
+}
+
+/// Move a hidden icon back onto the bar.
+pub fn unhide(i: usize) {
+    with(|s| {
+        if let Some(t) = s.tray.get(i) {
+            s.tray_hidden.remove(&t.key);
+            tray::save_hidden(&s.tray_hidden);
+        }
+    });
+    unsafe { InvalidateRect(hwnd(), null(), 0) };
 }
 
 fn lo(lp: LPARAM) -> i32 {
@@ -630,6 +736,7 @@ fn tip_text(s: &State) -> (String, RECT) {
         Hit::Vol => (volume::text(), s.sys_rect(1)),
         Hit::Clock => (long_date(), s.clock_rect()),
         Hit::ShowDesk => ("Show desktop".into(), s.showdesk_rect()),
+        Hit::Chevron => ("Show hidden icons".into(), s.chevron_rect()),
         Hit::Start => ("Start".into(), s.start_rect()),
         Hit::None => (String::new(), s.start_rect()),
     }
@@ -714,6 +821,16 @@ fn click(h: HWND, hit: Hit) {
         Hit::ShowDesk => show_desktop(),
         Hit::Net | Hit::Vol => sys_click(h, hit),
         Hit::Start => start_menu(h),
+        Hit::Chevron => {
+            let Some((shell, dpi, cr)) = with(|s| (s.shell, s.dpi, s.chevron_rect())) else { return };
+            let mut a = POINT { x: cr.left, y: cr.top };
+            let mut b = POINT { x: cr.right, y: cr.bottom };
+            unsafe {
+                ClientToScreen(h, &mut a);
+                ClientToScreen(h, &mut b);
+            }
+            overflow::toggle(RECT { left: a.x, top: a.y, right: b.x, bottom: b.y }, shell, dpi);
+        }
         Hit::Pin(i) => {
             with(|s| s.pins.get(i).map(|p| pins::launch(p, None)));
         }
@@ -863,6 +980,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_MOUSEMOVE => {
             let x = lo(lp);
+            let (y, dpi) = (hi(lp), with(|s| s.dpi).unwrap_or(96));
+            let started = with(|s| match &mut s.drag {
+                Some(d) if !d.3 && ((x - d.1).abs() > 4 * dpi as i32 / 96 || (y - d.2).abs() > 4 * dpi as i32 / 96) => {
+                    d.3 = true;
+                    true
+                }
+                _ => false,
+            });
+            if started == Some(true) {
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
+                InvalidateRect(h, null(), 0);
+            }
             if let Some((changed, start_track)) = with(|s| {
                 let n = s.hit(x);
                 let c = n != s.hover;
@@ -893,7 +1022,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             return 0;
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONUP => {
+            if m == WM_LBUTTONUP && tray_drop(h, lo(lp), hi(lp)) {
+                return 0;
+            }
             let Some(hit) = with(|s| s.hit(lo(lp))) else { return 0 };
+            if let (Hit::Tray(i), WM_LBUTTONDOWN) = (hit, m) {
+                // Click or drag: decided on button up.
+                with(|s| s.drag = Some((i, lo(lp), hi(lp), false)));
+                SetCapture(h);
+                return 0;
+            }
             KillTimer(h, TIMER_TIP);
             tip::hide();
             match (hit, m) {

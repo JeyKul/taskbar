@@ -4,8 +4,10 @@
 //! `{ u32 signature, u32 NIM_*, NOTIFYICONDATAW32 }`. Handles inside are 32-bit
 //! on every platform. Layout offsets below are relative to the NOTIFYICONDATA.
 
+use std::collections::HashSet;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT};
+use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CopyIcon, DestroyIcon, GetWindowThreadProcessId, IsWindow, PostMessageW, HICON,
     WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER,
@@ -46,6 +48,8 @@ pub struct TrayIcon {
     pub tip: String,
     pub hidden: bool,
     pub version: u32,
+    /// Stable identity for "keep hidden": GUID, else owner exe + icon id.
+    pub key: String,
 }
 
 impl Drop for TrayIcon {
@@ -130,7 +134,11 @@ pub fn handle(list: &mut Vec<TrayIcon>, data: &[u8]) -> bool {
     });
     match (msg, pos) {
         (NIM_ADD, None) => {
-            let mut t = TrayIcon { hwnd, id, guid, callback: 0, icon: null_mut(), tip: String::new(), hidden: false, version: 0 };
+            let key = match guid {
+                Some(g) => g.iter().map(|b| format!("{b:02x}")).collect(),
+                None => format!("{}#{id}", exe_of(hwnd as i32 as isize as HWND).unwrap_or_default().to_lowercase()),
+            };
+            let mut t = TrayIcon { hwnd, id, guid, callback: 0, icon: null_mut(), tip: String::new(), hidden: false, version: 0, key };
             apply(&mut t, &nid, flags);
             list.push(t);
             true
@@ -150,6 +158,40 @@ pub fn handle(list: &mut Vec<TrayIcon>, data: &[u8]) -> bool {
         (NIM_SETFOCUS, Some(_)) => true,
         _ => false,
     }
+}
+
+/// Full path of the program owning window `w`.
+pub fn exe_of(w: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, &mut pid);
+        let hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if hp.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(hp, 0, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(hp);
+        ok.then(|| String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+
+fn hidden_file() -> std::path::PathBuf {
+    common::data_dir().join("tray-hidden.txt")
+}
+
+/// Keys of icons the user moved into the overflow popup.
+pub fn load_hidden() -> HashSet<String> {
+    std::fs::read_to_string(hidden_file()).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+pub fn save_hidden(set: &HashSet<String>) {
+    let _ = std::fs::create_dir_all(common::data_dir());
+    let mut v: Vec<&String> = set.iter().collect();
+    v.sort();
+    let s: String = v.iter().map(|k| format!("{k}\n")).collect();
+    let _ = std::fs::write(hidden_file(), s);
 }
 
 fn makelong(lo: i32, hi: i32) -> u32 {
