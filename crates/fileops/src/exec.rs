@@ -117,14 +117,8 @@ enum Outcome {
 }
 
 /// Files are written directly under their final name (user decision, DECISIONS.md).
-/// A `B` journal record precedes the write, so on resume an existing dst of a started
-/// item is known to be our partial file and is overwritten, while a pre-existing file
-/// of a never-started item still follows the conflict policy.
-fn copy_file(i: usize, it: &Item, j: &Journal, ctl: &Ctl, conflict: Conflict, started: bool) -> Outcome {
-    let overwrite = conflict == Conflict::Overwrite || started;
-    if !overwrite && it.dst.exists() {
-        return Outcome::Skipped;
-    }
+/// The caller journals a `B` record before this runs (see `chunk`).
+fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool) -> Outcome {
     let size = std::fs::symlink_metadata(&it.src).map(|m| m.len()).unwrap_or(0);
     let ctx = CopyCtx { ctl, last: AtomicU64::new(0) };
     let mut cancel: BOOL = 0;
@@ -138,7 +132,6 @@ fn copy_file(i: usize, it: &Item, j: &Journal, ctl: &Ctl, conflict: Conflict, st
         pvCallbackContext: &ctx as *const CopyCtx as *mut c_void,
     };
     let (s, d) = (w(&it.src), w(&it.dst));
-    j.begin(i);
     let hr = unsafe { CopyFile2(s.as_ptr(), d.as_ptr(), &params) };
     if hr >= 0 {
         return Outcome::Done;
@@ -184,9 +177,10 @@ fn del_file(it: &Item) -> Outcome {
     }
 }
 
-fn run_one(i: usize, it: &Item, j: &Journal, ctl: &Ctl, conflict: Conflict, started: bool) -> Outcome {
+/// Everything but copies (those need the batch journal record, see `Run::chunk`).
+fn run_one(it: &Item, conflict: Conflict) -> Outcome {
     match it.kind {
-        Kind::Copy => copy_file(i, it, j, ctl, conflict, started),
+        Kind::Copy => Outcome::Failed(-1), // unreachable: routed by Run::chunk
         Kind::DelFile => del_file(it),
         Kind::Mkdir => {
             let (s, d) = (w(&it.src), w(&it.dst));
@@ -220,37 +214,77 @@ fn run_one(i: usize, it: &Item, j: &Journal, ctl: &Ctl, conflict: Conflict, star
     }
 }
 
-fn record(i: usize, o: Outcome, ctl: &Ctl, j: &Journal, errors: &Mutex<Vec<(usize, i32)>>) {
-    match o {
-        Outcome::Done => {
-            ctl.done.fetch_add(1, Ordering::Relaxed);
-            j.done(i);
-        }
-        Outcome::Skipped => {
-            ctl.skipped.fetch_add(1, Ordering::Relaxed);
-            j.done(i);
-        }
-        Outcome::Failed(code) if code == ERROR_REQUEST_ABORTED && ctl.cancel.load(Ordering::Relaxed) => {}
-        Outcome::Failed(code) => {
-            ctl.failed.fetch_add(1, Ordering::Relaxed);
-            j.failed(i, code);
-            if let Ok(mut e) = errors.lock() {
-                e.push((i, code));
-            }
-        }
-    }
-}
-
 pub struct Report {
     pub elapsed: Duration,
     pub errors: Vec<(usize, i32)>,
     pub cancelled: bool,
 }
 
+/// Items per journal batch. One `B` line before and one `D` line after each batch
+/// instead of two locked writes per file.
+const CHUNK: usize = 16;
+
+struct Run<'a> {
+    items: &'a [Item],
+    started: &'a [bool],
+    j: &'a Journal,
+    ctl: &'a Ctl,
+    o: &'a Opts,
+    errors: Mutex<Vec<(usize, i32)>>,
+}
+
+impl Run<'_> {
+    /// Run a batch. Existence checks happen before the `B` record, so `B` only ever
+    /// marks copies whose dst is ours to (over)write. A lost `D` (crash) just redoes
+    /// the item over our own file.
+    fn chunk(&self, ks: &[usize]) {
+        let mut fin = Vec::with_capacity(ks.len());
+        let mut go = Vec::with_capacity(ks.len());
+        for &k in ks {
+            let it = &self.items[k];
+            let overwrite = self.o.conflict == Conflict::Overwrite || self.started.get(k).copied().unwrap_or(false);
+            if it.kind == Kind::Copy && !overwrite && it.dst.exists() {
+                self.ctl.skipped.fetch_add(1, Ordering::Relaxed);
+                fin.push(k);
+            } else {
+                go.push((k, overwrite));
+            }
+        }
+        let copies: Vec<usize> = go.iter().filter(|(k, _)| self.items[*k].kind == Kind::Copy).map(|(k, _)| *k).collect();
+        self.j.begin_many(&copies);
+        for &(k, overwrite) in &go {
+            if !self.ctl.gate() {
+                break;
+            }
+            let it = &self.items[k];
+            let out = if it.kind == Kind::Copy { copy_file(it, self.ctl, overwrite) } else { run_one(it, self.o.conflict) };
+            match out {
+                Outcome::Done => {
+                    self.ctl.done.fetch_add(1, Ordering::Relaxed);
+                    fin.push(k);
+                }
+                Outcome::Skipped => {
+                    self.ctl.skipped.fetch_add(1, Ordering::Relaxed);
+                    fin.push(k);
+                }
+                Outcome::Failed(code) if code == ERROR_REQUEST_ABORTED && self.ctl.cancel.load(Ordering::Relaxed) => {}
+                Outcome::Failed(code) => {
+                    self.ctl.failed.fetch_add(1, Ordering::Relaxed);
+                    self.j.failed(k, code);
+                    if let Ok(mut e) = self.errors.lock() {
+                        e.push((k, code));
+                    }
+                }
+            }
+        }
+        self.j.done_many(&fin);
+    }
+}
+
 /// Run every item with `pending[i] == true`, in plan order. `started` comes from a resumed journal.
 pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -> Report {
     let t0 = Instant::now();
-    let errors = Mutex::new(Vec::new());
+    let r = Run { items, started, j, ctl, o, errors: Mutex::new(Vec::new()) };
     let mut i = 0;
     while i < items.len() && ctl.gate() {
         let kind = items[i].kind;
@@ -262,29 +296,32 @@ pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl:
         }
         let todo: Vec<usize> = (i..end).filter(|&k| pending.get(k).copied().unwrap_or(false)).collect();
         if todo.len() > 1 && o.threads > 1 {
+            // Small chunks when there are few items, so every thread gets work.
+            let size = (todo.len() / o.threads).clamp(1, CHUNK);
+            let chunks: Vec<&[usize]> = todo.chunks(size).collect();
             let next = AtomicUsize::new(0);
             std::thread::scope(|s| {
-                for _ in 0..o.threads.min(todo.len()) {
-                    s.spawn(|| loop {
-                        let n = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&k) = todo.get(n) else { break };
-                        if !ctl.gate() {
-                            break;
+                for _ in 0..o.threads.min(chunks.len()) {
+                    s.spawn(|| {
+                        while let Some(c) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            if !ctl.gate() {
+                                break;
+                            }
+                            r.chunk(c);
                         }
-                        record(k, run_one(k, &items[k], j, ctl, o.conflict, started.get(k).copied().unwrap_or(false)), ctl, j, &errors);
                     });
                 }
             });
         } else {
-            for k in todo {
+            for c in todo.chunks(CHUNK) {
                 if !ctl.gate() {
                     break;
                 }
-                record(k, run_one(k, &items[k], j, ctl, o.conflict, started.get(k).copied().unwrap_or(false)), ctl, j, &errors);
+                r.chunk(c);
             }
         }
         i = end;
     }
     j.sync();
-    Report { elapsed: t0.elapsed(), errors: errors.into_inner().unwrap_or_default(), cancelled: ctl.cancel.load(Ordering::Relaxed) }
+    Report { elapsed: t0.elapsed(), errors: r.errors.into_inner().unwrap_or_default(), cancelled: ctl.cancel.load(Ordering::Relaxed) }
 }

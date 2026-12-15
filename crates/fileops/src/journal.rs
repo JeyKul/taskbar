@@ -7,8 +7,8 @@
 //! TBJ1
 //! I <kind> <src>\t<dst>     plan item, in execution order
 //! P                         plan complete (nothing ran before this line exists)
-//! B <index>                 copy started: a dst that exists on resume is ours (partial)
-//! D <index>                 item done
+//! B <index>...              copies started: a dst that exists on resume is ours (partial)
+//! D <index>...              items done
 //! F <index> <os error>      item failed (not retried on resume)
 //! ```
 
@@ -113,12 +113,24 @@ impl Journal {
             let _ = f.write_all(s.as_bytes());
         }
     }
-    /// Written before a copy touches dst (files are written in place, no temp file).
-    pub fn begin(&self, i: usize) {
-        self.line(&format!("B {i}\n"));
+    fn many(&self, tag: char, ks: &[usize]) {
+        if ks.is_empty() {
+            return;
+        }
+        let mut s = String::with_capacity(2 + ks.len() * 7);
+        s.push(tag);
+        for k in ks {
+            s.push_str(&format!(" {k}"));
+        }
+        s.push('\n');
+        self.line(&s);
     }
-    pub fn done(&self, i: usize) {
-        self.line(&format!("D {i}\n"));
+    /// Before copies touch their dst (files are written in place, no temp file).
+    pub fn begin_many(&self, ks: &[usize]) {
+        self.many('B', ks);
+    }
+    pub fn done_many(&self, ks: &[usize]) {
+        self.many('D', ks);
     }
     pub fn failed(&self, i: usize, code: i32) {
         self.line(&format!("F {i} {code}\n"));
@@ -175,15 +187,23 @@ pub fn parse(text: &str) -> Option<Loaded> {
                 pending = vec![true; items.len()];
                 started = vec![false; items.len()];
             }
+            // Bad numbers (torn last line after a crash) are ignored, not fatal.
             "B" if planned => {
-                if let Some(s) = rest.parse::<usize>().ok().and_then(|i| started.get_mut(i)) {
-                    *s = true;
+                for i in rest.split(' ').filter_map(|n| n.parse::<usize>().ok()) {
+                    if let Some(s) = started.get_mut(i) {
+                        *s = true;
+                    }
                 }
             }
-            // A torn last line (crash mid-write) is ignored, not fatal.
-            "D" | "F" if planned => {
-                let i = rest.split(' ').next()?.parse::<usize>();
-                if let Some(p) = i.ok().and_then(|i| pending.get_mut(i)) {
+            "D" if planned => {
+                for i in rest.split(' ').filter_map(|n| n.parse::<usize>().ok()) {
+                    if let Some(p) = pending.get_mut(i) {
+                        *p = false;
+                    }
+                }
+            }
+            "F" if planned => {
+                if let Some(p) = rest.split(' ').next().and_then(|n| n.parse::<usize>().ok()).and_then(|i| pending.get_mut(i)) {
                     *p = false;
                 }
             }
@@ -208,8 +228,8 @@ mod tests {
         let p = dir.join("a.journal");
         let items = vec![it(Kind::Mkdir, "", r"D:\x"), it(Kind::Copy, r"C:\a b.txt", r"D:\x\a b.txt"), it(Kind::DelFile, r"C:\z", "")];
         let j = Journal::create(&p, &items).unwrap();
-        j.done(0);
-        j.begin(1);
+        j.done_many(&[0]);
+        j.begin_many(&[1]);
         j.failed(2, 5);
         assert!(Journal::open_existing(&p).is_err(), "exclusive while running");
         drop(j);
@@ -226,8 +246,8 @@ mod tests {
     #[test]
     fn incomplete_plan_and_torn_lines() {
         assert_eq!(parse("TBJ1\nI C a\tb\n"), Some(Loaded::Incomplete));
-        let Some(Loaded::Resume { pending, .. }) = parse("TBJ1\nI C a\tb\nI C c\td\nP\nD 1\nD 9\nD") else { panic!() };
-        assert_eq!(pending, vec![true, false]);
+        let Some(Loaded::Resume { pending, .. }) = parse("TBJ1\nI C a\tb\nI C c\td\nI C e\tf\nP\nD 1 9\nD 2 x") else { panic!() };
+        assert_eq!(pending, vec![true, false, false]);
         assert_eq!(parse("nope"), None);
         assert!(matches!(parse("TBJ1\nI C a\tb\nP\n\u{e9}x\nB 0\nB 7\n"), Some(Loaded::Resume { started, .. }) if started == vec![true]));
         assert_eq!(parse("TBJ1\nI Q a\tb\nP\n"), None);
