@@ -22,4 +22,5 @@
 | 2026-12-15 | User: this VM is now dev + test machine; agent may install tools, build locally, run binaries, test via screen control | faster loop than CI-only; CI still the gate |
 
 ## Benchmarks
-None yet. Format: component | native | custom | machine | verdict.
+Format: component | native | custom | machine | verdict.
+| start menu icons (62 items, private bytes delta) | SHGetFileInfo +3.0 MB | .lnk parse + PrivateExtractIconsW +0.23 MB | VM, Win11 26200 | custom; SHGetFileInfo kept as fallback |

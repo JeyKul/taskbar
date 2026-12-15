@@ -88,3 +88,4 @@ Dev mode works for V1–V7. V8 needs shell mode (snapshot, `--register`, Shift-a
 | V8 | (shell mode) hardware volume keys | volume changes, icon updates |
 | V9 | `.\mem.ps1` after start menu used + 1 min idle | report tb-taskbar row |
 
+| 2026-12-15 | 3be5605 | start menu RAM (agent, VM) | fresh 2.09 MB; after Programs + Accessories opened 2.32 MB (was +3.0 MB with SHGetFileInfo). Icons visually unchanged |
