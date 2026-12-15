@@ -3,6 +3,7 @@
 
 mod bar;
 mod lnk;
+mod pins;
 mod tasks;
 mod theme;
 mod startmenu;

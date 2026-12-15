@@ -39,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+use crate::pins;
 use crate::tray::{self, TrayIcon};
 use crate::{startmenu, sys, tip, volume};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -66,6 +67,7 @@ struct CopyData {
 enum Hit {
     None,
     Start,
+    Pin(usize),
     Task(usize),
     Tray(usize),
     ShowDesk,
@@ -90,6 +92,8 @@ struct State {
     desk: Vec<HWND>,
     /// NL_NETWORK_CONNECTIVITY_LEVEL_HINT
     net: i32,
+    pins: Vec<pins::Pin>,
+    pin_stamp: pins::Stamp,
 }
 
 thread_local! {
@@ -137,9 +141,16 @@ impl State {
         let l = self.tray_left() + self.px(self.theme.gap * 3) + k as i32 * c;
         RECT { left: l, top: 0, right: l + c, bottom: self.height }
     }
-    fn task_rect(&self, i: usize) -> RECT {
+    fn pin_rect(&self, i: usize) -> RECT {
         let w = self.px(self.theme.task_w);
         let l = self.px(self.theme.start_w + self.theme.gap) + i as i32 * w;
+        RECT { left: l, top: 0, right: l + w, bottom: self.height }
+    }
+    fn task_rect(&self, i: usize) -> RECT {
+        let w = self.px(self.theme.task_w);
+        let pins = self.pins.len() as i32;
+        let sep = if pins > 0 { self.px(self.theme.gap * 2) } else { 0 };
+        let l = self.px(self.theme.start_w + self.theme.gap) + pins * w + sep + i as i32 * w;
         RECT { left: l, top: 0, right: l + w, bottom: self.height }
     }
     fn hit(&self, x: i32) -> Hit {
@@ -162,6 +173,12 @@ impl State {
             }
             let k = (off / self.px(self.theme.tray_cell).max(1)) as usize;
             return self.tray_visible().get(k).map_or(Hit::None, |&i| Hit::Tray(i));
+        }
+        if let Some(i) = (0..self.pins.len()).find(|&i| {
+            let r = self.pin_rect(i);
+            x >= r.left && x < r.right
+        }) {
+            return Hit::Pin(i);
         }
         (0..self.tasks.len())
             .find(|&i| {
@@ -235,8 +252,11 @@ pub fn create() -> Option<HWND> {
             tray: Vec::new(),
             desk: Vec::new(),
             net: 0,
+            pins: Vec::new(),
+            pin_stamp: Vec::new(),
         };
         ST.with(|c| *c.borrow_mut() = Some(st));
+        refresh_pins(h);
         slog!("bar created shell={shell} dpi={dpi}");
 
         SHELLHOOK.store(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), Ordering::Relaxed);
@@ -370,6 +390,20 @@ fn paint(s: &State, hdc: HDC) {
 
         let limit = s.tray_left();
         let ic = s.px(t.icon);
+        for (i, p) in s.pins.iter().enumerate() {
+            let r = s.pin_rect(i);
+            if r.right > limit {
+                break;
+            }
+            if s.hover == Hit::Pin(i) {
+                let b = inset(r, s.px(2));
+                fill(mem, &b, t.hover);
+                frame(mem, &b, t.border);
+            }
+            if !p.icon.is_null() {
+                DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, p.icon, ic, ic, 0, null_mut(), DI_NORMAL);
+            }
+        }
         for (i, task) in s.tasks.iter().enumerate() {
             let r = s.task_rect(i);
             if r.right > limit {
@@ -544,6 +578,7 @@ fn tip_text(s: &State) -> (String, RECT) {
             let t = s.tasks.get(i).map(|t| tasks::title(t.hwnd)).unwrap_or_default();
             (t, s.task_rect(i))
         }
+        Hit::Pin(i) => (s.pins.get(i).map(|p| p.name.clone()).unwrap_or_default(), s.pin_rect(i)),
         Hit::Tray(i) => {
             let k = s.tray_visible().iter().position(|&x| x == i).unwrap_or(0);
             (s.tray.get(i).map(|t| t.tip.clone()).unwrap_or_default(), s.tray_rect(k))
@@ -636,6 +671,9 @@ fn click(h: HWND, hit: Hit) {
         Hit::ShowDesk => show_desktop(),
         Hit::Net | Hit::Vol => sys_click(h, hit),
         Hit::Start => start_menu(h),
+        Hit::Pin(i) => {
+            with(|s| s.pins.get(i).map(|p| pins::launch(p, None)));
+        }
         Hit::Task(i) => {
             if let Some(Some((t, active))) = with(|s| s.tasks.get(i).map(|t| (t.hwnd, s.active))) {
                 activate(t, t == active);
@@ -661,12 +699,44 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
         }
         return;
     }
+    if let Hit::Pin(i) = hit {
+        let c = popup(h, &[(1, "Open"), (2, "Run as administrator"), (0, ""), (3, "Unpin from taskbar")], x);
+        with(|s| {
+            if let Some(p) = s.pins.get(i) {
+                match c {
+                    1 => pins::launch(p, None),
+                    2 => pins::launch(p, Some("runas")),
+                    3 => pins::unpin(p),
+                    _ => {}
+                }
+            }
+        });
+        refresh_pins(h);
+        return;
+    }
     if let Hit::Task(i) = hit {
         if let Some(Some(t)) = with(|s| s.tasks.get(i).map(|t| t.hwnd)) {
             if popup(h, &[(1, "Close window")], x) == 1 {
                 unsafe { PostMessageW(t, WM_CLOSE, 0, 0) };
             }
         }
+    }
+}
+
+/// Reload pins if the pinned folder changed.
+fn refresh_pins(h: HWND) {
+    let st = pins::stamp();
+    let changed = with(|s| {
+        if s.pin_stamp == st {
+            return false;
+        }
+        pins::free(&mut s.pins);
+        s.pins = pins::load(&st, s.px(s.theme.icon));
+        s.pin_stamp = st;
+        true
+    });
+    if changed == Some(true) {
+        unsafe { InvalidateRect(h, null(), 0) };
     }
 }
 
@@ -804,6 +874,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_TIMER if wp == TIMER_CLOCK => {
             KillTimer(h, TIMER_CLOCK);
+            refresh_pins(h);
             InvalidateRect(h, null(), 0);
             schedule_clock(h);
             return 0;

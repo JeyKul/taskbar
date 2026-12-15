@@ -246,6 +246,11 @@ fn light_icon(path: &Path, size: i32) -> Option<HICON> {
     }
 }
 
+/// Icon for any file (cheap path first). Caller owns it (DestroyIcon).
+pub fn file_icon(path: &Path, size: i32) -> HICON {
+    light_icon(path, size).unwrap_or_else(|| shell_icon(path))
+}
+
 /// Fallback for what the cheap path cannot resolve (advertised MSI links, .url, ...).
 fn shell_icon(path: &Path) -> HICON {
     let mut fi: SHFILEINFOW = unsafe { zeroed() };
