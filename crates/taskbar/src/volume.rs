@@ -308,6 +308,7 @@ pub fn flyout(x: i32, y: i32, above: bool, dpi: u32) {
             return;
         }
         FLYOUT.store(h as isize, Ordering::Relaxed);
+        common::anim::fade_in(h, 120);
         ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
     }

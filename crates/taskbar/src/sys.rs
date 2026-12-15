@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    Arc, CreatePen, CreateSolidBrush, DeleteObject, LineTo, MoveToEx, Polygon, Rectangle, SelectObject, HDC, PS_SOLID,
+    CreatePen, CreateSolidBrush, DeleteObject, LineTo, MoveToEx, Polygon, SelectObject, HDC, PS_SOLID,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::NotifyNetworkConnectivityHintChange;
 use windows_sys::Win32::Networking::WinSock::NL_NETWORK_CONNECTIVITY_HINT;
@@ -67,31 +67,21 @@ fn cross(dc: HDC, x: i32, y: i32, r: i32, color: u32, w: i32) {
 }
 
 /// Speaker with 0..3 waves; red cross when muted. `s` = glyph size in px.
+/// Speaker glyph from the icon font (same family and size as the network glyph):
+/// waves by level, or the muted speaker.
 pub fn draw_speaker(dc: HDC, r: &RECT, s: i32, level: f32, muted: bool, color: u32) {
-    let x0 = r.left + (r.right - r.left - s) / 2;
-    let y0 = r.top + (r.bottom - r.top - s) / 2;
-    let p = |fx: f32, fy: f32| POINT { x: x0 + (fx * s as f32) as i32, y: y0 + (fy * s as f32) as i32 };
-    let lw = (s / 12).max(1);
-    with_pen_brush(dc, color, 1, || unsafe {
-        let a = p(0.08, 0.36);
-        let b = p(0.30, 0.64);
-        Rectangle(dc, a.x, a.y, b.x, b.y);
-        let cone = [p(0.30, 0.36), p(0.52, 0.12), p(0.52, 0.88), p(0.30, 0.64)];
-        Polygon(dc, cone.as_ptr(), 4);
-    });
-    let c = p(0.52, 0.5);
-    if muted {
-        cross(dc, p(0.80, 0.5).x, c.y, s / 7, 0x0000_33E0, lw); // red (BGR)
-        return;
-    }
-    let waves = if level <= 0.0 { 0 } else if level < 0.34 { 1 } else if level < 0.67 { 2 } else { 3 };
-    with_pen_brush(dc, color, lw, || unsafe {
-        for k in 1..=waves {
-            let rad = (s as f32 * (0.10 + 0.14 * k as f32)) as i32;
-            // counter-clockwise from -45° to +45°: right-facing arc
-            Arc(dc, c.x - rad, c.y - rad, c.x + rad, c.y + rad, c.x + rad, c.y + rad, c.x + rad, c.y - rad);
-        }
-    });
+    let ch = if muted {
+        0xE74F
+    } else if level <= 0.0 {
+        0xE992
+    } else if level < 0.34 {
+        0xE993
+    } else if level < 0.67 {
+        0xE994
+    } else {
+        0xE995
+    };
+    glyph(dc, r, s, ch, color);
 }
 
 
@@ -246,7 +236,7 @@ fn glyph(dc: HDC, r: &RECT, px: i32, ch: u16, color: u32) {
 /// Modern network glyph: Wi-Fi arcs by signal (the unlit arcs dim, as on Windows 11)
 /// or an Ethernet plug; yellow mark = no internet, red cross = not connected.
 pub fn draw_link(dc: HDC, r: &RECT, s: i32, link: Link, level: i32, color: u32, dim: u32) {
-    let px = s + s / 4;
+    let px = s;
     let online = level == NET_INTERNET || level == NET_CONSTRAINED;
     match link {
         Link::Wifi(q) => {

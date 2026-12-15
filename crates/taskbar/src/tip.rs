@@ -127,6 +127,7 @@ pub fn show(text: &str, cx: i32, y: i32, above: bool) {
             let x = (cx - w / 2).clamp(0, (sw - w).max(0));
             let top = if above { y - h - 4 } else { y + 4 };
             SetWindowPos(t.hwnd, HWND_TOPMOST, x, top, w, h, SWP_NOACTIVATE);
+            common::anim::fade_in(t.hwnd, 120);
             ShowWindow(t.hwnd, SW_SHOWNOACTIVATE);
             windows_sys::Win32::Graphics::Gdi::InvalidateRect(t.hwnd, null(), 1);
         }

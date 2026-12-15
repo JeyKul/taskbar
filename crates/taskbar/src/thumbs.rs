@@ -235,6 +235,7 @@ pub fn show(windows: &[HWND], anchor: RECT, above: bool, active: HWND, dpi: u32)
     x = x.clamp(mon.left + gap, (mon.right - w - gap).max(mon.left));
     let y = if above { anchor.top - ht - gap } else { anchor.bottom + gap };
     unsafe {
+        common::anim::fade_in(h, 130);
         SetWindowPos(h, HWND_TOPMOST, x, y, w, ht, SWP_SHOWWINDOW | SWP_NOACTIVATE);
         InvalidateRect(h, null(), 0);
         SetTimer(h, TIMER_LEAVE, 100, None);

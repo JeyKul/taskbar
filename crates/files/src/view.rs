@@ -154,10 +154,15 @@ const fn rgb(c: u32) -> u32 {
     ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
 }
 // Windows 7 Aero-like palette (own values).
-const NAV_TOP: u32 = rgb(0xF4F8FC);
-const NAV_BOT: u32 = rgb(0xDCE6F2);
-const CMD_TOP: u32 = rgb(0xF7FAFD);
-const CMD_BOT: u32 = rgb(0xE3EBF5);
+/// Windows 7 "Sky" glass: the title bar gets this color too, so the address band
+/// looks like part of the frame.
+const FRAME: u32 = rgb(0xCCDDF1);
+const NAV_TOP: u32 = FRAME;
+const NAV_BOT: u32 = rgb(0xBDD1EA);
+const FRAME_EDGE: u32 = rgb(0x8EA7C7);
+const ORB_RING: u32 = rgb(0x24528C);
+const CMD_TOP: u32 = rgb(0xF6F9FD);
+const CMD_BOT: u32 = rgb(0xDFE8F4);
 const LINE: u32 = rgb(0xA0B4CC);
 const TEXT: u32 = rgb(0x1E395B);
 const TEXT_DIM: u32 = rgb(0x5A6E86);
@@ -944,10 +949,13 @@ impl Win {
             fill(dc, RECT { top: cmd.bottom - 1, ..cmd }, LINE);
             SetBkMode(dc, TRANSPARENT as _);
 
-            // Back / forward: round blue buttons.
-            for (hot, r, on, g) in [(Hot::Back, self.back_rect(), self.hi > 0, "\u{E72B}"), (Hot::Fwd, self.fwd_rect(), self.hi + 1 < self.hist.len(), "\u{E72A}")] {
+            // Back / forward: glossy blue orbs in a shared pill (W7).
+            let (b0, f0) = (self.back_rect(), self.fwd_rect());
+            let pill = RECT { left: b0.left - self.s(3), top: b0.top - self.s(3), right: f0.right + self.s(3), bottom: b0.bottom + self.s(3) };
+            round(dc, pill, (pill.bottom - pill.top) / 2, rgb(0xE2ECF8), FRAME_EDGE);
+            for (hot, r, on, g) in [(Hot::Back, b0, self.hi > 0, "\u{E72B}"), (Hot::Fwd, f0, self.hi + 1 < self.hist.len(), "\u{E72A}")] {
                 let c = if !on { BTN_OFF } else if self.hot == hot { BTN_HOT } else { BTN_ON };
-                circle(dc, r, c);
+                orb(dc, r, c, if on { ORB_RING } else { rgb(0x9AA9BC) });
                 text(dc, self.glyph, WHITE, g, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
@@ -957,8 +965,14 @@ impl Win {
             frame(dc, a, if self.hot == Hot::Address { HOT_LINE } else { LINE });
             self.crumb_rects.clear();
             if IsWindowVisible(self.addr) == 0 {
-                let mut x = a.left + self.s(8);
-                let limit = self.refresh_rect().left - self.s(4);
+                // W7: small icon of the place, then '>', then the crumbs.
+                let isz = self.s(16);
+                let icon = model::sys_icon(if self.in_folder() { &self.path } else { Path::new("C:\\") }, 0, false);
+                ImageList_Draw(self.il[0], icon, dc, a.left + self.s(5), a.top + (a.bottom - a.top - isz) / 2, ILD_TRANSPARENT);
+                let lead = RECT { left: a.left + self.s(23), top: a.top, right: a.left + self.s(37), bottom: a.bottom };
+                text(dc, self.glyph, TEXT_DIM, "\u{E76C}", lead, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                let mut x = lead.right;
+                let limit = self.refresh_rect().left - self.s(20);
                 // Drop leading crumbs that do not fit (W7 shows the tail).
                 let widths: Vec<i32> = self.crumbs.iter().map(|c| measure(dc, self.font, &c.0) + self.s(22)).collect();
                 let mut start = 0;
@@ -983,7 +997,10 @@ impl Win {
                     }
                 }
             }
+            // History drop-down arrow left of refresh (W7).
             let rr = self.refresh_rect();
+            let dd = RECT { left: rr.left - self.s(18), right: rr.left, ..rr };
+            text(dc, self.glyph, TEXT_DIM, "\u{E70D}", RECT { top: dd.top + self.s(1), ..dd }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             if self.hot == Hot::Refresh {
                 fill(dc, RECT { left: rr.left + 1, top: rr.top + 1, right: rr.right - 1, bottom: rr.bottom - 1 }, HOT_FILL);
             }
@@ -1307,6 +1324,24 @@ fn vgrad(dc: HDC, r: RECT, a: u32, b: u32) {
     let m = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
     unsafe { GradientFill(dc, vs.as_ptr(), 2, &m as *const _ as _, 1, GRADIENT_FILL_RECT_V) };
 }
+/// Color `c` moved toward white by `t` (0..1).
+fn lighten(c: u32, t: f32) -> u32 {
+    let ch = |s: u32| {
+        let x = ((c >> s) & 0xff) as f32;
+        ((x + (255.0 - x) * t) as u32) << s
+    };
+    ch(0) | ch(8) | ch(16)
+}
+
+/// Glossy round button: dark ring, body, brighter lower glow, shine on the top half.
+fn orb(dc: HDC, r: RECT, c: u32, ring: u32) {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    circle(dc, r, ring);
+    circle(dc, RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 }, c);
+    circle(dc, RECT { left: r.left + w / 5, top: r.top + h * 2 / 5, right: r.right - w / 5, bottom: r.bottom - 2 }, lighten(c, 0.18));
+    circle(dc, RECT { left: r.left + w / 6, top: r.top + 2, right: r.right - w / 6, bottom: r.top + h / 2 }, lighten(c, 0.45));
+}
+
 fn circle(dc: HDC, r: RECT, c: u32) {
     unsafe {
         let b = CreateSolidBrush(c);
@@ -1383,6 +1418,11 @@ pub fn open_window(path: PathBuf) {
         }
         let dpi = GetDpiForWindow(h).max(96);
         SetWindowPos(h, null_mut(), 0, 0, s(dpi, 980), s(dpi, 640), SWP_NOMOVE | SWP_NOZORDER);
+        // W7 frame: title bar in the glass color, no title text (the address bar says
+        // where you are), a matching border.
+        for (attr, c) in [(35u32, FRAME), (36, FRAME), (34, FRAME_EDGE)] {
+            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, attr, &c as *const u32 as _, 4);
+        }
         let (font, bold, big, glyph) = fonts(dpi);
         let mk = |cls: &str, style: u32, ex: u32, id: i32| {
             let c = wide(cls);

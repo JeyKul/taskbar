@@ -121,6 +121,7 @@ pub fn toggle(chev: RECT, bottom: bool, dpi: u32) {
     let x = (chev.left + chev.right) / 2 - w / 2;
     let y = if bottom { chev.top - ht - gap } else { chev.bottom + gap };
     unsafe {
+        common::anim::fade_in(h, 120);
         SetWindowPos(h, HWND_TOPMOST, x, y, w, ht, SWP_SHOWWINDOW);
         SetForegroundWindow(h);
     }

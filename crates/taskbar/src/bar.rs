@@ -67,6 +67,10 @@ const APPBAR_CB: u32 = WM_USER + 1;
 const TIMER_CLOCK: usize = 1;
 /// One-shot, a few seconds after start: give back pages startup touched.
 const TIMER_TRIM: usize = 7;
+/// Hover fades (W7: quick in, slower out).
+const TIMER_ANIM: usize = 8;
+const FADE_IN_MS: f32 = 90.0;
+const FADE_OUT_MS: f32 = 220.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TIP: usize = 2;
 const TIP_DELAY_MS: u32 = 500;
@@ -101,6 +105,9 @@ struct State {
     tasks: Vec<Task>,
     active: HWND,
     hover: Hit,
+    /// Hover highlight strength per element, 0..1, animated toward the hovered one.
+    glow: Vec<(Hit, f32)>,
+    anim_at: Option<std::time::Instant>,
     tracking: bool,
     theme: &'static Theme,
     width: i32,
@@ -162,11 +169,15 @@ impl State {
         RECT { left: l, top: 0, right: l + self.chev_w(), bottom: self.height }
     }
     /// System icons (0 = network, 1 = volume) sit between app icons and the clock.
+    /// Network and volume get wider cells than tray icons: room to breathe.
+    fn sys_cell(&self) -> i32 {
+        self.px(self.theme.tray_cell + 6)
+    }
     fn sys_left(&self) -> i32 {
-        self.clock_rect().left - 2 * self.px(self.theme.tray_cell)
+        self.clock_rect().left - 2 * self.sys_cell()
     }
     fn sys_rect(&self, k: i32) -> RECT {
-        let c = self.px(self.theme.tray_cell);
+        let c = self.sys_cell();
         let l = self.sys_left() + k * c;
         RECT { left: l, top: 0, right: l + c, bottom: self.height }
     }
@@ -186,6 +197,32 @@ impl State {
         RECT { left: l, top: 0, right: l + w, bottom: self.height }
     }
     /// The pin a task's window belongs to (Windows 7: one button per pinned program).
+    /// Hover strength of `h` (0..1).
+    fn g(&self, h: Hit) -> f32 {
+        self.glow.iter().find(|e| e.0 == h).map_or(0.0, |e| e.1)
+    }
+    /// Advances the hover fades; true while something still moves.
+    fn step_glow(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let dt = self.anim_at.map_or(16.0, |t| now.duration_since(t).as_secs_f32() * 1000.0).min(50.0);
+        self.anim_at = Some(now);
+        let cur = self.hover;
+        if cur != Hit::None && !self.glow.iter().any(|e| e.0 == cur) {
+            self.glow.push((cur, 0.0));
+        }
+        let mut moving = false;
+        for e in &mut self.glow {
+            if e.0 == cur {
+                e.1 = (e.1 + dt / FADE_IN_MS).min(1.0);
+                moving |= e.1 < 1.0;
+            } else {
+                e.1 = (e.1 - dt / FADE_OUT_MS).max(0.0);
+                moving |= e.1 > 0.0;
+            }
+        }
+        self.glow.retain(|e| e.1 > 0.0 || e.0 == cur);
+        moving
+    }
     fn pin_of(&self, task: usize) -> Option<usize> {
         let e = &self.tasks.get(task)?.exe;
         self.pins.iter().position(|p| p.owns(e))
@@ -308,6 +345,8 @@ pub fn create() -> Option<HWND> {
             tasks: Vec::new(),
             active: null_mut(),
             hover: Hit::None,
+            glow: Vec::new(),
+            anim_at: None,
             tracking: false,
             theme: &W7_FLAT,
             width: 0,
@@ -422,6 +461,16 @@ fn schedule_clock(h: HWND) {
     }
 }
 
+/// Color between `a` and `b` (0x00BBGGRR), `t` in 0..1.
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |s: u32| {
+        let (x, y) = (((a >> s) & 0xff) as f32, ((b >> s) & 0xff) as f32);
+        ((x + (y - x) * t).round() as u32) << s
+    };
+    ch(0) | ch(8) | ch(16)
+}
+
 fn fill(dc: HDC, r: &RECT, c: u32) {
     unsafe {
         let b = CreateSolidBrush(c);
@@ -457,8 +506,9 @@ fn paint(s: &State, hdc: HDC) {
 
         // Start button: just the 2x2 window glyph; a background only on hover.
         let sr = inset(s.start_rect(), s.px(4));
-        if s.hover == Hit::Start {
-            fill(mem, &sr, t.hover);
+        let gl = s.g(Hit::Start);
+        if gl > 0.0 {
+            fill(mem, &sr, mix(t.bg, t.hover, gl));
         }
         let (cx, cy, q, g) = ((sr.left + sr.right) / 2, (sr.top + sr.bottom) / 2, s.px(7), s.px(1));
         for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
@@ -472,21 +522,19 @@ fn paint(s: &State, hdc: HDC) {
         // Running programs always get a button and a line under it, so they are easy
         // to tell from pinned-only icons (which have neither). Several windows of one
         // program: a second edge behind the button (W7 stack).
-        let button = |r: RECT, active: bool, hover: bool, windows: usize| {
+        let button = |r: RECT, active: bool, hover: f32, windows: usize| {
             let b = inset(r, s.px(2));
             if windows == 0 {
-                if hover {
-                    fill(mem, &b, t.hover);
-                    frame(mem, &b, t.border);
+                if hover > 0.0 {
+                    fill(mem, &b, mix(t.bg, t.hover, hover));
+                    frame(mem, &b, mix(t.bg, t.border, hover));
                 }
                 return;
             }
             let (bg, edge) = if active {
-                (t.active, t.border)
-            } else if hover {
-                (t.hover, t.border)
+                (mix(t.active, t.hover, hover * 0.5), t.border)
             } else {
-                (t.running, t.running_border)
+                (mix(t.running, t.hover, hover), mix(t.running_border, t.border, hover))
             };
             let b = if windows > 1 {
                 let st = s.px(3);
@@ -513,7 +561,7 @@ fn paint(s: &State, hdc: HDC) {
             }
             let ws = s.pin_windows(i);
             let active = ws.iter().any(|&k| s.tasks[k].hwnd == s.active);
-            button(r, active, s.hover == Hit::Pin(i), ws.len());
+            button(r, active, s.g(Hit::Pin(i)), ws.len());
             icon(r, p.icon);
         }
         for i in s.free_tasks() {
@@ -521,7 +569,7 @@ fn paint(s: &State, hdc: HDC) {
             if r.right > limit {
                 break; // overflow paging comes later
             }
-            button(r, s.tasks[i].hwnd == s.active, s.hover == Hit::Task(i), 1);
+            button(r, s.tasks[i].hwnd == s.active, s.g(Hit::Task(i)), 1);
             icon(r, s.tasks[i].icon);
         }
 
@@ -529,16 +577,18 @@ fn paint(s: &State, hdc: HDC) {
         let ti = s.px(t.tray_icon);
         for (k, &i) in s.tray_visible().iter().enumerate() {
             let r = s.tray_rect(k);
-            if s.hover == Hit::Tray(i) {
-                fill(mem, &inset(r, s.px(2)), t.hover);
+            let gl = s.g(Hit::Tray(i));
+            if gl > 0.0 {
+                fill(mem, &inset(r, s.px(2)), mix(t.bg, t.hover, gl));
             }
             DrawIconEx(mem, r.left + (r.right - r.left - ti) / 2, r.top + (r.bottom - r.top - ti) / 2, s.tray[i].icon, ti, ti, 0, null_mut(), DI_NORMAL);
         }
 
         if s.chev_w() > 0 {
             let r = s.chevron_rect();
-            if s.hover == Hit::Chevron || s.drag.is_some_and(|d| d.3) {
-                fill(mem, &inset(r, s.px(2)), t.hover);
+            let gl = if s.drag.is_some_and(|d| d.3) { 1.0 } else { s.g(Hit::Chevron) };
+            if gl > 0.0 {
+                fill(mem, &inset(r, s.px(2)), mix(t.bg, t.hover, gl));
             }
             // Up chevron (W7 "Show hidden icons"), drawn: fonts lack a good glyph.
             let (cx, cy, a) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2, s.px(4));
@@ -555,8 +605,9 @@ fn paint(s: &State, hdc: HDC) {
         let gs = s.px(t.tray_icon);
         for (k, hit) in [(0, Hit::Net), (1, Hit::Vol)] {
             let r = s.sys_rect(k);
-            if s.hover == hit {
-                fill(mem, &inset(r, s.px(2)), t.hover);
+            let gl = s.g(hit);
+            if gl > 0.0 {
+                fill(mem, &inset(r, s.px(2)), mix(t.bg, t.hover, gl));
             }
             if k == 0 {
                 sys::draw_link(mem, &r, gs, s.link, s.net, t.text, t.top_line);
@@ -569,8 +620,9 @@ fn paint(s: &State, hdc: HDC) {
         // Show desktop strip with a 1 px separator.
         let dr = s.showdesk_rect();
         fill(mem, &RECT { right: dr.left + 1, ..dr }, t.top_line);
-        if s.hover == Hit::ShowDesk {
-            fill(mem, &RECT { left: dr.left + 1, ..dr }, t.hover);
+        let gl = s.g(Hit::ShowDesk);
+        if gl > 0.0 {
+            fill(mem, &RECT { left: dr.left + 1, ..dr }, mix(t.bg, t.hover, gl));
         }
 
         // Clock: time over short date, locale formatted.
@@ -584,8 +636,9 @@ fn paint(s: &State, hdc: HDC) {
         SetBkMode(mem, TRANSPARENT as _);
         SetTextColor(mem, t.text);
         let cr = s.clock_rect();
-        if s.hover == Hit::Clock {
-            fill(mem, &inset(cr, s.px(2)), t.hover);
+        let gl = s.g(Hit::Clock);
+        if gl > 0.0 {
+            fill(mem, &inset(cr, s.px(2)), mix(t.bg, t.hover, gl));
         }
         let mid = (cr.top + cr.bottom) / 2;
         let mut r1 = RECT { bottom: mid, ..cr };
@@ -848,6 +901,16 @@ fn show_thumbs(h: HWND) -> bool {
     tip::hide();
     thumbs::show(&ws, RECT { left: a.x, top: a.y, right: b.x, bottom: b.y }, shell, active, dpi);
     true
+}
+
+/// Starts (or keeps) the hover fade animation (~60 fps).
+fn start_anim(h: HWND) {
+    with(|s| {
+        if s.anim_at.is_none_or(|t| t.elapsed().as_millis() > 100) {
+            s.anim_at = Some(std::time::Instant::now());
+        }
+    });
+    unsafe { SetTimer(h, TIMER_ANIM, 15, None) };
 }
 
 fn show_tip(h: HWND) {
@@ -1137,6 +1200,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     track_leave(h);
                 }
                 if changed {
+                    start_anim(h);
                     InvalidateRect(h, null(), 0);
                     tip::hide();
                     // List already open: follow the mouse to the next button at once.
@@ -1154,6 +1218,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 s.hover = Hit::None;
                 s.tracking = false;
             });
+            start_anim(h);
             InvalidateRect(h, null(), 0);
             return 0;
         }
@@ -1222,6 +1287,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_DRAWITEM => {
             let dpi = with(|s| s.dpi).unwrap_or(96);
             return startmenu::draw(&*(lp as *const startmenu::DrawItem), dpi) as LRESULT;
+        }
+        WM_TIMER if wp == TIMER_ANIM => {
+            if with(|s| s.step_glow()) != Some(true) {
+                KillTimer(h, TIMER_ANIM);
+            }
+            InvalidateRect(h, null(), 0);
+            return 0;
         }
         WM_TIMER if wp == TIMER_TRIM => {
             KillTimer(h, TIMER_TRIM);

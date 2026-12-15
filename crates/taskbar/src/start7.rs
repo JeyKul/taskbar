@@ -1148,6 +1148,7 @@ pub fn toggle(button: RECT, bottom: bool, dpi: u32) {
     let x = button.left;
     let y = if bottom { button.top - ht } else { button.bottom };
     unsafe {
+        common::anim::fade_in(h, 140);
         SetWindowPos(h, HWND_TOPMOST, x, y, w, ht, SWP_SHOWWINDOW);
         force_foreground(h);
         SetFocus(edit);
