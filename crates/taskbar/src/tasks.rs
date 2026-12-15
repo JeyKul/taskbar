@@ -5,7 +5,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassLongPtrW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, IsWindowVisible, LoadIconW,
+    EnumWindows, GetClassLongPtrW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, LoadIconW,
     SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GW_OWNER, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2,
     IDI_APPLICATION, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETICON, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -70,4 +70,10 @@ pub fn icon_of(h: HWND) -> HICON {
         }
         LoadIconW(null_mut(), IDI_APPLICATION)
     }
+}
+
+pub fn title(h: HWND) -> String {
+    let mut b = [0u16; 256];
+    let n = unsafe { GetWindowTextW(h, b.as_mut_ptr(), b.len() as i32) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
