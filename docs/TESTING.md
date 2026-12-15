@@ -98,6 +98,6 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | fceeb44 | kill CLI mid 2 GB copy, start service | resumed 1 item, identical |
 | 2026-12-15 | fceeb44 | kill CLI after 8,211 small files, start service | resumed 11,808 items, 0 failed, 20,000 identical |
 | 2026-12-15 | fceeb44 | IPC job via tb-host --job | copied, identical |
-| 2026-12-15 | 06d5a1a | benchmark small files (noisy VM) | tb-fileops 8 thr ~3.9-4.4 s; robocopy /MT:8 ~2.8-3.1 s; robocopy single ~6.4-6.6 s |
-| 2026-12-15 | 06d5a1a | benchmark 2 GB file | tb-fileops 1.7-2.2 s; robocopy /MT:8 1.8-2.9 s; single 1.8-2.2 s |
+| 2026-12-15 | dd7376a | benchmark small files (noisy VM) | tb-fileops 8 thr ~3.9-4.4 s; robocopy /MT:8 ~2.8-3.1 s; robocopy single ~6.4-6.6 s |
+| 2026-12-15 | dd7376a | benchmark 2 GB file | tb-fileops 1.7-2.2 s; robocopy /MT:8 1.8-2.9 s; single 1.8-2.2 s |
 | 2026-12-15 | af366b1 | progress window | dark theme, graph, sweep, Pause holds (counters frozen), Resume, auto-close at end |
