@@ -27,6 +27,9 @@ fn main() {
     if has("--stop") {
         std::process::exit(stop());
     }
+    if let Some(code) = job_cmd() {
+        std::process::exit(code);
+    }
 
     let shell = has("--shell");
     if shell && win::shift_down() {
@@ -47,6 +50,32 @@ fn main() {
 }
 
 /// Ask a running host to shut down all parts and exit.
+/// `tb-host --job copy|move|delete [--overwrite] SRC... [DSTDIR]`: submit a file job (testing).
+fn job_cmd() -> Option<i32> {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().map(String::as_str) != Some("--job") {
+        return None;
+    }
+    let op = match a.get(1).map(String::as_str) {
+        Some("copy") => 0,
+        Some("move") => 1,
+        Some("delete") => 2,
+        _ => return Some(2),
+    };
+    let conflict = u8::from(a.iter().any(|x| x == "--overwrite"));
+    let mut paths: Vec<String> = a[2..].iter().filter(|x| *x != "--overwrite").cloned().collect();
+    let dest = if op == 2 { String::new() } else { paths.pop().unwrap_or_default() };
+    let abs = |p: String| std::path::absolute(&p).map(|p| p.to_string_lossy().into_owned()).unwrap_or(p);
+    let msg = Msg::Job { op, conflict, sources: paths.into_iter().map(abs).collect(), dest: if dest.is_empty() { dest } else { abs(dest) } };
+    Some(match common::child::connect(Role::Ctl) {
+        Ok(p) => p.send(&msg).map(|_| 0).unwrap_or(1),
+        Err(e) => {
+            slog!("job: {e}");
+            1
+        }
+    })
+}
+
 fn stop() -> i32 {
     match common::child::connect(Role::Ctl) {
         Ok(p) => p.send(&Msg::Shutdown).map(|_| 0).unwrap_or(1),

@@ -3,7 +3,7 @@
 use std::io;
 
 pub const PROTO_MAJOR: u16 = 1;
-pub const PROTO_MINOR: u16 = 0;
+pub const PROTO_MINOR: u16 = 1;
 pub const MAX_PAYLOAD: usize = 8 << 20;
 pub const HEADER: usize = 8;
 
@@ -61,6 +61,9 @@ pub enum Msg {
     Event { name: String },
     Ping,
     Pong,
+    /// File operation request (minor 1). op: 0 copy, 1 move, 2 delete. conflict: 0 skip, 1 overwrite.
+    /// Routed by host to fileops; receivers must validate everything.
+    Job { op: u8, conflict: u8, sources: Vec<String>, dest: String },
 }
 
 mod kind {
@@ -76,6 +79,7 @@ mod kind {
     pub const EVENT: u16 = 10;
     pub const PING: u16 = 11;
     pub const PONG: u16 = 12;
+    pub const JOB: u16 = 13;
 }
 
 /// State keys: 1..=64 chars of `[a-z0-9._-]`, not starting with '.'. Used as file names.
@@ -147,6 +151,16 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         }
         Msg::Ping => kind::PING,
         Msg::Pong => kind::PONG,
+        Msg::Job { op, conflict, sources, dest } => {
+            b.push(*op);
+            b.push(*conflict);
+            put_u32(&mut b, sources.len() as u32);
+            for s in sources {
+                put_bytes(&mut b, s.as_bytes());
+            }
+            put_bytes(&mut b, dest.as_bytes());
+            kind::JOB
+        }
     };
     let len = (b.len() - HEADER) as u32;
     b[0..4].copy_from_slice(&len.to_le_bytes());
@@ -225,6 +239,19 @@ pub fn decode(k: u16, p: &[u8]) -> io::Result<Option<Msg>> {
         kind::EVENT => Msg::Event { name: r.str()? },
         kind::PING => Msg::Ping,
         kind::PONG => Msg::Pong,
+        kind::JOB => {
+            let (op, conflict) = (r.u8()?, r.u8()?);
+            let n = r.u32()? as usize;
+            // Each str needs >= 4 bytes: bounds n by the payload before allocating.
+            if n > p.len() / 4 {
+                return Err(bad());
+            }
+            let mut sources = Vec::with_capacity(n);
+            for _ in 0..n {
+                sources.push(r.str()?);
+            }
+            Msg::Job { op, conflict, sources, dest: r.str()? }
+        }
         _ => return Ok(None),
     };
     Ok(Some(m))
@@ -257,6 +284,7 @@ mod tests {
         rt(Msg::Event { name: "taskbar.ready".into() });
         rt(Msg::Ping);
         rt(Msg::Pong);
+        rt(Msg::Job { op: 1, conflict: 0, sources: vec!["C:\\a".into(), "C:\\b c".into()], dest: "D:\\".into() });
     }
 
     #[test]
@@ -264,6 +292,7 @@ mod tests {
         assert!(decode(kind::HELLO, &[9]).is_err());
         assert!(decode(kind::OPEN, &[255, 255, 255, 255]).is_err());
         assert_eq!(decode(999, &[]).unwrap(), None);
+        assert!(decode(kind::JOB, &[0, 0, 255, 255, 255, 255]).is_err());
         let mut h = [0u8; HEADER];
         h[4] = 2;
         assert!(parse_header(&h).is_err());

@@ -35,6 +35,11 @@ pub fn connect_retry(role: Role) -> Pipe {
 
 /// Placeholder main for parts not implemented yet.
 pub fn run_stub(role: Role) -> ! {
+    run(role, |_| {})
+}
+
+/// Standard child loop: connect, answer Shutdown/Ping, hand every other message to `on`.
+pub fn run(role: Role, mut on: impl FnMut(Msg)) -> ! {
     crate::log::init(role.name());
     let Some(_inst) = single_instance(role.name()) else {
         slog!("already running");
@@ -54,7 +59,7 @@ pub fn run_stub(role: Role) -> ! {
                 Ok(Some(Msg::Ping)) => {
                     let _ = p.send(&Msg::Pong);
                 }
-                Ok(Some(m)) => slog!("msg {m:?}"),
+                Ok(Some(m)) => on(m),
                 Ok(None) => {}
                 Err(_) => break,
             }

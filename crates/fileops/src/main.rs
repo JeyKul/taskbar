@@ -108,23 +108,32 @@ fn cli(args: &[String]) -> i32 {
         Some(Err(())) => return 1,
         None => None,
     };
+    match execute(op, &sources, dest.as_deref(), threads, conflict) {
+        Ok(s) => {
+            println!("{}", s.line);
+            for e in &s.errors {
+                println!("  {e}");
+            }
+            i32::from(!s.errors.is_empty())
+        }
+        Err(e) => {
+            println!("{e}");
+            1
+        }
+    }
+}
+
+struct Summary {
+    line: String,
+    errors: Vec<String>,
+}
+
+/// Plan, journal and run one job. Paths must be canonical.
+fn execute(op: Op, sources: &[PathBuf], dest: Option<&Path>, threads: usize, conflict: Conflict) -> Result<Summary, String> {
     let t0 = std::time::Instant::now();
-    let plan = match plan::build(op, &sources, dest.as_deref(), same_volume) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("plan: {e}");
-            return 1;
-        }
-    };
+    let plan = plan::build(op, sources, dest, same_volume).map_err(|e| format!("plan: {e}"))?;
     let scan = t0.elapsed();
-    let jp = new_journal_path();
-    let j = match Journal::create(&jp, &plan.items) {
-        Ok(j) => j,
-        Err(e) => {
-            println!("journal: {e}");
-            return 1;
-        }
-    };
+    let j = Journal::create(&new_journal_path(), &plan.items).map_err(|e| format!("journal: {e}"))?;
     let ctl = Ctl::default();
     let pending = vec![true; plan.items.len()];
     let r = exec::run(&plan.items, &pending, &[], &j, &ctl, &Opts { threads, conflict });
@@ -132,7 +141,7 @@ fn cli(args: &[String]) -> i32 {
     let secs = (scan + r.elapsed).as_secs_f64().max(1e-6);
     let mb = ctl.bytes.load(Ordering::Relaxed) as f64 / 1048576.0;
     let files = plan.items.iter().filter(|i| i.kind == journal::Kind::Copy).count();
-    println!(
+    let line = format!(
         "{:?}: {} items, {} done, {} skipped, {} failed, {} links skipped | {:.1} MB in {:.2} s (scan {:.2} s) = {:.1} MB/s, {:.0} files/s, {} threads",
         op,
         plan.items.len(),
@@ -147,10 +156,36 @@ fn cli(args: &[String]) -> i32 {
         files as f64 / secs,
         threads
     );
-    for (i, code) in r.errors.iter().take(10) {
-        println!("  error {code}: {}", plan.items[*i].src.display());
+    let errors = r.errors.iter().take(10).map(|(i, code)| format!("error {code}: {}", plan.items[*i].src.display())).collect();
+    Ok(Summary { line, errors })
+}
+
+/// Validate an IPC job (untrusted input) into canonical paths.
+fn validate_job(op: u8, conflict: u8, sources: &[String], dest: &str) -> Result<(Op, Conflict, Vec<PathBuf>, Option<PathBuf>), String> {
+    let op = match op {
+        0 => Op::Copy,
+        1 => Op::Move,
+        2 => Op::Delete,
+        _ => return Err(format!("bad op {op}")),
+    };
+    let conflict = match conflict {
+        0 => Conflict::Skip,
+        1 => Conflict::Overwrite,
+        _ => return Err(format!("bad conflict {conflict}")),
+    };
+    if sources.is_empty() || sources.len() > 100_000 {
+        return Err("bad source count".into());
     }
-    i32::from(!r.errors.is_empty())
+    let canon = |s: &str| -> Result<PathBuf, String> {
+        let p = Path::new(s);
+        if s.chars().any(|c| (c as u32) < 32) || !p.is_absolute() {
+            return Err(format!("bad path {s:?}"));
+        }
+        std::fs::canonicalize(p).map_err(|e| format!("{s}: {e}"))
+    };
+    let sources = sources.iter().map(|s| canon(s)).collect::<Result<Vec<_>, _>>()?;
+    let dest = if op == Op::Delete { None } else { Some(canon(dest)?) };
+    Ok((op, conflict, sources, dest))
 }
 
 fn main() {
@@ -160,5 +195,23 @@ fn main() {
     }
     common::log::init(common::Role::FileOps.name());
     std::thread::spawn(resume_all);
-    common::child::run_stub(common::Role::FileOps)
+    common::child::run(common::Role::FileOps, |m| {
+        if let common::Msg::Job { op, conflict, sources, dest } = m {
+            match validate_job(op, conflict, &sources, &dest) {
+                // One thread per job; the progress window will attach to it.
+                Ok((op, conflict, sources, dest)) => {
+                    std::thread::spawn(move || match execute(op, &sources, dest.as_deref(), default_threads(), conflict) {
+                        Ok(s) => {
+                            slog!("job {}", s.line);
+                            for e in s.errors {
+                                slog!("  {e}");
+                            }
+                        }
+                        Err(e) => slog!("job failed: {e}"),
+                    });
+                }
+                Err(e) => slog!("job rejected: {e}"),
+            }
+        }
+    })
 }

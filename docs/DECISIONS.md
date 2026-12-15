@@ -20,6 +20,7 @@
 | 2026-12-15 | Start menu rebuilt on each open; icons lazy via HBMMENU_CALLBACK + SHGetFileInfoW | always current, icons only for visible items |
 | 2026-12-15 | Network state via NotifyNetworkConnectivityHintChange | event-driven, no COM, no polling |
 | 2026-12-15 | fileops writes files directly to the destination (no temp + rename); a `B` journal record before each copy marks dst as ours for resume | user decision; spec said temp+rename |
+| 2026-12-15 | fileops owns its progress window (not files) | progress + pause survive a files crash; Explorer does the same |
 | 2026-12-15 | fileops is exempt from the 10 MB RAM budget while a job runs (idle budget still applies) | user decision: copy buffers/threads need memory |
 | 2026-12-15 | User: this VM is now dev + test machine; agent may install tools, build locally, run binaries, test via screen control | faster loop than CI-only; CI still the gate |
 

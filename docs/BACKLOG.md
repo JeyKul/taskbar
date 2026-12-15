@@ -1,6 +1,14 @@
 # Backlog (taskbar)
 
 Found in testing or deferred. Top = next.
+
+## fileops (next)
+- IPC: job submit/progress/pause/cancel messages (host relays files <-> fileops).
+- Progress window (user spec): Windows 11 look (rounded, Mica, light/dark) + W7-style animated progress shimmer. Informative: live speed graph (MB/s over time), time left, items/bytes left, current file name, Pause/Resume + Cancel, conflict prompt (skip/overwrite/keep both). Custom GDI/D2D drawing, no comctl32 progress bar.
+- Small-file throughput vs robocopy /MT (see TESTING results); device-aware thread count (HDD).
+- Copy dir symlinks/junctions, restore directory timestamps after copy, Recycle Bin for delete.
+
+## taskbar
 - Taskbar RAM after a launch via ShellExecute: +1.3 MB, Run box +0.4 MB (shell32 one-time). Consider launching via a helper if budget gets tight.
 - Start menu: packaged (AppX/MSIX) apps missing (Notepad, Settings, Terminal). Enumerate shell:AppsFolder.
 - More system icons: battery, input language (volume + network done).

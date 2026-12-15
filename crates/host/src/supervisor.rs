@@ -252,6 +252,7 @@ impl Sup {
             }
             Msg::Ensure { role: r } => self.ensure(r),
             Msg::Open { path } => self.route(Role::Files, Msg::Open { path }),
+            m @ Msg::Job { .. } => self.route(Role::FileOps, m),
             Msg::Event { name } => self.event(&name),
             Msg::Shutdown if role == Role::Ctl => self.shutdown(),
             Msg::Ping => {
