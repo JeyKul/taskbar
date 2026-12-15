@@ -37,8 +37,34 @@ Start only `.\tb-host.exe`. Our bar docks at the TOP (explorer's stays at the bo
 
 Report: pass/fail per row, mem.ps1 output, `taskbar.log` + screenshot if something looks wrong.
 
-## Not yet
-Do NOT run `--register` yet: no desktop/wallpaper and no tray yet.
+## Step 3: tray + show desktop
+Dev mode (explorer running): only S1 works; tray icons still go to explorer.
+| # | do | expect |
+|---|---|---|
+| S1 | click the thin strip at the far right of our bar, then again | all windows minimize; second click restores them |
+
+Shell mode (the tray only works when we ARE the shell). **VM/test machine only. Take a snapshot first.**
+Wallpaper/desktop icons do not exist yet: the desktop is black. That is expected.
+1. Copy the binaries to a fixed folder, e.g. `C:\tb\`.
+2. Run `C:\tb\tb-host.exe --register`, then sign out and sign in.
+3. Emergency exits, if anything goes wrong:
+   - Hold **Shift** while signing in: explorer starts instead.
+   - Ctrl+Alt+Del > Task Manager > Run new task: `C:\tb\tb-host.exe --unregister`, then `explorer.exe`.
+   - Revert the snapshot.
+
+| # | do | expect |
+|---|---|---|
+| S2 | sign in | bar at bottom within ~2 s; startup apps with tray icons (OneDrive, Defender, audio...) appear right of tasks |
+| S3 | left-click / right-click a tray icon (e.g. volume, Defender, any app) | app reacts / its context menu opens and gets focus |
+| S4 | start an app with a tray icon, then quit it | icon appears / disappears |
+| S5 | `Stop-Process -Name tb-taskbar -Force` (from start > Command Prompt: `taskkill /f /im tb-taskbar.exe`) | bar comes back, tray icons come back (TaskbarCreated) |
+| S6 | Alt+Tab, open/close windows | task buttons update (shell hook in shell mode) |
+| S7 | maximize a window | it stops above the bar (work area) |
+| S8 | `.\mem.ps1` after 1 min | report all rows |
+| S9 | finally: start > Command Prompt > `C:\tb\tb-host.exe --unregister`, sign out/in | explorer is back |
+
+Report: pass/fail per row, mem.ps1, `host.log` + `taskbar.log`, screenshot of the bar.
+Known gaps: no tray tooltips/balloons yet, no overflow chevron, no wallpaper, apps using AppBars (SHAppBarMessage) not handled in shell mode yet.
 
 ## Results
 | date | build | test | result |
