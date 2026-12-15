@@ -7,6 +7,7 @@
 //! TBJ1
 //! I <kind> <src>\t<dst>     plan item, in execution order
 //! P                         plan complete (nothing ran before this line exists)
+//! B <index>                 copy started: a dst that exists on resume is ours (partial)
 //! D <index>                 item done
 //! F <index> <os error>      item failed (not retried on resume)
 //! ```
@@ -112,6 +113,10 @@ impl Journal {
             let _ = f.write_all(s.as_bytes());
         }
     }
+    /// Written before a copy touches dst (files are written in place, no temp file).
+    pub fn begin(&self, i: usize) {
+        self.line(&format!("B {i}\n"));
+    }
     pub fn done(&self, i: usize) {
         self.line(&format!("D {i}\n"));
     }
@@ -138,8 +143,9 @@ impl Journal {
 pub enum Loaded {
     /// Plan never completed: nothing ran, the journal can be deleted.
     Incomplete,
-    /// `items` = full plan, `pending[i]` = item i still has to run.
-    Resume { items: Vec<Item>, pending: Vec<bool> },
+    /// `items` = full plan, `pending[i]` = item i still has to run,
+    /// `started[i]` = a copy of item i began (its dst may be a partial file of ours).
+    Resume { items: Vec<Item>, pending: Vec<bool>, started: Vec<bool> },
 }
 
 pub fn parse(text: &str) -> Option<Loaded> {
@@ -150,11 +156,12 @@ pub fn parse(text: &str) -> Option<Loaded> {
     let mut items = Vec::new();
     let mut planned = false;
     let mut pending = Vec::new();
+    let mut started = Vec::new();
     for l in lines {
         if l.is_empty() {
             continue;
         }
-        let (tag, rest) = l.split_at(1);
+        let (Some(tag), Some(rest)) = (l.get(..1), l.get(1..)) else { continue };
         let rest = rest.strip_prefix(' ').unwrap_or(rest);
         match tag {
             "I" if !planned => {
@@ -166,6 +173,12 @@ pub fn parse(text: &str) -> Option<Loaded> {
             "P" => {
                 planned = true;
                 pending = vec![true; items.len()];
+                started = vec![false; items.len()];
+            }
+            "B" if planned => {
+                if let Some(s) = rest.parse::<usize>().ok().and_then(|i| started.get_mut(i)) {
+                    *s = true;
+                }
             }
             // A torn last line (crash mid-write) is ignored, not fatal.
             "D" | "F" if planned => {
@@ -177,7 +190,7 @@ pub fn parse(text: &str) -> Option<Loaded> {
             _ => {}
         }
     }
-    Some(if planned { Loaded::Resume { items, pending } } else { Loaded::Incomplete })
+    Some(if planned { Loaded::Resume { items, pending, started } } else { Loaded::Incomplete })
 }
 
 
@@ -196,13 +209,15 @@ mod tests {
         let items = vec![it(Kind::Mkdir, "", r"D:\x"), it(Kind::Copy, r"C:\a b.txt", r"D:\x\a b.txt"), it(Kind::DelFile, r"C:\z", "")];
         let j = Journal::create(&p, &items).unwrap();
         j.done(0);
+        j.begin(1);
         j.failed(2, 5);
         assert!(Journal::open_existing(&p).is_err(), "exclusive while running");
         drop(j);
         let (j, l) = Journal::open_existing(&p).unwrap();
-        let Some(Loaded::Resume { items: got, pending }) = l else { panic!() };
+        let Some(Loaded::Resume { items: got, pending, started }) = l else { panic!() };
         assert_eq!(got, items);
         assert_eq!(pending, vec![false, true, false]);
+        assert_eq!(started, vec![false, true, false]);
         j.finish().unwrap();
         assert!(!p.exists());
         let _ = std::fs::remove_dir(dir);
@@ -214,6 +229,7 @@ mod tests {
         let Some(Loaded::Resume { pending, .. }) = parse("TBJ1\nI C a\tb\nI C c\td\nP\nD 1\nD 9\nD") else { panic!() };
         assert_eq!(pending, vec![true, false]);
         assert_eq!(parse("nope"), None);
+        assert!(matches!(parse("TBJ1\nI C a\tb\nP\n\u{e9}x\nB 0\nB 7\n"), Some(Loaded::Resume { started, .. }) if started == vec![true]));
         assert_eq!(parse("TBJ1\nI Q a\tb\nP\n"), None);
     }
 

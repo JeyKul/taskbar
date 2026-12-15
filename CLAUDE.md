@@ -33,6 +33,6 @@ Decisions and benchmarks: `docs/DECISIONS.md`. Manual test plan: `docs/TESTING.m
 - Rust stable, edition 2021, MSVC target. No frameworks (no Electron/.NET/WebView).
 - `windows-sys` for plain Win32; `windows` crate only where COM is needed (taskbar, files, desktop).
 - Minimal deps. Release: LTO fat, codegen-units 1, panic=abort, static CRT.
-- Budget: idle RAM < 10 MB per process. No polling loops; block on handles/messages.
+- Budget: idle RAM < 10 MB per process (fileops exempt while copying). No polling loops; block on handles/messages.
 - Every `unsafe` FFI call: check the return value. Never trust IPC input (validate keys, sizes).
 - MVP order: host, taskbar, fileops, files, theme system, desktop (user: desktop last). Then Aero theme, then Win8/10/11 themes.

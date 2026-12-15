@@ -6,12 +6,12 @@
 use crate::journal::{Item, Journal, Kind};
 use common::wide;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::Storage::FileSystem::{
     CopyFile2, CreateDirectoryExW, DeleteFileW, MoveFileExW, RemoveDirectoryW, SetFileAttributesW, COPYFILE2_CALLBACK_CHUNK_FINISHED,
     COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE, COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL,
@@ -20,6 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 const COPY_FILE_COPY_SYMLINK: u32 = 0x800;
 const COPY_FILE_NO_BUFFERING: u32 = 0x1000;
+const COPY_FILE_FAIL_IF_EXISTS: u32 = 0x1;
 /// Files at least this big bypass the cache (no cache pollution, faster on big files).
 const UNBUFFERED_MIN: u64 = 256 << 20;
 /// Win32 error for a cancelled CopyFile2 (HRESULT_FROM_WIN32(ERROR_REQUEST_ABORTED)).
@@ -71,8 +72,6 @@ impl Ctl {
 pub struct Opts {
     pub threads: usize,
     pub conflict: Conflict,
-    /// Copy straight to the destination name (no .tbpart + rename). Benchmarks only.
-    pub direct: bool,
 }
 
 fn w(p: &Path) -> Vec<u16> {
@@ -111,53 +110,47 @@ unsafe extern "system" fn progress(msg: *const COPYFILE2_MESSAGE, ctx: *const c_
     }
 }
 
-/// `dst.tbpart` next to the destination; finished copies are renamed into place, so a
-/// crash never leaves a truncated file under the real name.
-fn temp_of(dst: &Path) -> PathBuf {
-    let mut s = dst.as_os_str().to_owned();
-    s.push(".tbpart");
-    PathBuf::from(s)
-}
-
 enum Outcome {
     Done,
     Skipped,
     Failed(i32),
 }
 
-fn copy_file(it: &Item, ctl: &Ctl, conflict: Conflict, direct: bool) -> Outcome {
-    if conflict == Conflict::Skip && it.dst.exists() {
+/// Files are written directly under their final name (user decision, DECISIONS.md).
+/// A `B` journal record precedes the write, so on resume an existing dst of a started
+/// item is known to be our partial file and is overwritten, while a pre-existing file
+/// of a never-started item still follows the conflict policy.
+fn copy_file(i: usize, it: &Item, j: &Journal, ctl: &Ctl, conflict: Conflict, started: bool) -> Outcome {
+    let overwrite = conflict == Conflict::Overwrite || started;
+    if !overwrite && it.dst.exists() {
         return Outcome::Skipped;
     }
     let size = std::fs::symlink_metadata(&it.src).map(|m| m.len()).unwrap_or(0);
-    let tmp = if direct { it.dst.clone() } else { temp_of(&it.dst) };
     let ctx = CopyCtx { ctl, last: AtomicU64::new(0) };
     let mut cancel: BOOL = 0;
     let params = COPYFILE2_EXTENDED_PARAMETERS {
         dwSize: std::mem::size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
-        dwCopyFlags: COPY_FILE_COPY_SYMLINK | if size >= UNBUFFERED_MIN { COPY_FILE_NO_BUFFERING } else { 0 },
+        dwCopyFlags: COPY_FILE_COPY_SYMLINK
+            | if size >= UNBUFFERED_MIN { COPY_FILE_NO_BUFFERING } else { 0 }
+            | if overwrite { 0 } else { COPY_FILE_FAIL_IF_EXISTS },
         pfCancel: &mut cancel,
         pProgressRoutine: Some(progress),
         pvCallbackContext: &ctx as *const CopyCtx as *mut c_void,
     };
-    let (s, t, d) = (w(&it.src), w(&tmp), w(&it.dst));
-    let hr = unsafe { CopyFile2(s.as_ptr(), t.as_ptr(), &params) };
-    if hr >= 0 && direct {
+    let (s, d) = (w(&it.src), w(&it.dst));
+    j.begin(i);
+    let hr = unsafe { CopyFile2(s.as_ptr(), d.as_ptr(), &params) };
+    if hr >= 0 {
         return Outcome::Done;
     }
-    if hr < 0 {
-        let _ = std::fs::remove_file(&tmp);
-        // Undo the byte count of a partial copy.
-        ctl.bytes.fetch_sub(ctx.last.load(Ordering::Relaxed), Ordering::Relaxed);
-        return Outcome::Failed(hr_code(hr));
+    let code = hr_code(hr);
+    if code == ERROR_FILE_EXISTS as i32 || code == ERROR_ALREADY_EXISTS as i32 {
+        return Outcome::Skipped; // appeared after our check: not ours, keep it
     }
-    let flags = if conflict == Conflict::Overwrite { MOVEFILE_REPLACE_EXISTING } else { 0 };
-    if unsafe { MoveFileExW(t.as_ptr(), d.as_ptr(), flags) } == 0 {
-        let e = last_err();
-        let _ = std::fs::remove_file(&tmp);
-        return if e == ERROR_ALREADY_EXISTS as i32 || e == 80 /* ERROR_FILE_EXISTS */ { Outcome::Skipped } else { Outcome::Failed(e) };
-    }
-    Outcome::Done
+    // Partial file of ours (cancel, disk full, read error): remove it.
+    let _ = std::fs::remove_file(&it.dst);
+    ctl.bytes.fetch_sub(ctx.last.load(Ordering::Relaxed), Ordering::Relaxed);
+    Outcome::Failed(code)
 }
 
 fn del_file(it: &Item) -> Outcome {
@@ -191,9 +184,9 @@ fn del_file(it: &Item) -> Outcome {
     }
 }
 
-fn run_one(it: &Item, ctl: &Ctl, conflict: Conflict, direct: bool) -> Outcome {
+fn run_one(i: usize, it: &Item, j: &Journal, ctl: &Ctl, conflict: Conflict, started: bool) -> Outcome {
     match it.kind {
-        Kind::Copy => copy_file(it, ctl, conflict, direct),
+        Kind::Copy => copy_file(i, it, j, ctl, conflict, started),
         Kind::DelFile => del_file(it),
         Kind::Mkdir => {
             let (s, d) = (w(&it.src), w(&it.dst));
@@ -254,8 +247,8 @@ pub struct Report {
     pub cancelled: bool,
 }
 
-/// Run every item with `pending[i] == true`, in plan order.
-pub fn run(items: &[Item], pending: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -> Report {
+/// Run every item with `pending[i] == true`, in plan order. `started` comes from a resumed journal.
+pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -> Report {
     let t0 = Instant::now();
     let errors = Mutex::new(Vec::new());
     let mut i = 0;
@@ -278,7 +271,7 @@ pub fn run(items: &[Item], pending: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -
                         if !ctl.gate() {
                             break;
                         }
-                        record(k, run_one(&items[k], ctl, o.conflict, o.direct), ctl, j, &errors);
+                        record(k, run_one(k, &items[k], j, ctl, o.conflict, started.get(k).copied().unwrap_or(false)), ctl, j, &errors);
                     });
                 }
             });
@@ -287,7 +280,7 @@ pub fn run(items: &[Item], pending: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -
                 if !ctl.gate() {
                     break;
                 }
-                record(k, run_one(&items[k], ctl, o.conflict, o.direct), ctl, j, &errors);
+                record(k, run_one(k, &items[k], j, ctl, o.conflict, started.get(k).copied().unwrap_or(false)), ctl, j, &errors);
             }
         }
         i = end;
