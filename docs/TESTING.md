@@ -22,3 +22,8 @@ Report: mem.ps1 output from T2, pass/fail per test, `host.log` if anything fails
 
 ## Not yet
 Do NOT run `--register` yet: desktop/taskbar are stubs, the session would be a black screen.
+
+## Results
+| date | build | test | result |
+|---|---|---|---|
+| 2026-12-15 | 756735a | T1/T2 (exes started by hand, host adopted them) | pass. host 1.69 MB private / 8.18 MB WS / 14 threads; each stub ~0.5 MB private / 3.9 MB WS / 1 thread |
