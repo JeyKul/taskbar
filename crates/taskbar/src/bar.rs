@@ -1,0 +1,571 @@
+//! The bar window: docking, painting, hit testing, input, shell hook.
+//!
+//! State lives in a thread-local and is only touched through `with`, which uses
+//! `try_borrow_mut`: a re-entrant message (e.g. sent while we wait in SendMessage)
+//! falls back to DefWindowProc instead of panicking (panic = abort).
+
+use crate::tasks::{self, Task};
+use crate::theme::{Theme, W7_FLAT};
+use common::{slog, wide};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::process::Command;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM};
+use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+use windows_sys::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, InvalidateRect, SelectObject, SetBkMode,
+    SetTextColor, DT_BOTTOM, DT_CENTER, DT_SINGLELINE, DT_TOP, HDC, HFONT, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+};
+use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, EWX_LOGOFF};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Shell::{
+    SHAppBarMessage, ShellExecuteW, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyMenu,
+    DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetMessageW, GetSystemMetrics, IsIconic, KillTimer,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage,
+    DI_NORMAL, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SPIF_SENDCHANGE, SPI_SETWORKAREA, SWP_NOACTIVATE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSELEAVE, WM_MOUSEMOVE,
+    WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+const APPBAR_CB: u32 = WM_USER + 1;
+const TIMER_CLOCK: usize = 1;
+static SHELLHOOK: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    None,
+    Start,
+    Task(usize),
+    Clock,
+}
+
+struct State {
+    shell: bool,
+    dpi: u32,
+    font: HFONT,
+    tasks: Vec<Task>,
+    active: HWND,
+    hover: Hit,
+    tracking: bool,
+    theme: &'static Theme,
+    width: i32,
+    height: i32,
+}
+
+thread_local! {
+    static ST: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    ST.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+impl State {
+    fn px(&self, v: i32) -> i32 {
+        v * self.dpi as i32 / 96
+    }
+    fn start_rect(&self) -> RECT {
+        RECT { left: 0, top: 0, right: self.px(self.theme.start_w), bottom: self.height }
+    }
+    fn clock_rect(&self) -> RECT {
+        RECT { left: self.width - self.px(self.theme.clock_w), top: 0, right: self.width, bottom: self.height }
+    }
+    fn task_rect(&self, i: usize) -> RECT {
+        let w = self.px(self.theme.task_w);
+        let l = self.px(self.theme.start_w + self.theme.gap) + i as i32 * w;
+        RECT { left: l, top: 0, right: l + w, bottom: self.height }
+    }
+    fn hit(&self, x: i32) -> Hit {
+        if x < self.start_rect().right {
+            return Hit::Start;
+        }
+        if x >= self.clock_rect().left {
+            return Hit::Clock;
+        }
+        (0..self.tasks.len())
+            .find(|&i| {
+                let r = self.task_rect(i);
+                x >= r.left && x < r.right
+            })
+            .map_or(Hit::None, Hit::Task)
+    }
+}
+
+fn make_font(dpi: u32) -> HFONT {
+    let face = wide("Segoe UI");
+    unsafe { CreateFontW(-(12 * dpi as i32 / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) }
+}
+
+pub fn create() -> Option<HWND> {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
+        // explorer's bar present = dev mode: own class name, dock at top beside it.
+        let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()).is_null();
+        let class = wide(if shell { "Shell_TrayWnd" } else { "Tb_TrayWnd" });
+        let inst = GetModuleHandleW(null());
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return None;
+        }
+        let title = wide("Taskbar");
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
+        if h.is_null() {
+            return None;
+        }
+        let dpi = GetDpiForWindow(h).max(96);
+        let st = State {
+            shell,
+            dpi,
+            font: make_font(dpi),
+            tasks: Vec::new(),
+            active: null_mut(),
+            hover: Hit::None,
+            tracking: false,
+            theme: &W7_FLAT,
+            width: 0,
+            height: 0,
+        };
+        ST.with(|c| *c.borrow_mut() = Some(st));
+        slog!("bar created shell={shell} dpi={dpi}");
+
+        SHELLHOOK.store(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), Ordering::Relaxed);
+        if RegisterShellHookWindow(h) == 0 {
+            slog!("RegisterShellHookWindow failed");
+        }
+        if !shell {
+            let mut abd = appbar_data(h);
+            abd.uCallbackMessage = APPBAR_CB;
+            SHAppBarMessage(ABM_NEW, &mut abd);
+        }
+        dock(h);
+        with(|s| tasks::refresh(&mut s.tasks));
+        schedule_clock(h);
+        ShowWindow(h, SW_SHOWNOACTIVATE);
+        Some(h)
+    }
+}
+
+pub fn run() -> i32 {
+    unsafe {
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        msg.wParam as i32
+    }
+}
+
+pub fn post_close(h: isize) {
+    unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) };
+}
+
+fn appbar_data(h: HWND) -> APPBARDATA {
+    let mut abd: APPBARDATA = unsafe { zeroed() };
+    abd.cbSize = size_of::<APPBARDATA>() as u32;
+    abd.hWnd = h;
+    abd
+}
+
+/// Position the bar and reserve its screen space.
+fn dock(h: HWND) {
+    let Some((shell, height)) = with(|s| (s.shell, s.px(s.theme.height))) else { return };
+    unsafe {
+        let cx = GetSystemMetrics(SM_CXSCREEN);
+        let cy = GetSystemMetrics(SM_CYSCREEN);
+        let rc = if shell {
+            // We are the AppBar server: set the work area ourselves.
+            let mut work = RECT { left: 0, top: 0, right: cx, bottom: cy - height };
+            SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, SPIF_SENDCHANGE);
+            RECT { left: 0, top: cy - height, right: cx, bottom: cy }
+        } else {
+            let mut abd = appbar_data(h);
+            abd.uEdge = ABE_TOP;
+            abd.rc = RECT { left: 0, top: 0, right: cx, bottom: height };
+            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+            abd.rc.bottom = abd.rc.top + height;
+            SHAppBarMessage(ABM_SETPOS, &mut abd);
+            abd.rc
+        };
+        with(|s| {
+            s.width = rc.right - rc.left;
+            s.height = rc.bottom - rc.top;
+        });
+        SetWindowPos(h, HWND_TOPMOST, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOACTIVATE);
+        InvalidateRect(h, null(), 0);
+    }
+}
+
+/// Fire on the next minute boundary; no per-second wakeups.
+fn schedule_clock(h: HWND) {
+    unsafe {
+        let mut t: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut t);
+        let ms = (60 - t.wSecond as u32) * 1000 - t.wMilliseconds as u32 + 50;
+        SetTimer(h, TIMER_CLOCK, ms, None);
+    }
+}
+
+fn fill(dc: HDC, r: &RECT, c: u32) {
+    unsafe {
+        let b = CreateSolidBrush(c);
+        FillRect(dc, r, b);
+        DeleteObject(b);
+    }
+}
+
+fn frame(dc: HDC, r: &RECT, c: u32) {
+    unsafe {
+        let b = CreateSolidBrush(c);
+        FrameRect(dc, r, b);
+        DeleteObject(b);
+    }
+}
+
+fn inset(r: RECT, d: i32) -> RECT {
+    RECT { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d }
+}
+
+fn paint(s: &State, hdc: HDC) {
+    let t = s.theme;
+    let (w, h) = (s.width, s.height);
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    unsafe {
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old = SelectObject(mem, bmp);
+        fill(mem, &RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
+        fill(mem, &RECT { left: 0, top: 0, right: w, bottom: 1 }, t.top_line);
+
+        // Start button: flat orb with a 2x2 window glyph.
+        let sr = inset(s.start_rect(), s.px(4));
+        fill(mem, &sr, if s.hover == Hit::Start { t.hover } else { t.start_bg });
+        let (cx, cy, q, g) = ((sr.left + sr.right) / 2, (sr.top + sr.bottom) / 2, s.px(6), s.px(1));
+        for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            let l = cx + dx * (q + g) + g;
+            let tp = cy + dy * (q + g) + g;
+            fill(mem, &RECT { left: l, top: tp, right: l + q, bottom: tp + q }, t.start_glyph);
+        }
+
+        let limit = s.clock_rect().left;
+        let ic = s.px(t.icon);
+        for (i, task) in s.tasks.iter().enumerate() {
+            let r = s.task_rect(i);
+            if r.right > limit {
+                break; // overflow paging comes later
+            }
+            let bg = if task.hwnd == s.active {
+                Some(t.active)
+            } else if s.hover == Hit::Task(i) {
+                Some(t.hover)
+            } else {
+                None
+            };
+            if let Some(c) = bg {
+                let b = inset(r, s.px(2));
+                fill(mem, &b, c);
+                frame(mem, &b, t.border);
+            }
+            DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, task.icon, ic, ic, 0, null_mut(), DI_NORMAL);
+        }
+
+        // Clock: time over short date, locale formatted.
+        let mut now: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut now);
+        let mut tb = [0u16; 64];
+        let mut db = [0u16; 64];
+        let tn = GetTimeFormatEx(null(), TIME_NOSECONDS, &now, null(), tb.as_mut_ptr(), 64);
+        let dn = GetDateFormatEx(null(), DATE_SHORTDATE, &now, null(), db.as_mut_ptr(), 64, null());
+        let old_font = SelectObject(mem, s.font);
+        SetBkMode(mem, TRANSPARENT as _);
+        SetTextColor(mem, t.text);
+        let cr = s.clock_rect();
+        if s.hover == Hit::Clock {
+            fill(mem, &inset(cr, s.px(2)), t.hover);
+        }
+        let mid = (cr.top + cr.bottom) / 2;
+        let mut r1 = RECT { bottom: mid, ..cr };
+        let mut r2 = RECT { top: mid, ..cr };
+        DrawTextW(mem, tb.as_ptr(), (tn - 1).max(0), &mut r1, DT_CENTER | DT_BOTTOM | DT_SINGLELINE);
+        DrawTextW(mem, db.as_ptr(), (dn - 1).max(0), &mut r2, DT_CENTER | DT_TOP | DT_SINGLELINE);
+        SelectObject(mem, old_font);
+
+        BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+    }
+}
+
+fn lo(lp: LPARAM) -> i32 {
+    (lp & 0xffff) as u16 as i16 as i32
+}
+
+fn track_leave(h: HWND) {
+    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+    unsafe { TrackMouseEvent(&mut tme) };
+}
+
+fn activate(t: HWND, is_active: bool) {
+    unsafe {
+        if is_active && IsIconic(t) == 0 {
+            ShowWindow(t, SW_MINIMIZE);
+        } else {
+            if IsIconic(t) != 0 {
+                ShowWindow(t, SW_RESTORE);
+            }
+            SetForegroundWindow(t);
+        }
+    }
+}
+
+fn shell_open(target: &str) {
+    let f = wide(target);
+    let op = wide("open");
+    unsafe { ShellExecuteW(null_mut(), op.as_ptr(), f.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
+/// Popup anchored at the bar edge; returns the chosen id (0 = none).
+fn popup(h: HWND, items: &[(usize, &str)], x: i32) -> usize {
+    let Some((shell, height)) = with(|s| (s.shell, s.height)) else { return 0 };
+    unsafe {
+        let menu = CreatePopupMenu();
+        for &(id, text) in items {
+            if id == 0 {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            } else {
+                AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
+            }
+        }
+        let mut pt = POINT { x, y: if shell { 0 } else { height } };
+        ClientToScreen(h, &mut pt);
+        let align = if shell { TPM_BOTTOMALIGN } else { TPM_TOPALIGN };
+        SetForegroundWindow(h);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | align, pt.x, pt.y, 0, h, null());
+        PostMessageW(h, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        cmd.max(0) as usize
+    }
+}
+
+fn start_menu(h: HWND) {
+    // Placeholder until the real start menu step.
+    let items = [
+        (1, "Command Prompt"),
+        (2, "Task Manager"),
+        (3, "Settings"),
+        (0, ""),
+        (10, "Sign out"),
+        (11, "Restart"),
+        (12, "Shut down"),
+    ];
+    match popup(h, &items, 0) {
+        1 => shell_open("cmd.exe"),
+        2 => shell_open("taskmgr.exe"),
+        3 => shell_open("ms-settings:"),
+        10 => unsafe {
+            ExitWindowsEx(EWX_LOGOFF, 0);
+        },
+        11 => {
+            let _ = Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
+        }
+        12 => {
+            let _ = Command::new("shutdown.exe").args(["/s", "/hybrid", "/t", "0"]).spawn();
+        }
+        _ => {}
+    }
+}
+
+fn click(h: HWND, hit: Hit) {
+    match hit {
+        Hit::Start => start_menu(h),
+        Hit::Task(i) => {
+            if let Some(Some((t, active))) = with(|s| s.tasks.get(i).map(|t| (t.hwnd, s.active))) {
+                activate(t, t == active);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn right_click(h: HWND, hit: Hit, x: i32) {
+    if let Hit::Task(i) = hit {
+        if let Some(Some(t)) = with(|s| s.tasks.get(i).map(|t| t.hwnd)) {
+            if popup(h, &[(1, "Close window")], x) == 1 {
+                unsafe { PostMessageW(t, WM_CLOSE, 0, 0) };
+            }
+        }
+    }
+}
+
+fn on_shell(h: HWND, code: u32, target: HWND) {
+    let changed = with(|s| match code {
+        // WINDOWCREATED, WINDOWDESTROYED, WINDOWREPLACED
+        1 | 2 | 13 => {
+            tasks::refresh(&mut s.tasks);
+            true
+        }
+        // WINDOWACTIVATED (RUDE variant masked to 4)
+        4 => {
+            s.active = target;
+            tasks::refresh(&mut s.tasks);
+            true
+        }
+        // REDRAW / FLASH: title or icon changed
+        6 => {
+            if let Some(t) = s.tasks.iter_mut().find(|t| t.hwnd == target) {
+                t.icon = tasks::icon_of(target);
+            }
+            true
+        }
+        _ => false,
+    });
+    if changed == Some(true) {
+        unsafe { InvalidateRect(h, null(), 0) };
+    }
+}
+
+unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match m {
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            with(|s| paint(s, dc));
+            EndPaint(h, &ps);
+            return 0;
+        }
+        WM_ERASEBKGND => return 1,
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_MOUSEMOVE => {
+            let x = lo(lp);
+            if let Some((changed, start_track)) = with(|s| {
+                let n = s.hit(x);
+                let c = n != s.hover;
+                s.hover = n;
+                let st = !s.tracking;
+                s.tracking = true;
+                (c, st)
+            }) {
+                if start_track {
+                    track_leave(h);
+                }
+                if changed {
+                    InvalidateRect(h, null(), 0);
+                }
+            }
+            return 0;
+        }
+        WM_MOUSELEAVE => {
+            with(|s| {
+                s.hover = Hit::None;
+                s.tracking = false;
+            });
+            InvalidateRect(h, null(), 0);
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            if let Some(hit) = with(|s| s.hit(lo(lp))) {
+                click(h, hit);
+            }
+            return 0;
+        }
+        WM_RBUTTONUP => {
+            if let Some(hit) = with(|s| s.hit(lo(lp))) {
+                right_click(h, hit, lo(lp));
+            }
+            return 0;
+        }
+        WM_TIMER if wp == TIMER_CLOCK => {
+            KillTimer(h, TIMER_CLOCK);
+            InvalidateRect(h, null(), 0);
+            schedule_clock(h);
+            return 0;
+        }
+        // Not WM_SETTINGCHANGE: our own SPI_SETWORKAREA broadcast would loop.
+        WM_DISPLAYCHANGE => {
+            dock(h);
+            return 0;
+        }
+        WM_DPICHANGED => {
+            let dpi = (wp & 0xffff) as u32;
+            with(|s| {
+                s.dpi = dpi;
+                DeleteObject(s.font);
+                s.font = make_font(dpi);
+            });
+            dock(h);
+            return 0;
+        }
+        APPBAR_CB => {
+            if wp as u32 == ABN_POSCHANGED {
+                dock(h);
+            }
+            return 0;
+        }
+        WM_CLOSE => {
+            if with(|s| s.shell) == Some(false) {
+                let mut abd = appbar_data(h);
+                SHAppBarMessage(ABM_REMOVE, &mut abd);
+            }
+            DestroyWindow(h);
+            return 0;
+        }
+        WM_DESTROY => {
+            DeregisterShellHookWindow(h);
+            PostQuitMessage(0);
+            return 0;
+        }
+        WM_ENDSESSION if wp != 0 => std::process::exit(0),
+        _ => {}
+    }
+    let sh = SHELLHOOK.load(Ordering::Relaxed);
+    if sh != 0 && m == sh {
+        on_shell(h, (wp & 0x7fff) as u32, lp as HWND);
+        return 0;
+    }
+    DefWindowProcW(h, m, wp, lp)
+}

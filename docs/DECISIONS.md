@@ -10,6 +10,10 @@
 | 2026-12-15 | Host trusts `GetNamedPipeClientProcessId`, not the PID in Hello | spoof resistance |
 | 2026-12-15 | Static CRT (`+crt-static`) | no VC++ redist dependency on test machines |
 | 2026-12-15 | Builds run in GitHub Actions; binaries are CI artifacts | dev machine stays untouched |
+| 2026-12-15 | MVP order: host, taskbar, fileops, files, theme, desktop | user request: desktop last |
+| 2026-12-15 | Taskbar detects shell mode by absence of `Shell_TrayWnd`; dev mode uses class `Tb_TrayWnd`, docks top via SHAppBarMessage | coexist with explorer while testing |
+| 2026-12-15 | Shell mode sets work area via `SPI_SETWORKAREA`; AppBar server (WM_COPYDATA from SHAppBarMessage) is a later step | SHAppBarMessage would call ourselves |
+| 2026-12-15 | Task buttons: one per window, icon only, 62x40 px, 24 px icons (W7 large-icon layout); grouping later | MVP |
 
 ## Benchmarks
 None yet. Format: component | native | custom | machine | verdict.

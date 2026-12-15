@@ -6,3 +6,5 @@ license.workspace = true
 
 [dependencies]
 common.workspace = true
+
+windows-sys.workspace = true

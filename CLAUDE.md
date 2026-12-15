@@ -33,4 +33,4 @@ Decisions and benchmarks: `docs/DECISIONS.md`. Manual test plan: `docs/TESTING.m
 - Minimal deps. Release: LTO fat, codegen-units 1, panic=abort, static CRT.
 - Budget: idle RAM < 10 MB per process. No polling loops; block on handles/messages.
 - Every `unsafe` FFI call: check the return value. Never trust IPC input (validate keys, sizes).
-- MVP order: host, desktop, taskbar, fileops, files, theme system. Then Aero theme, then Win8/10/11 themes.
+- MVP order: host, taskbar, fileops, files, theme system, desktop (user: desktop last). Then Aero theme, then Win8/10/11 themes.
