@@ -115,3 +115,59 @@ pub fn notify_pins_changed() {
 pub fn pinnable(p: &Path) -> bool {
     p.extension().is_some_and(|e| ["exe", "lnk", "bat", "cmd", "msc"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
+
+/// Target of a .lnk (None for links to non-file targets such as Store apps).
+pub fn link_target(link: &Path) -> Option<PathBuf> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let sl = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf = sl.cast::<IPersistFile>().ok()?;
+        pf.Load(&HSTRING::from(link.to_string_lossy().as_ref()), windows::Win32::System::Com::STGM(0)).ok()?;
+        let mut buf = [0u16; 520];
+        sl.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        if n > 0 {
+            let p = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+            // Store app execution alias (WindowsApps\\x.exe): the real exe is inside it.
+            return Some(alias_target(&p).unwrap_or(p));
+        }
+        // No file target (e.g. the "File Explorer" pin): its shell parsing name.
+        let pidl = sl.GetIDList().ok()?;
+        let name = windows::Win32::UI::Shell::SHGetNameFromIDList(pidl, windows::Win32::UI::Shell::SIGDN_DESKTOPABSOLUTEPARSING).ok()?;
+        windows::Win32::System::Com::CoTaskMemFree(Some(pidl as _));
+        let s = name.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as _));
+        s.map(PathBuf::from)
+    }
+}
+
+/// Real exe behind a Store app execution alias (an IO_REPARSE_TAG_APPEXECLINK
+/// reparse point holding: package family, app id, target exe, ...).
+pub fn alias_target(p: &Path) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, OPEN_EXISTING};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00A8;
+    const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
+    if !p.to_string_lossy().to_lowercase().contains("\\microsoft\\windowsapps\\") {
+        return None;
+    }
+    unsafe {
+        let w = wide(&p.to_string_lossy());
+        let h = CreateFileW(w.as_ptr(), 0, FILE_SHARE_READ, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, std::ptr::null_mut());
+        if h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut got = 0u32;
+        let ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, std::ptr::null(), 0, buf.as_mut_ptr() as _, buf.len() as u32, &mut got, std::ptr::null_mut());
+        CloseHandle(h);
+        if ok == 0 || got < 12 || u32::from_le_bytes(buf[0..4].try_into().ok()?) != IO_REPARSE_TAG_APPEXECLINK {
+            return None;
+        }
+        // tag u32, length u16, reserved u16, version u32, then NUL-separated UTF-16 strings
+        let words: Vec<u16> = buf[12..got as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let strings: Vec<String> = words.split(|&c| c == 0).map(String::from_utf16_lossy).collect();
+        strings.get(2).filter(|s| !s.is_empty()).map(PathBuf::from)
+    }
+}

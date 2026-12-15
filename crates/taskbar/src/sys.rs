@@ -94,27 +94,183 @@ pub fn draw_speaker(dc: HDC, r: &RECT, s: i32, level: f32, muted: bool, color: u
     });
 }
 
-/// Four signal bars. Internet: solid. Local only: dim + yellow mark. None: dim + red cross.
-pub fn draw_network(dc: HDC, r: &RECT, s: i32, level: i32, color: u32, dim: u32) {
+
+/// How we are connected: no adapter, cable, or Wi-Fi with signal quality 0..=100.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Link {
+    #[default]
+    None,
+    Wired,
+    Wifi(u32),
+}
+
+/// The adapter carrying the default route (an "up" adapter with a gateway), else any
+/// up adapter. Cheap (no polling thread); called on connectivity changes and once a
+/// minute for the Wi-Fi signal.
+pub fn link() -> Link {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
+    let mut size: u32 = 32 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    for _ in 0..3 {
+        buf = vec![0u64; size as usize / 8 + 1];
+        // GAA_FLAG_SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER | INCLUDE_GATEWAYS
+        let r = unsafe { GetAdaptersAddresses(0, 0x2 | 0x4 | 0x8 | 0x80, null_mut(), buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut size) };
+        if r == 0 {
+            break;
+        }
+        if r != 111 {
+            return Link::None; // not ERROR_BUFFER_OVERFLOW
+        }
+    }
+    let mut best: Option<(bool, u32)> = None; // (has gateway, if type)
+    let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !p.is_null() {
+        let a = unsafe { &*p };
+        // OperStatus 1 = up; skip loopback (24) and tunnels (131)
+        if a.OperStatus == 1 && a.IfType != 24 && a.IfType != 131 {
+            let gw = !a.FirstGatewayAddress.is_null();
+            if best.is_none_or(|(g, _)| gw && !g) {
+                best = Some((gw, a.IfType));
+            }
+        }
+        p = a.Next;
+    }
+    match best {
+        Some((_, 71)) => Link::Wifi(wifi_signal().unwrap_or(100)),
+        Some(_) => Link::Wired,
+        None => Link::None,
+    }
+}
+
+/// Signal quality (0..=100) of the connected Wi-Fi interface.
+fn wifi_signal() -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::WiFi::*;
+    unsafe {
+        let (mut ver, mut h) = (0u32, null_mut());
+        if WlanOpenHandle(2, null_mut(), &mut ver, &mut h) != 0 {
+            return None;
+        }
+        let mut out = None;
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
+        if WlanEnumInterfaces(h, null_mut(), &mut list) == 0 && !list.is_null() {
+            let n = (*list).dwNumberOfItems as usize;
+            let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), n);
+            for it in items {
+                if it.isState != wlan_interface_state_connected {
+                    continue;
+                }
+                let (mut sz, mut data) = (0u32, null_mut());
+                if WlanQueryInterface(h, &it.InterfaceGuid, wlan_intf_opcode_current_connection, null_mut(), &mut sz, &mut data, null_mut()) == 0 && !data.is_null() {
+                    let c = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+                    out = Some(c.wlanAssociationAttributes.wlanSignalQuality);
+                    WlanFreeMemory(data);
+                    break;
+                }
+            }
+            WlanFreeMemory(list as _);
+        }
+        WlanCloseHandle(h, null_mut());
+        out
+    }
+}
+
+pub fn link_text(link: Link) -> String {
+    match link {
+        Link::None => String::new(),
+        Link::Wired => "Ethernet".into(),
+        Link::Wifi(q) => format!("Wi-Fi, signal {q}%"),
+    }
+}
+
+thread_local! {
+    static ICON_FONT: std::cell::Cell<(i32, windows_sys::Win32::Graphics::Gdi::HFONT)> = const { std::cell::Cell::new((0, null_mut())) };
+}
+
+/// Windows 11 icon font (Segoe Fluent Icons; Segoe MDL2 Assets on Windows 10).
+fn icon_font(px: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    ICON_FONT.with(|c| {
+        let (s, f) = c.get();
+        if s == px && !f.is_null() {
+            return f;
+        }
+        if !f.is_null() {
+            unsafe { DeleteObject(f) };
+        }
+        let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+        lf.lfHeight = -px;
+        lf.lfQuality = CLEARTYPE_QUALITY as u8;
+        lf.lfCharSet = DEFAULT_CHARSET as u8;
+        let name = if crate::sys::has_font("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" };
+        for (i, ch) in name.encode_utf16().enumerate() {
+            lf.lfFaceName[i] = ch;
+        }
+        let f = unsafe { CreateFontIndirectW(&lf) };
+        c.set((px, f));
+        f
+    })
+}
+
+pub fn has_font(name: &str) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, lp: windows_sys::Win32::Foundation::LPARAM) -> i32 {
+        *(lp as *mut bool) = true;
+        0
+    }
+    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    lf.lfCharSet = DEFAULT_CHARSET as u8;
+    for (i, ch) in name.encode_utf16().take(31).enumerate() {
+        lf.lfFaceName[i] = ch;
+    }
+    let mut ok = false;
+    unsafe {
+        let dc = GetDC(null_mut());
+        EnumFontFamiliesExW(dc, &lf, Some(found), &mut ok as *mut bool as isize, 0);
+        ReleaseDC(null_mut(), dc);
+    }
+    ok
+}
+
+fn glyph(dc: HDC, r: &RECT, px: i32, ch: u16, color: u32) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
+        let old = SelectObject(dc, icon_font(px));
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, color);
+        let mut rr = *r;
+        DrawTextW(dc, &ch, 1, &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, old);
+    }
+}
+
+/// Modern network glyph: Wi-Fi arcs by signal (the unlit arcs dim, as on Windows 11)
+/// or an Ethernet plug; yellow mark = no internet, red cross = not connected.
+pub fn draw_link(dc: HDC, r: &RECT, s: i32, link: Link, level: i32, color: u32, dim: u32) {
+    let px = s + s / 4;
+    let online = level == NET_INTERNET || level == NET_CONSTRAINED;
+    match link {
+        Link::Wifi(q) => {
+            glyph(dc, r, px, 0xE701, dim);
+            let ch = match q {
+                75.. => 0xE701,
+                50..=74 => 0xE874,
+                25..=49 => 0xE873,
+                _ => 0xE872,
+            };
+            glyph(dc, r, px, ch, if online { color } else { dim });
+        }
+        Link::Wired => glyph(dc, r, px, 0xE839, if online { color } else { dim }),
+        Link::None => glyph(dc, r, px, 0xE701, dim),
+    }
     let x0 = r.left + (r.right - r.left - s) / 2;
     let base = r.top + (r.bottom - r.top + s) / 2;
-    let bw = (s / 6).max(1);
-    let gap = (s / 12).max(1);
-    let online = level == NET_INTERNET || level == NET_CONSTRAINED;
-    with_pen_brush(dc, if online { color } else { dim }, 1, || unsafe {
-        for i in 0..4 {
-            let hgt = s * (i + 1) / 4;
-            let l = x0 + i * (bw + gap);
-            Rectangle(dc, l, base - hgt, l + bw, base);
-        }
-    });
-    let mark = POINT { x: x0 + s * 3 / 4, y: base - s / 4 };
+    let mark = POINT { x: x0 + s * 7 / 8, y: base - s / 8 };
     if level == NET_LOCAL || level == NET_CONSTRAINED {
         with_pen_brush(dc, 0x0000_C8F0, 1, || unsafe {
-            let tri = [POINT { x: mark.x, y: mark.y - s / 5 }, POINT { x: mark.x + s / 5, y: mark.y + s / 6 }, POINT { x: mark.x - s / 5, y: mark.y + s / 6 }];
+            let tri = [POINT { x: mark.x, y: mark.y - s / 4 }, POINT { x: mark.x + s / 4, y: mark.y + s / 6 }, POINT { x: mark.x - s / 4, y: mark.y + s / 6 }];
             Polygon(dc, tri.as_ptr(), 3);
         });
-    } else if !online {
-        cross(dc, mark.x, mark.y, s / 7, 0x0000_33E0, (s / 10).max(1));
+    } else if !online || link == Link::None {
+        cross(dc, mark.x, mark.y, s / 6, 0x0000_33E0, (s / 8).max(2));
     }
 }

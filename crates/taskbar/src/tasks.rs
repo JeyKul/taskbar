@@ -13,6 +13,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub struct Task {
     pub hwnd: HWND,
     pub icon: HICON,
+    /// Lowercased exe path of the owning process (to merge with its pin).
+    pub exe: String,
 }
 
 fn is_task(h: HWND) -> bool {
@@ -47,7 +49,7 @@ pub fn refresh(list: &mut Vec<Task>) {
     list.retain(|t| now.contains(&t.hwnd));
     for h in now.into_iter().rev() {
         if !list.iter().any(|t| t.hwnd == h) {
-            list.push(Task { hwnd: h, icon: icon_of(h) });
+            list.push(Task { hwnd: h, icon: icon_of(h), exe: crate::tray::exe_of(h).unwrap_or_default().to_lowercase() });
         }
     }
 }

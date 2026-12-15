@@ -44,7 +44,7 @@ use crate::tray::{self, TrayIcon};
 use crate::{keyhook, start7, startmenu, sys, tip, volume};
 use common::shell;
 use std::collections::HashSet;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SetCursor, IDC_SIZEALL, HICON};
 use crate::overflow;
 use windows_sys::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
@@ -107,6 +107,7 @@ struct State {
     desk: Vec<HWND>,
     /// NL_NETWORK_CONNECTIVITY_LEVEL_HINT
     net: i32,
+    link: sys::Link,
     pins: Vec<pins::Pin>,
     pin_stamp: pins::Stamp,
     /// Keys of tray icons the user moved to the overflow popup.
@@ -181,11 +182,29 @@ impl State {
         let l = self.px(self.theme.start_w + self.theme.gap) + i as i32 * w;
         RECT { left: l, top: 0, right: l + w, bottom: self.height }
     }
+    /// The pin a task's window belongs to (Windows 7: one button per pinned program).
+    fn pin_of(&self, task: usize) -> Option<usize> {
+        let e = &self.tasks.get(task)?.exe;
+        self.pins.iter().position(|p| p.owns(e))
+    }
+    /// Windows (task indices) shown on pin `p`.
+    fn pin_windows(&self, p: usize) -> Vec<usize> {
+        let Some(pin) = self.pins.get(p) else { return Vec::new() };
+        (0..self.tasks.len()).filter(|&i| pin.owns(&self.tasks[i].exe)).collect()
+    }
+    /// Tasks that get their own button (not merged into a pin).
+    fn free_tasks(&self) -> Vec<usize> {
+        (0..self.tasks.len()).filter(|&i| self.pin_of(i).is_none()).collect()
+    }
     fn task_rect(&self, i: usize) -> RECT {
+        if let Some(p) = self.pin_of(i) {
+            return self.pin_rect(p);
+        }
+        let k = self.free_tasks().iter().position(|&x| x == i).unwrap_or(0);
         let w = self.px(self.theme.task_w);
         let pins = self.pins.len() as i32;
         let sep = if pins > 0 { self.px(self.theme.gap * 2) } else { 0 };
-        let l = self.px(self.theme.start_w + self.theme.gap) + pins * w + sep + i as i32 * w;
+        let l = self.px(self.theme.start_w + self.theme.gap) + pins * w + sep + k as i32 * w;
         RECT { left: l, top: 0, right: l + w, bottom: self.height }
     }
     fn hit(&self, x: i32) -> Hit {
@@ -219,7 +238,8 @@ impl State {
         }) {
             return Hit::Pin(i);
         }
-        (0..self.tasks.len())
+        self.free_tasks()
+            .into_iter()
             .find(|&i| {
                 let r = self.task_rect(i);
                 x >= r.left && x < r.right
@@ -295,6 +315,7 @@ pub fn create() -> Option<HWND> {
             pins: Vec::new(),
             pin_stamp: Vec::new(),
             tray_hidden: tray::load_hidden(),
+            link: sys::link(),
             drag: None,
         };
         ST.with(|c| *c.borrow_mut() = Some(st));
@@ -430,10 +451,12 @@ fn paint(s: &State, hdc: HDC) {
         fill(mem, &RECT { left: 0, top: 0, right: w, bottom: h }, t.bg);
         fill(mem, &RECT { left: 0, top: 0, right: w, bottom: 1 }, t.top_line);
 
-        // Start button: flat orb with a 2x2 window glyph.
+        // Start button: just the 2x2 window glyph; a background only on hover.
         let sr = inset(s.start_rect(), s.px(4));
-        fill(mem, &sr, if s.hover == Hit::Start { t.hover } else { t.start_bg });
-        let (cx, cy, q, g) = ((sr.left + sr.right) / 2, (sr.top + sr.bottom) / 2, s.px(6), s.px(1));
+        if s.hover == Hit::Start {
+            fill(mem, &sr, t.hover);
+        }
+        let (cx, cy, q, g) = ((sr.left + sr.right) / 2, (sr.top + sr.bottom) / 2, s.px(7), s.px(1));
         for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
             let l = cx + dx * (q + g) + g;
             let tp = cy + dy * (q + g) + g;
@@ -442,42 +465,60 @@ fn paint(s: &State, hdc: HDC) {
 
         let limit = s.tray_left();
         let ic = s.px(t.icon);
-        for (i, p) in s.pins.iter().enumerate() {
-            let r = s.pin_rect(i);
-            if r.right > limit {
-                break;
+        // Running programs always get a button and a line under it, so they are easy
+        // to tell from pinned-only icons (which have neither). Several windows of one
+        // program: a second edge behind the button (W7 stack).
+        let button = |r: RECT, active: bool, hover: bool, windows: usize| {
+            let b = inset(r, s.px(2));
+            if windows == 0 {
+                if hover {
+                    fill(mem, &b, t.hover);
+                    frame(mem, &b, t.border);
+                }
+                return;
             }
-            if s.hover == Hit::Pin(i) {
-                let b = inset(r, s.px(2));
-                fill(mem, &b, t.hover);
-                frame(mem, &b, t.border);
-            }
-            if !p.icon.is_null() {
-                DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, p.icon, ic, ic, 0, null_mut(), DI_NORMAL);
-            }
-        }
-        for (i, task) in s.tasks.iter().enumerate() {
-            let r = s.task_rect(i);
-            if r.right > limit {
-                break; // overflow paging comes later
-            }
-            // Running programs always get a button and a line under it, so they are
-            // easy to tell from pinned-only icons (which have neither).
-            let active = task.hwnd == s.active;
             let (bg, edge) = if active {
                 (t.active, t.border)
-            } else if s.hover == Hit::Task(i) {
+            } else if hover {
                 (t.hover, t.border)
             } else {
                 (t.running, t.running_border)
             };
-            let b = inset(r, s.px(2));
+            let b = if windows > 1 {
+                let st = s.px(3);
+                frame(mem, &RECT { left: b.left + st, top: b.top, right: b.right, bottom: b.bottom }, edge);
+                RECT { right: b.right - st, ..b }
+            } else {
+                b
+            };
             fill(mem, &b, bg);
             frame(mem, &b, edge);
             let lh = s.px(2).max(2);
             let m = if active { 0 } else { s.px(8) };
             fill(mem, &RECT { left: b.left + 1 + m, top: b.bottom - 1 - lh, right: b.right - 1 - m, bottom: b.bottom - 1 }, if active { t.accent_active } else { t.accent });
-            DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, task.icon, ic, ic, 0, null_mut(), DI_NORMAL);
+        };
+        let icon = |r: RECT, hi: HICON| {
+            if !hi.is_null() {
+                DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, hi, ic, ic, 0, null_mut(), DI_NORMAL);
+            }
+        };
+        for (i, p) in s.pins.iter().enumerate() {
+            let r = s.pin_rect(i);
+            if r.right > limit {
+                break;
+            }
+            let ws = s.pin_windows(i);
+            let active = ws.iter().any(|&k| s.tasks[k].hwnd == s.active);
+            button(r, active, s.hover == Hit::Pin(i), ws.len());
+            icon(r, p.icon);
+        }
+        for i in s.free_tasks() {
+            let r = s.task_rect(i);
+            if r.right > limit {
+                break; // overflow paging comes later
+            }
+            button(r, s.tasks[i].hwnd == s.active, s.hover == Hit::Task(i), 1);
+            icon(r, s.tasks[i].icon);
         }
 
         // Notification area.
@@ -514,7 +555,7 @@ fn paint(s: &State, hdc: HDC) {
                 fill(mem, &inset(r, s.px(2)), t.hover);
             }
             if k == 0 {
-                sys::draw_network(mem, &r, gs, s.net, t.text, t.top_line);
+                sys::draw_link(mem, &r, gs, s.link, s.net, t.text, t.top_line);
             } else {
                 let (l, m) = volume::get().unwrap_or((0.0, true));
                 sys::draw_speaker(mem, &r, gs, l, m, t.text);
@@ -741,12 +782,24 @@ fn tip_text(s: &State) -> (String, RECT) {
             let t = s.tasks.get(i).map(|t| tasks::title(t.hwnd)).unwrap_or_default();
             (t, s.task_rect(i))
         }
-        Hit::Pin(i) => (s.pins.get(i).map(|p| p.name.clone()).unwrap_or_default(), s.pin_rect(i)),
+        Hit::Pin(i) => {
+            let ws = s.pin_windows(i);
+            let t = match ws.len() {
+                0 => s.pins.get(i).map(|p| p.name.clone()).unwrap_or_default(),
+                1 => tasks::title(s.tasks[ws[0]].hwnd),
+                n => format!("{} ({n} windows)", s.pins.get(i).map(|p| p.name.as_str()).unwrap_or_default()),
+            };
+            (t, s.pin_rect(i))
+        }
         Hit::Tray(i) => {
             let k = s.tray_visible().iter().position(|&x| x == i).unwrap_or(0);
             (s.tray.get(i).map(|t| t.tip.clone()).unwrap_or_default(), s.tray_rect(k))
         }
-        Hit::Net => (sys::net_text(s.net).into(), s.sys_rect(0)),
+        Hit::Net => {
+            let k = sys::link_text(s.link);
+            let n = sys::net_text(s.net);
+            (if k.is_empty() { n.into() } else { format!("{k}\n{n}") }, s.sys_rect(0))
+        }
         Hit::Vol => (volume::text(), s.sys_rect(1)),
         Hit::Clock => (long_date(), s.clock_rect()),
         Hit::ShowDesk => ("Show desktop".into(), s.showdesk_rect()),
@@ -846,7 +899,21 @@ fn click(h: HWND, hit: Hit) {
             overflow::toggle(RECT { left: a.x, top: a.y, right: b.x, bottom: b.y }, shell, dpi);
         }
         Hit::Pin(i) => {
-            with(|s| s.pins.get(i).map(|p| pins::launch(p, None)));
+            // Not running (or Shift+click): start it. One window: like a task button.
+            // Several: cycle through them, W7-style without the thumbnail list.
+            let shift = unsafe { GetKeyState(0x10) } < 0;
+            let Some((ws, active)) = with(|s| (s.pin_windows(i).iter().map(|&k| s.tasks[k].hwnd).collect::<Vec<_>>(), s.active)) else { return };
+            if ws.is_empty() || shift {
+                with(|s| s.pins.get(i).map(|p| pins::launch(p, None)));
+            } else if let Some(pos) = ws.iter().position(|&w| w == active) {
+                if ws.len() == 1 {
+                    activate(ws[0], true);
+                } else {
+                    activate(ws[(pos + 1) % ws.len()], false);
+                }
+            } else {
+                activate(ws[0], false);
+            }
         }
         Hit::Task(i) => {
             if let Some(Some((t, active))) = with(|s| s.tasks.get(i).map(|t| (t.hwnd, s.active))) {
@@ -874,7 +941,20 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
         return;
     }
     if let Hit::Pin(i) = hit {
-        let c = popup(h, &[(1, "Open"), (2, "Run as administrator"), (0, ""), (3, "Unpin from taskbar")], x);
+        let ws: Vec<HWND> = with(|s| s.pin_windows(i).iter().map(|&k| s.tasks[k].hwnd).collect()).unwrap_or_default();
+        let mut items = vec![(1, "Open"), (2, "Run as administrator"), (0, ""), (3, "Unpin this program from taskbar")];
+        match ws.len() {
+            0 => {}
+            1 => items.extend([(0, ""), (4, "Close window")]),
+            _ => items.extend([(0, ""), (4, "Close all windows")]),
+        }
+        let c = popup(h, &items, x);
+        if c == 4 {
+            for w in ws {
+                unsafe { PostMessageW(w, WM_CLOSE, 0, 0) };
+            }
+            return;
+        }
         with(|s| {
             if let Some(p) = s.pins.get(i) {
                 match c {
@@ -1081,7 +1161,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             return 0;
         }
         sys::WM_NETCHANGED => {
-            with(|s| s.net = wp as i32);
+            let l = sys::link();
+            with(|s| {
+                s.net = wp as i32;
+                s.link = l;
+            });
             InvalidateRect(h, null(), 0);
             return 0;
         }
@@ -1103,6 +1187,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_TIMER if wp == TIMER_CLOCK => {
             KillTimer(h, TIMER_CLOCK);
+            let l = sys::link(); // Wi-Fi signal
+            with(|s| s.link = l);
             refresh_pins(h);
             InvalidateRect(h, null(), 0);
             schedule_clock(h);

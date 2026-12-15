@@ -15,6 +15,21 @@ pub struct Pin {
     pub path: PathBuf,
     pub name: String,
     pub icon: HICON,
+    /// Lowercased exe the shortcut starts; windows of it merge into this button.
+    pub exe: String,
+}
+
+impl Pin {
+    /// Whether a window of process `exe` belongs to this pin.
+    pub fn owns(&self, exe: &str) -> bool {
+        if self.exe.is_empty() || exe.is_empty() {
+            return false;
+        }
+        // A "File Explorer" pin also stands for our own file manager.
+        // (Its shortcut has no file target, only the shell's Explorer CLSID.)
+        let explorer = self.exe.ends_with("\\explorer.exe") || self.exe.starts_with("::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
+        self.exe == exe || (explorer && (exe.ends_with("\\tb-files.exe") || exe.ends_with("\\explorer.exe")))
+    }
 }
 
 pub fn folder() -> Option<PathBuf> {
@@ -46,6 +61,7 @@ pub fn load(st: &Stamp, icon_px: i32) -> Vec<Pin> {
         .map(|(p, _)| Pin {
             name: p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
             icon: startmenu::file_icon(p, icon_px),
+            exe: common::shell::link_target(p).map(|t| t.to_string_lossy().to_lowercase()).unwrap_or_default(),
             path: p.clone(),
         })
         .collect()
