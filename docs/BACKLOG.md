@@ -5,7 +5,7 @@ Found in testing or deferred. Top = next.
 ## fileops (next)
 - IPC: job submit/progress/pause/cancel messages (host relays files <-> fileops).
 - Progress window (user spec): Windows 11 look (rounded, Mica, light/dark) + W7-style animated progress shimmer. Informative: live speed graph (MB/s over time), time left, items/bytes left, current file name, Pause/Resume + Cancel, conflict prompt (skip/overwrite/keep both). Custom GDI/D2D drawing, no comctl32 progress bar.
-- Small-file throughput vs robocopy /MT (see TESTING results); device-aware thread count (HDD).
+- Small-file throughput: done (fast path, folder interleave). Rest is Defender cost of an unsigned exe: sign release builds (BACKLOG release).
 - Copy dir symlinks/junctions, restore directory timestamps after copy, Recycle Bin for delete.
 
 ## taskbar

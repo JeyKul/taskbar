@@ -27,3 +27,5 @@
 ## Benchmarks
 Format: component | native | custom | machine | verdict.
 | start menu icons (62 items, private bytes delta) | SHGetFileInfo +3.0 MB | .lnk parse + PrivateExtractIconsW +0.23 MB | VM, Win11 26200 | custom; SHGetFileInfo kept as fallback |
+| 2026-12-15 | fileops copies files <= 1 MB with its own read/write (CopyFile2 for ADS, encrypted, compressed, sparse, reparse, > 1 MB) | 40% faster single-thread; keeps Zone.Identifier via fallback |
+| 2026-12-15 | Remaining small-file gap vs robocopy /MT is Defender (4x more scan CPU for our unsigned exe). Fix = code signing for releases, not code | measured MsMpEng CPU per run |
