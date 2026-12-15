@@ -694,6 +694,11 @@ unsafe extern "system" fn view_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
 
 unsafe extern "system" fn progman_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
+        WM_SIZE if wp == 1 => {
+            // SIZE_MINIMIZED: the desktop never stays minimized.
+            ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+            return 0;
+        }
         // Always the bottom-most window.
         WM_WINDOWPOSCHANGING => {
             let p = &mut *(lp as *mut WINDOWPOS);

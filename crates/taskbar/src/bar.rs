@@ -461,18 +461,22 @@ fn paint(s: &State, hdc: HDC) {
             if r.right > limit {
                 break; // overflow paging comes later
             }
-            let bg = if task.hwnd == s.active {
-                Some(t.active)
+            // Running programs always get a button and a line under it, so they are
+            // easy to tell from pinned-only icons (which have neither).
+            let active = task.hwnd == s.active;
+            let (bg, edge) = if active {
+                (t.active, t.border)
             } else if s.hover == Hit::Task(i) {
-                Some(t.hover)
+                (t.hover, t.border)
             } else {
-                None
+                (t.running, t.running_border)
             };
-            if let Some(c) = bg {
-                let b = inset(r, s.px(2));
-                fill(mem, &b, c);
-                frame(mem, &b, t.border);
-            }
+            let b = inset(r, s.px(2));
+            fill(mem, &b, bg);
+            frame(mem, &b, edge);
+            let lh = s.px(2).max(2);
+            let m = if active { 0 } else { s.px(8) };
+            fill(mem, &RECT { left: b.left + 1 + m, top: b.bottom - 1 - lh, right: b.right - 1 - m, bottom: b.bottom - 1 }, if active { t.accent_active } else { t.accent });
             DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, task.icon, ic, ic, 0, null_mut(), DI_NORMAL);
         }
 
@@ -984,6 +988,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             let dc = BeginPaint(h, &mut ps);
             with(|s| paint(s, dc));
             EndPaint(h, &ps);
+            return 0;
+        }
+        // The shell's own windows never stay minimized (minimize-all, Win+M...).
+        0x0005 /* WM_SIZE */ if wp == 1 /* SIZE_MINIMIZED */ => {
+            ShowWindowAsync(h, SW_SHOWNOACTIVATE);
             return 0;
         }
         WM_ERASEBKGND => return 1,

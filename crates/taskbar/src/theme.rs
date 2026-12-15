@@ -18,6 +18,12 @@ pub struct Theme {
     pub text: u32,
     pub start_bg: u32,
     pub start_glyph: u32,
+    /// Button of a running (not active) program: pinned-only items have none.
+    pub running: u32,
+    pub running_border: u32,
+    /// Line under running programs (brighter under the active one).
+    pub accent: u32,
+    pub accent_active: u32,
 }
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -42,4 +48,8 @@ pub const W7_FLAT: Theme = Theme {
     text: rgb(255, 255, 255),
     start_bg: rgb(32, 92, 150),
     start_glyph: rgb(235, 240, 245),
+    running: rgb(38, 56, 78),
+    running_border: rgb(84, 108, 136),
+    accent: rgb(110, 170, 230),
+    accent_active: rgb(170, 215, 255),
 };
