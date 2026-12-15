@@ -73,6 +73,7 @@ Known gaps: no tray tooltips/balloons yet, no overflow chevron, no wallpaper, ap
 | 2026-12-15 | 36e5443 | B1–B10 (user: "looks ok, very fast") | pass. taskbar 2.08 MB private / 16.08 MB WS / 4 threads; host 1.36 MB / 6 threads |
 | 2026-12-15 | 19dd5b2 | S8 mem (user: "good so far") | taskbar 1.82 MB private / 9.98 MB WS / 2 threads; host 2.04 MB / 6 threads; taskbar started 2 min after host (restart) |
 | 2026-12-15 | 26171cc | S1–S7 shell mode | pass. No volume icon (expected: explorer-internal system icon, not Shell_NotifyIcon). Alt+Tab = classic win32k fallback (Win11 Alt+Tab UI lives in explorer) |
+| 2026-12-15 | a3c9384 | V1–V7, V9 dev mode (agent-run on VM) | V1–V4 pass. V2 gap: packaged (AppX) apps like Notepad absent (no .lnk). V5 text pass ("Not connected" → "No internet, local network only" → "Internet access"); red cross not verified visually. V6 flyout/slider/mute/Esc pass; **wheel bug**: multi-notch delta counted as one step (fixed next commit). V7 menu shows 3 items; actions not exercised. V9 taskbar 9.23 MB private / 54 MB WS / 7 threads after start menu (2 MB before); 8.87 MB after repeated use, so no leak: one-time shell32 cost of SHGetFileInfo. Near the 10 MB budget. V8 not run |
 ## Step 4: start menu, network/volume icons, tooltips
 Dev mode works for V1–V7. V8 needs shell mode (snapshot, `--register`, Shift-at-logon fallback).
 | # | do | expect |

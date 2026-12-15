@@ -13,6 +13,8 @@ Decisions and benchmarks: `docs/DECISIONS.md`. Manual test plan: `docs/TESTING.m
 - `taskbar`, `desktop`, `files`, `fileops` — one exe each. Stubs until implemented.
 
 ## Hard rules for the agent
+0. **Exception (2026-12-15):** on the user's throwaway VM the agent may install tools, build
+   locally, run binaries and test via screen control. Rules 1–2 still apply on any other machine.
 1. **The dev machine stays untouched.** Only the repo folder changes. No installs, no registry
    writes, no running Taskbar binaries here. No Rust toolchain exists here: CI (GitHub Actions,
    windows-latest) builds and tests. Read CI results before claiming something compiles.

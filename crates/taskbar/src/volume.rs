@@ -113,6 +113,26 @@ pub fn step(up: bool) {
     }
 }
 
+thread_local! {
+    static WHEEL_ACC: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// Mouse wheel: one STEP per WHEEL_DELTA (120). Keeps the remainder for
+/// high-resolution wheels/touchpads; multi-notch deltas are not lost.
+pub fn wheel(wp: WPARAM) {
+    let delta = ((wp >> 16) & 0xffff) as u16 as i16 as i32;
+    let notches = WHEEL_ACC.with(|a| {
+        let t = a.get() + delta;
+        a.set(t % 120);
+        t / 120
+    });
+    if notches != 0 {
+        if let Some((l, _)) = get() {
+            set(l + STEP * notches as f32);
+        }
+    }
+}
+
 pub fn toggle_mute() {
     let Some((_, m)) = get() else { return };
     VOL.with(|c| {
@@ -221,7 +241,7 @@ unsafe extern "system" fn flyout_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             return 0;
         }
         WM_MOUSEWHEEL => {
-            step(((wp >> 16) & 0xffff) as u16 as i16 > 0);
+            wheel(wp);
             InvalidateRect(h, null(), 0);
             return 0;
         }

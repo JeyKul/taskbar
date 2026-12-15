@@ -19,6 +19,7 @@
 | 2026-12-15 | Tooltips and system glyphs (network, speaker) custom-drawn with GDI | no comctl32 dependency; scales with DPI; themeable later |
 | 2026-12-15 | Start menu rebuilt on each open; icons lazy via HBMMENU_CALLBACK + SHGetFileInfoW | always current, icons only for visible items |
 | 2026-12-15 | Network state via NotifyNetworkConnectivityHintChange | event-driven, no COM, no polling |
+| 2026-12-15 | User: this VM is now dev + test machine; agent may install tools, build locally, run binaries, test via screen control | faster loop than CI-only; CI still the gate |
 
 ## Benchmarks
 None yet. Format: component | native | custom | machine | verdict.

@@ -790,7 +790,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             let mut pt = POINT { x: lo(lp), y: ((lp >> 16) & 0xffff) as u16 as i16 as i32 };
             ScreenToClient(h, &mut pt);
             if with(|s| s.hit(pt.x)) == Some(Hit::Vol) {
-                volume::step(((wp >> 16) & 0xffff) as u16 as i16 > 0);
+                volume::wheel(wp);
             }
             return 0;
         }
