@@ -124,6 +124,7 @@ fn cli(args: &[String]) -> i32 {
         match a.as_str() {
             "--threads" => threads = it.next().and_then(|n| n.parse().ok()).unwrap_or(threads).clamp(1, 64),
             "--overwrite" => conflict = Conflict::Overwrite,
+            "--ask" => conflict = Conflict::Ask,
             "--ui" => show = true,
             _ => paths.push(a.clone()),
         }
@@ -162,6 +163,8 @@ struct Summary {
 
 /// Plan, journal and run one job. Paths must be canonical.
 fn execute(op: Op, sources: &[PathBuf], dest: Option<&Path>, threads: usize, conflict: Conflict, show: bool) -> Result<Summary, String> {
+    // Without a window nobody can answer.
+    let conflict = if conflict == Conflict::Ask && !show { Conflict::Skip } else { conflict };
     let t0 = std::time::Instant::now();
     let plan = plan::build(op, sources, dest, same_volume).map_err(|e| format!("plan: {e}"))?;
     let scan = t0.elapsed();
@@ -232,6 +235,7 @@ fn validate_job(op: u8, conflict: u8, sources: &[String], dest: &str) -> Result<
     let conflict = match conflict {
         0 => Conflict::Skip,
         1 => Conflict::Overwrite,
+        2 => Conflict::Ask,
         _ => return Err(format!("bad conflict {conflict}")),
     };
     if sources.is_empty() || sources.len() > 100_000 {

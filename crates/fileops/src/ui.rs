@@ -3,14 +3,14 @@
 //! the progress bar. Custom GDI drawing, double-buffered, DPI aware.
 //! Runs on its own thread; reads the job's `Ctl` counters, never blocks the copy.
 
-use crate::exec::Ctl;
+use crate::exec::{free_name, Choice, Ctl, Question};
 use common::wide;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{FILETIME, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::UI::Controls::{
     CloseThemeData, DrawThemeBackground, GetThemePartSize, HTHEME, PBFS_ERROR, PBFS_NORMAL, PBFS_PAUSED, PP_BAR, PP_FILL,
     PP_MOVEOVERLAY, TS_TRUE,
@@ -23,6 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_VCENTER, GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_RECT, HDC, HFONT, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID,
     SRCCOPY, TRANSPARENT, TRIVERTEX,
 };
+use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::HiDpi::{
@@ -93,6 +94,59 @@ const ERROR: u32 = rgb(0xC42B1C);
 enum Btn {
     Pause,
     Cancel,
+    Replace,
+    Skip,
+    Both,
+    All,
+}
+
+/// Display text for the open conflict question.
+struct QInfo {
+    key: std::path::PathBuf,
+    head: String,
+    src: String,
+    dst: String,
+    both: String,
+}
+
+fn file_info(p: &std::path::Path) -> String {
+    use std::os::windows::fs::MetadataExt;
+    match std::fs::metadata(p) {
+        Ok(m) => format!("{}, modified {}", fmt_bytes(m.len() as f64), fmt_time(m.last_write_time())),
+        Err(_) => String::new(),
+    }
+}
+
+/// FILETIME (UTC) -> local "dd.mm.yyyy hh:mm".
+fn fmt_time(ft: u64) -> String {
+    let utc = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+    let mut l = utc;
+    unsafe { FileTimeToLocalFileTime(&utc, &mut l) };
+    let t = ((l.dwHighDateTime as u64) << 32 | l.dwLowDateTime as u64) / 10_000_000;
+    let (days, sec) = ((t / 86400) as i64, t % 86400);
+    // civil-from-days (H. Hinnant); 134774 = days 1601-01-01 .. 1970-01-01
+    let z = days - 134_774 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{d:02}.{m:02}.{y} {:02}:{:02}", sec / 3600, sec / 60 % 60)
+}
+
+fn qinfo(q: &Question) -> QInfo {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = q.dst.parent().map(|p| name(p)).unwrap_or_default();
+    QInfo {
+        key: q.dst.clone(),
+        head: format!("\"{}\" already exists in \"{}\"", name(&q.dst), folder),
+        src: format!("Incoming: {}", file_info(&q.src)),
+        dst: format!("Existing: {}", file_info(&q.dst)),
+        both: format!("The copy will be named \"{}\"", name(&free_name(&q.dst))),
+    }
 }
 
 struct State {
@@ -117,6 +171,9 @@ struct State {
     last_pct: i32,
     /// uxtheme PROGRESS class (0 = unavailable, use own drawing).
     ptheme: HTHEME,
+    q: Option<QInfo>,
+    /// "Do this for all conflicts" checkbox.
+    all: bool,
 }
 
 impl State {
@@ -154,7 +211,23 @@ impl State {
         }
     }
 
+    /// Conflict panel rows (Replace, Skip, Both) and the "for all" checkbox.
+    fn opt_rect(&self, b: Btn, cw: i32) -> RECT {
+        let s = |v| self.s(v);
+        match b {
+            Btn::All => RECT { left: s(PAD), top: s(240), right: s(PAD + 260), bottom: s(262) },
+            _ => {
+                let i = match b { Btn::Replace => 0, Btn::Skip => 1, _ => 2 };
+                let top = s(122 + i * 38);
+                RECT { left: s(PAD - 6), top, right: cw - s(PAD - 6), bottom: top + s(36) }
+            }
+        }
+    }
+
     fn btn_rect(&self, b: Btn, client_w: i32) -> RECT {
+        if b != Btn::Pause && b != Btn::Cancel {
+            return self.opt_rect(b, client_w);
+        }
         let (sz, gap) = (self.s(32), self.s(4));
         let right = client_w - self.s(PAD) - if b == Btn::Pause { sz + gap } else { 0 };
         let top = self.s(64);
@@ -314,7 +387,7 @@ unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
     text(dc, st.fonts[1], t.sub, &String::from_utf16_lossy(&st.sub), sr, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
 
     let p = st.progress();
-    let status = if paused { format!("Paused - {}% complete", (p * 100.0) as i32) } else { format!("{}% complete", (p * 100.0) as i32) };
+    let status = if st.q.is_some() { "Waiting for your decision".to_string() } else if paused { format!("Paused - {}% complete", (p * 100.0) as i32) } else { format!("{}% complete", (p * 100.0) as i32) };
     text(dc, st.fonts[2], t.text, &status, line(66, 28), DT_LEFT | DT_VCENTER);
 
     // Buttons: pause/resume + cancel (Segoe Fluent Icons glyphs).
@@ -326,9 +399,14 @@ unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
         let g = match b {
             Btn::Pause if paused => "\u{E768}",
             Btn::Pause => "\u{E769}",
-            Btn::Cancel => "\u{E711}",
+            _ => "\u{E711}",
         };
         text(dc, st.fonts[3], t.text, g, br, 0x1 /* DT_CENTER */ | DT_VCENTER);
+    }
+
+    if let Some(q) = &st.q {
+        conflict_panel(dc, st, q, cw);
+        return;
     }
 
     // Speed graph (W10/11): x = progress, y = speed. Done part tinted, area filled.
@@ -431,6 +509,31 @@ unsafe fn paint(st: &State, dc: HDC, cw: i32, ch: i32) {
     }
 }
 
+unsafe fn conflict_panel(dc: HDC, st: &State, q: &QInfo, cw: i32) {
+    let t = &st.theme;
+    let s = |v| st.s(v);
+    let (l, r) = (s(PAD), cw - s(PAD));
+    text(dc, st.fonts[2], t.text, &q.head, RECT { left: l, top: s(98), right: r, bottom: s(118) }, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+    let rows = [
+        (Btn::Replace, "\u{E72A}", "Replace the file in the destination", q.src.as_str()),
+        (Btn::Skip, "\u{E711}", "Skip this file", q.dst.as_str()),
+        (Btn::Both, "\u{E8C8}", "Keep both files", q.both.as_str()),
+    ];
+    for (b, g, title, sub) in rows {
+        let rr = st.opt_rect(b, cw);
+        round_rect(dc, rr, s(6), Some(if st.hot == Some(b) { t.hover } else { mix(t.line, t.bg, 0.6) }), None);
+        text(dc, st.fonts[3], t.accent, g, RECT { left: rr.left + s(8), right: rr.left + s(36), ..rr }, 0x1 | DT_VCENTER);
+        let x = rr.left + s(42);
+        text(dc, st.fonts[2], t.text, title, RECT { left: x, top: rr.top + s(2), right: rr.right - s(8), bottom: rr.top + s(19) }, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        text(dc, st.fonts[1], t.sub, sub, RECT { left: x, top: rr.top + s(19), right: rr.right - s(8), bottom: rr.bottom - s(2) }, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+    }
+    let cr = st.opt_rect(Btn::All, cw);
+    let g = if st.all { "\u{E73A}" } else { "\u{E739}" };
+    text(dc, st.fonts[3], if st.all { t.accent } else { t.sub }, g, RECT { right: cr.left + s(22), ..cr }, DT_LEFT | DT_VCENTER);
+    let c = if st.hot == Some(Btn::All) { t.text } else { t.sub };
+    text(dc, st.fonts[1], c, "Do this for all remaining conflicts", RECT { left: cr.left + s(26), ..cr }, DT_LEFT | DT_VCENTER);
+}
+
 unsafe fn state<'a>(h: HWND) -> Option<&'a mut State> {
     (GetWindowLongPtrW(h, GWLP_USERDATA) as *mut State).as_mut()
 }
@@ -439,7 +542,8 @@ fn hit(st: &State, h: HWND, lp: LPARAM) -> Option<Btn> {
     let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     let mut rc: RECT = unsafe { zeroed() };
     unsafe { GetClientRect(h, &mut rc) };
-    [Btn::Pause, Btn::Cancel].into_iter().find(|&b| {
+    let opts: &[Btn] = if st.q.is_some() { &[Btn::Replace, Btn::Skip, Btn::Both, Btn::All] } else { &[] };
+    [Btn::Pause, Btn::Cancel].into_iter().chain(opts.iter().copied()).find(|&b| {
         let r = st.btn_rect(b, rc.right);
         x >= r.left && x < r.right && y >= r.top && y < r.bottom
     })
@@ -466,6 +570,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     let t = wide(&format!("{pct}% complete"));
                     SetWindowTextW(h, t.as_ptr());
                 }
+            }
+            match (st.ctl.question(), &st.q) {
+                (Some(q), Some(c)) if c.key == q.dst => {}
+                (Some(q), _) => {
+                    st.q = Some(qinfo(&q));
+                    st.all = false;
+                }
+                (None, Some(_)) => st.q = None,
+                _ => {}
             }
             if st.ctl.finished.load(Ordering::Relaxed) {
                 DestroyWindow(h);
@@ -510,6 +623,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             match hit(st, h, lp) {
                 Some(Btn::Pause) => st.ctl.set_paused(!st.ctl.is_paused()),
                 Some(Btn::Cancel) => st.ctl.cancel(),
+                Some(Btn::All) => st.all = !st.all,
+                Some(b) => {
+                    let c = match b { Btn::Replace => Choice::Replace, Btn::Skip => Choice::Skip, _ => Choice::KeepBoth };
+                    st.ctl.answer(c, st.all);
+                    st.q = None;
+                }
                 None => {}
             }
             0
@@ -601,6 +720,8 @@ pub fn spawn(title: String, sub: String, ctl: Arc<Ctl>) -> std::thread::JoinHand
             tracking: false,
             last_pct: -1,
             ptheme: 0,
+            q: None,
+            all: false,
         });
         let dark = st.theme.dark;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;

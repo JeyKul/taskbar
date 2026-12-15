@@ -6,7 +6,7 @@
 use crate::journal::{Item, Journal, Kind};
 use common::wide;
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -31,6 +31,30 @@ const ERROR_REQUEST_ABORTED: i32 = 1235;
 pub enum Conflict {
     Skip,
     Overwrite,
+    /// Ask the user in the progress window (needs the window).
+    Ask,
+}
+
+/// Answer to a conflict question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Replace,
+    Skip,
+    KeepBoth,
+}
+
+#[derive(Clone, Debug)]
+pub struct Question {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+}
+
+#[derive(Default)]
+struct AskState {
+    q: Option<Question>,
+    answer: Option<(Choice, bool)>,
+    /// "Do this for all conflicts".
+    all: Option<Choice>,
 }
 
 /// Shared control and counters (read by the UI/IPC side).
@@ -49,6 +73,10 @@ pub struct Ctl {
     /// Job ended (window closes itself).
     pub finished: AtomicBool,
     current: Mutex<String>,
+    ask: Mutex<AskState>,
+    answered: Condvar,
+    /// One question at a time across workers.
+    asking: Mutex<()>,
 }
 
 impl Ctl {
@@ -88,7 +116,50 @@ impl Ctl {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.resume.notify_all();
+        drop(self.ask.lock()); // no lost wakeup for a worker about to wait
+        self.answered.notify_all();
     }
+    /// The open conflict question, if a worker waits for one (UI polls this).
+    pub fn question(&self) -> Option<Question> {
+        self.ask.lock().ok()?.q.clone()
+    }
+    pub fn answer(&self, c: Choice, all: bool) {
+        if let Ok(mut a) = self.ask.lock() {
+            if a.q.is_some() {
+                a.answer = Some((c, all));
+            }
+        }
+        self.answered.notify_all();
+    }
+    /// Blocks the calling worker until the user answers (or cancels: Skip).
+    fn ask(&self, src: &Path, dst: &Path) -> Choice {
+        let _turn = self.asking.lock();
+        let Ok(mut a) = self.ask.lock() else { return Choice::Skip };
+        if let Some(c) = a.all {
+            return c;
+        }
+        a.q = Some(Question { src: src.to_path_buf(), dst: dst.to_path_buf() });
+        a.answer = None;
+        while a.answer.is_none() && !self.cancel.load(Ordering::Relaxed) {
+            a = match self.answered.wait(a) {
+                Ok(g) => g,
+                Err(_) => return Choice::Skip,
+            };
+        }
+        a.q = None;
+        let (c, all) = a.answer.take().unwrap_or((Choice::Skip, false));
+        if all {
+            a.all = Some(c);
+        }
+        c
+    }
+}
+
+/// `name (2).ext`, `name (3).ext`, ... : first name not taken.
+pub fn free_name(dst: &Path) -> PathBuf {
+    let stem = dst.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = dst.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..).map(|n| dst.with_file_name(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap_or_else(|| dst.to_path_buf())
 }
 
 pub struct Opts {
@@ -321,19 +392,34 @@ impl Run<'_> {
             let it = &self.items[k];
             let overwrite = self.o.conflict == Conflict::Overwrite || self.started.get(k).copied().unwrap_or(false);
             if it.kind == Kind::Copy && !overwrite && it.dst.exists() {
-                self.ctl.skipped.fetch_add(1, Ordering::Relaxed);
-                fin.push(k);
+                let c = if self.o.conflict == Conflict::Ask { self.ctl.ask(&it.src, &it.dst) } else { Choice::Skip };
+                match c {
+                    Choice::Skip => {
+                        self.ctl.skipped.fetch_add(1, Ordering::Relaxed);
+                        fin.push(k);
+                    }
+                    Choice::Replace => go.push((k, true, None)),
+                    // Not journaled as started: a resume must never overwrite the user's file.
+                    Choice::KeepBoth => go.push((k, false, Some(free_name(&it.dst)))),
+                }
             } else {
-                go.push((k, overwrite));
+                go.push((k, overwrite, None));
             }
         }
-        let copies: Vec<usize> = go.iter().filter(|(k, _)| self.items[*k].kind == Kind::Copy).map(|(k, _)| *k).collect();
+        let copies: Vec<usize> = go.iter().filter(|(k, _, alt)| alt.is_none() && self.items[*k].kind == Kind::Copy).map(|(k, _, _)| *k).collect();
         self.j.begin_many(&copies);
-        for &(k, overwrite) in &go {
+        for (k, overwrite, alt) in go {
             if !self.ctl.gate() {
                 break;
             }
-            let it = &self.items[k];
+            let renamed;
+            let it = match alt {
+                Some(d) => {
+                    renamed = Item { dst: d, ..self.items[k].clone() };
+                    &renamed
+                }
+                None => &self.items[k],
+            };
             if let Some(n) = it.src.file_name() {
                 self.ctl.set_current(&n.to_string_lossy());
             }
