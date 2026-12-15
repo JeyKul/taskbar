@@ -67,3 +67,20 @@ files is started with `--restore`.
 | Shell extensions crash in-process (files/desktop) | crash isolation + restore; later: optional out-of-proc handler host |
 | 10 MB RAM goal vs COM/shell DLL load | lazy-load shell32/COM only when needed, measure per step |
 | Win11 updates change private APIs | feature-detect, never hard-fail |
+
+## tb-search (instant file search)
+
+Elevated logon task `TbSearch` (`tb-search --install`, `--uninstall`). Reads the MFT of
+every fixed NTFS drive with FSCTL_ENUM_USN_DATA, then follows the USN journal
+(FSCTL_READ_USN_JOURNAL, blocking) to stay current. Index: records by MFT record
+number (12 bytes) + one UTF-8 name arena. Queries on `\\.\pipe\tb-search` (DACL:
+current user + SYSTEM, medium integrity may write): `max<TAB>flags<TAB>query`, one path
+per line back. Client: `common::search::query`. The Start menu uses it first and falls
+back to the Windows Search index, then a short folder walk.
+
+Measured (VM, C: 274k entries): full index 556 ms, 12.6 MB; query 5-12 ms.
+
+Note for agents testing from the Claude desktop app: its shell runs inside the app's
+package container, so %LOCALAPPDATA% writes of processes started from there go to
+`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local`. Read the real folder via
+`\\localhost\c$\Users\<user>\AppData\Local\Taskbar`.

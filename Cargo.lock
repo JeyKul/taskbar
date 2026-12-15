@@ -76,6 +76,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tb-search"
+version = "0.1.0"
+dependencies = [
+ "tb-common",
+ "windows-sys",
+]
+
+[[package]]
 name = "tb-settings"
 version = "0.1.0"
 dependencies = [

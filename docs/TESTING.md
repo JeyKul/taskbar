@@ -121,3 +121,5 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | (this) | network glyph: Ethernet in VM | pass (Wi-Fi arcs untested: no Wi-Fi adapter in VM) |
 | 2026-12-15 | (this) | desktop: menu icons, Show icon names, per-icon Hide name, drag image | pass |
 | 2026-12-15 | (this) | tray: hide by dragging off bar, chevron popup, drag back | pass |
+| 2026-12-15 | (this) | tb-search: index C: (274k) 556 ms / 12.6 MB; query 5-12 ms; Start menu file results whole-drive | pass |
+| 2026-12-15 | (this) | RAM idle (private): host 1.4, taskbar 5.0, desktop 3.9 MB | pass (<10 MB) |

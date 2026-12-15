@@ -5,6 +5,7 @@ pub mod log;
 pub mod pipe;
 pub mod proto;
 pub mod menuicon;
+pub mod search;
 pub mod shell;
 
 pub use proto::{Msg, Role};

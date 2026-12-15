@@ -957,7 +957,7 @@ fn set_query(q: &str) {
     })
     .flatten();
     if let Some(h) = h {
-        unsafe { SetTimer(h, TIMER_SEARCH, 150, None) };
+        unsafe { SetTimer(h, TIMER_SEARCH, 60, None) };
     }
 }
 

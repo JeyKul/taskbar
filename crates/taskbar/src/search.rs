@@ -80,6 +80,16 @@ pub fn walk(q: &str, root: &Path, max: usize, budget: Duration) -> Vec<PathBuf> 
 /// Files and folders matching `q` in the user's profile.
 pub fn files(q: &str, max: usize) -> Vec<PathBuf> {
     let root = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Users"));
+    // tb-search (whole drives, milliseconds) when it runs. Programs have their own
+    // section, so the user's own files come first, then the rest of the drives.
+    if let Some(v) = common::search::query(q, max * 4, false) {
+        let home = root.to_string_lossy().to_lowercase();
+        let (mut mine, rest): (Vec<PathBuf>, Vec<PathBuf>) =
+            v.into_iter().map(|p| PathBuf::from(p.trim_end_matches('\\'))).partition(|p| p.to_string_lossy().to_lowercase().starts_with(&home));
+        mine.extend(rest);
+        mine.truncate(max);
+        return mine;
+    }
     match indexed(q, &root, max) {
         Some(v) if !v.is_empty() => v,
         _ => walk(q, &root, max, Duration::from_millis(400)),
