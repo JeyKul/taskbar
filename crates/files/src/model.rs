@@ -106,6 +106,21 @@ pub const COLS: [Col; 4] = [Col::Name, Col::Date, Col::Type, Col::Size];
 
 /// Sort indices: folders first, then by column; names in Explorer's logical order.
 pub fn sort(all: &[Entry], idx: &mut [usize], col: Col, desc: bool, types: &mut Types) {
+    // Computer: hard disks first, then removable, CD, network; each by letter (W7).
+    if idx.iter().all(|&i| all[i].drive.is_some()) {
+        let key = |e: &Entry| {
+            let rank = match e.drive.map(|d| d.2) {
+                Some("Local Disk") => 0,
+                Some("Removable Disk") => 1,
+                Some("CD Drive") => 2,
+                _ => 3,
+            };
+            let letter = e.name.rsplit_once('(').map(|(_, l)| l.to_string()).unwrap_or_default();
+            (rank, letter)
+        };
+        idx.sort_by_key(|&i| key(&all[i]));
+        return;
+    }
     if col == Col::Type {
         for &i in idx.iter() {
             types.get(&all[i]);

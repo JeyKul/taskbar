@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{SIZE, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GetStockObject, GradientFill, InvalidateRect,
@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindF
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows_sys::Win32::UI::Controls::{
-    ImageList_Draw, SetWindowTheme, HDITEMW, LVCOLUMNW, NMHDR, NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVFINDITEMW, NMLVKEYDOWN,
+    ImageList_Draw, SetWindowTheme, HDITEMW, NMCUSTOMDRAW, LVCOLUMNW, NMHDR, NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVFINDITEMW, NMLVKEYDOWN,
     NMTREEVIEWW, TVINSERTSTRUCTW, TVITEMW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
@@ -67,6 +67,8 @@ const LVM_GETTOPINDEX: u32 = 0x1027;
 const LVM_GETEDITCONTROL: u32 = 0x1018;
 const LVM_GETHEADER: u32 = 0x101F;
 const LVM_SETITEMSTATE: u32 = 0x102B;
+const LVM_GETITEMSTATE: u32 = 0x102C;
+const LVM_GETHOTITEM: u32 = 0x103D;
 const LVM_SETITEMCOUNT: u32 = 0x102F;
 const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
 const LVM_INSERTCOLUMNW: u32 = 0x1061;
@@ -160,7 +162,6 @@ const FRAME: u32 = rgb(0xCCDDF1);
 const NAV_TOP: u32 = FRAME;
 const NAV_BOT: u32 = rgb(0xBDD1EA);
 const FRAME_EDGE: u32 = rgb(0x8EA7C7);
-const ORB_RING: u32 = rgb(0x24528C);
 const CMD_TOP: u32 = rgb(0xF6F9FD);
 const CMD_BOT: u32 = rgb(0xDFE8F4);
 const LINE: u32 = rgb(0xA0B4CC);
@@ -224,6 +225,8 @@ pub struct Win {
     tree_filled: HashSet<isize>,
     show_hidden: bool,
     il: [isize; 3],
+    /// View chosen for folders (Computer always shows drive tiles).
+    mode: (usize, bool),
     scroll: std::collections::HashMap<PathBuf, i32>,
 }
 
@@ -472,6 +475,7 @@ impl Win {
         self.all.clear();
         self.view.clear();
         send(self.list, LVM_SETITEMCOUNT, 0, 0);
+        self.apply_mode();
         self.reload();
         self.watch();
         unsafe { InvalidateRect(self.h, null(), 0) };
@@ -709,9 +713,74 @@ impl Win {
         }
     }
 
-    fn set_view_mode(&self, mode: usize, xl: bool) {
+    fn set_view_mode(&mut self, mode: usize, xl: bool) {
+        self.mode = (mode, xl);
+        self.apply_mode();
+    }
+
+    /// Folder view, or drive tiles with usage bars on Computer (W7).
+    fn apply_mode(&self) {
+        let (mode, xl) = if self.in_folder() { self.mode } else { (LV_VIEW_TILE, true) };
         send(self.list, LVM_SETIMAGELIST, LVSIL_NORMAL, if xl { self.il[2] } else { self.il[1] });
+        if mode == LV_VIEW_TILE {
+            #[repr(C)]
+            struct TileInfo {
+                cb: u32,
+                mask: u32,
+                flags: u32,
+                size: SIZE,
+                lines: i32,
+                margin: RECT,
+            }
+            let ti = TileInfo { cb: std::mem::size_of::<TileInfo>() as u32, mask: 1, flags: 3, size: SIZE { cx: self.s(270), cy: self.s(64) }, lines: 2, margin: RECT { left: 0, top: 0, right: 0, bottom: 0 } };
+            send(self.list, 0x10A2, 0, &ti as *const _ as isize); // LVM_SETTILEVIEWINFO
+        }
         send(self.list, LVM_SETVIEW, mode, 0);
+    }
+
+    /// One drive tile: icon, name, usage bar, "X free of Y".
+    fn draw_drive(&mut self, dc: HDC, i: usize) {
+        let Some(&k) = self.view.get(i) else { return };
+        let Some((total, free, _)) = self.all[k].drive else { return };
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        send(self.list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
+        let st = send(self.list, LVM_GETITEMSTATE, i, 0x3) as u32; // focused | selected
+        let hot = send(self.list, LVM_GETHOTITEM, 0, 0) == i as isize;
+        let b = RECT { left: r.left + self.s(2), top: r.top + self.s(2), right: r.right - self.s(2), bottom: r.bottom - self.s(2) };
+        fill(dc, r, WHITE);
+        if st & 0x2 != 0 {
+            vgrad(dc, b, rgb(0xDCEBFC), rgb(0xC1DBFC));
+            frame(dc, b, rgb(0x7DA2CE));
+        } else if hot {
+            vgrad(dc, b, rgb(0xFAFBFD), rgb(0xEBF3FD));
+            frame(dc, b, rgb(0xB8D6FB));
+        }
+        let path = self.path.clone();
+        let icon = self.icons.get(&path, &mut self.all[k]);
+        let ic = self.s(48);
+        unsafe { ImageList_Draw(self.il[2], icon, dc, b.left + self.s(6), b.top + (b.bottom - b.top - ic) / 2, ILD_TRANSPARENT) };
+        let tx = b.left + ic + self.s(14);
+        let right = b.right - self.s(10);
+        let f = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+        unsafe { SetBkMode(dc, TRANSPARENT as _) };
+        let name = self.all[k].name.clone();
+        let lh = self.s(17);
+        let y0 = b.top + self.s(4);
+        text(dc, self.font, TEXT, &name, RECT { left: tx, top: y0, right, bottom: y0 + lh }, f);
+        if total > 0 {
+            // Usage bar: blue, red when over 90 % full (W7).
+            let bar = RECT { left: tx, top: y0 + lh + self.s(2), right, bottom: y0 + lh + self.s(2) + self.s(13) };
+            vgrad(dc, bar, rgb(0xE6E6E6), rgb(0xF5F5F5));
+            let used = total.saturating_sub(free) as f64 / total as f64;
+            let w = ((bar.right - bar.left - 2) as f64 * used) as i32;
+            let full = used > 0.9;
+            let (c1, c2) = if full { (rgb(0xE5505A), rgb(0xC6131E)) } else { (rgb(0x37B0EB), rgb(0x1C87C9)) };
+            vgrad(dc, RECT { left: bar.left + 1, top: bar.top + 1, right: bar.left + 1 + w, bottom: bar.bottom - 1 }, c1, c2);
+            frame(dc, bar, rgb(0xBCBCBC));
+            let s = format!("{} free of {}", model::fmt_bytes(free), model::fmt_bytes(total));
+            let ty = bar.bottom + self.s(2);
+            text(dc, self.font, TEXT_DIM, &s, RECT { left: tx, top: ty, right, bottom: ty + lh }, f);
+        }
     }
 
     fn edit_address(&self) {
@@ -796,7 +865,7 @@ impl Win {
         }
     }
 
-    fn views_menu(&self) {
+    fn views_menu(&mut self) {
         let r = self.cmd_rect(Hot::Views);
         let mut pt = POINT { x: r.left, y: r.bottom };
         unsafe { ClientToScreen(self.h, &mut pt) };
@@ -949,13 +1018,10 @@ impl Win {
             fill(dc, RECT { top: cmd.bottom - 1, ..cmd }, LINE);
             SetBkMode(dc, TRANSPARENT as _);
 
-            // Back / forward: glossy blue orbs in a shared pill (W7).
-            let (b0, f0) = (self.back_rect(), self.fwd_rect());
-            let pill = RECT { left: b0.left - self.s(3), top: b0.top - self.s(3), right: f0.right + self.s(3), bottom: b0.bottom + self.s(3) };
-            round(dc, pill, (pill.bottom - pill.top) / 2, rgb(0xE2ECF8), FRAME_EDGE);
-            for (hot, r, on, g) in [(Hot::Back, b0, self.hi > 0, "\u{E72B}"), (Hot::Fwd, f0, self.hi + 1 < self.hist.len(), "\u{E72A}")] {
+            // Back / forward: round blue buttons.
+            for (hot, r, on, g) in [(Hot::Back, self.back_rect(), self.hi > 0, "\u{E72B}"), (Hot::Fwd, self.fwd_rect(), self.hi + 1 < self.hist.len(), "\u{E72A}")] {
                 let c = if !on { BTN_OFF } else if self.hot == hot { BTN_HOT } else { BTN_ON };
-                orb(dc, r, c, if on { ORB_RING } else { rgb(0x9AA9BC) });
+                circle(dc, r, c);
                 text(dc, self.glyph, WHITE, g, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
@@ -1110,6 +1176,19 @@ impl Win {
         }
         if nm.idFrom != ID_LIST as usize {
             return None;
+        }
+        if code == -12 && !self.in_folder() {
+            // NM_CUSTOMDRAW: Computer tiles are drawn by us.
+            let cd = unsafe { &*(lp as *const NMCUSTOMDRAW) };
+            return Some(match cd.dwDrawStage {
+                0x1 => 0x20,           // CDDS_PREPAINT -> CDRF_NOTIFYITEMDRAW
+                0x10001 => {
+                    // CDDS_ITEMPREPAINT -> CDRF_SKIPDEFAULT
+                    self.draw_drive(cd.hdc, cd.dwItemSpec);
+                    0x4
+                }
+                _ => 0,
+            });
         }
         match code {
             LVN_GETDISPINFOW => unsafe {
@@ -1324,24 +1403,6 @@ fn vgrad(dc: HDC, r: RECT, a: u32, b: u32) {
     let m = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
     unsafe { GradientFill(dc, vs.as_ptr(), 2, &m as *const _ as _, 1, GRADIENT_FILL_RECT_V) };
 }
-/// Color `c` moved toward white by `t` (0..1).
-fn lighten(c: u32, t: f32) -> u32 {
-    let ch = |s: u32| {
-        let x = ((c >> s) & 0xff) as f32;
-        ((x + (255.0 - x) * t) as u32) << s
-    };
-    ch(0) | ch(8) | ch(16)
-}
-
-/// Glossy round button: dark ring, body, brighter lower glow, shine on the top half.
-fn orb(dc: HDC, r: RECT, c: u32, ring: u32) {
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    circle(dc, r, ring);
-    circle(dc, RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 }, c);
-    circle(dc, RECT { left: r.left + w / 5, top: r.top + h * 2 / 5, right: r.right - w / 5, bottom: r.bottom - 2 }, lighten(c, 0.18));
-    circle(dc, RECT { left: r.left + w / 6, top: r.top + 2, right: r.right - w / 6, bottom: r.top + h / 2 }, lighten(c, 0.45));
-}
-
 fn circle(dc: HDC, r: RECT, c: u32) {
     unsafe {
         let b = CreateSolidBrush(c);
@@ -1490,6 +1551,7 @@ pub fn open_window(path: PathBuf) {
             tree_filled: HashSet::new(),
             show_hidden: false,
             il,
+            mode: (LV_VIEW_DETAILS, false),
             scroll: Default::default(),
         });
         let wp = Box::into_raw(w);

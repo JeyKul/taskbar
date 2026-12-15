@@ -125,3 +125,4 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | (this) | RAM idle (private): host 1.4, taskbar 5.0, desktop 3.9 MB | pass (<10 MB) |
 | 2026-12-15 | (this) | Hover thumbnails: live previews of grouped windows, click switches, x closes, list follows to next button, hides on leave | pass |
 | 2026-12-15 | (this) | Tray: network+volume same glyph font/size, wider cells; hover fades; popups fade in; Explorer W7 frame (sky title bar, glossy orbs, address icon) | pass (visual) |
+| 2026-12-15 | (this) | Computer page: drive tiles with usage bars (free of total), W7 selection, disks first | pass |
