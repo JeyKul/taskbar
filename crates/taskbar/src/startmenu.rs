@@ -12,11 +12,13 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{HBITMAP, HDC};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+use crate::lnk;
+use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, EWX_LOGOFF};
 use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, DrawIconEx, SetMenuItemInfoW, DI_NORMAL, HICON, HMENU,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, DrawIconEx, PrivateExtractIconsW, SetMenuItemInfoW, DI_NORMAL, HICON, HMENU,
     MENUITEMINFOW, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_ID, SW_SHOWNORMAL,
 };
 
@@ -189,7 +191,7 @@ pub fn build_root() -> HMENU {
 }
 
 /// Small icon for an entry, loaded on first draw.
-fn icon(id: u32) -> Option<HICON> {
+fn icon(id: u32, size: i32) -> Option<HICON> {
     let i = (id as usize).checked_sub(ID_FIRST_ENTRY)?;
     OPEN.with(|o| {
         let mut g = o.try_borrow_mut().ok()?;
@@ -197,13 +199,59 @@ fn icon(id: u32) -> Option<HICON> {
         let path = open.entries.get(i)?.clone();
         let slot = open.icons.get_mut(i)?;
         if slot.is_none() {
-            let mut fi: SHFILEINFOW = unsafe { zeroed() };
-            let w = wide(&path.to_string_lossy());
-            unsafe { SHGetFileInfoW(w.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON) };
-            *slot = Some(fi.hIcon);
+            *slot = Some(light_icon(&path, size).unwrap_or_else(|| shell_icon(&path)));
         }
         (*slot).filter(|h| !h.is_null())
     })
+}
+
+/// %VAR% expansion; None on failure.
+fn expand(s: &str) -> Option<Vec<u16>> {
+    let src = wide(s);
+    let mut buf = vec![0u16; 1024];
+    let n = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    buf.truncate(n); // n includes the NUL
+    Some(buf)
+}
+
+fn extract(file: &str, index: i32, size: i32) -> Option<HICON> {
+    let f = expand(file)?;
+    let mut h: HICON = null_mut();
+    let n = unsafe { PrivateExtractIconsW(f.as_ptr(), index, size, size, &mut h, null_mut(), 1, 0) };
+    (n == 1 && !h.is_null()).then_some(h)
+}
+
+/// Cheap path: folder icon from shell32, .lnk parsed directly, .exe/.ico extracted.
+/// Avoids SHGetFileInfo's shell caches (~3 MB private, see DECISIONS.md).
+fn light_icon(path: &Path, size: i32) -> Option<HICON> {
+    if path.is_dir() {
+        return extract(r"%SystemRoot%\System32\shell32.dll", 3, size);
+    }
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    match ext.as_str() {
+        "lnk" => {
+            let meta = std::fs::metadata(path).ok()?;
+            if meta.len() > 64 * 1024 {
+                return None;
+            }
+            let link = lnk::parse(&std::fs::read(path).ok()?)?;
+            let (file, index) = link.icon_source()?;
+            extract(file, index, size)
+        }
+        "exe" | "ico" => extract(&path.to_string_lossy(), 0, size),
+        _ => None,
+    }
+}
+
+/// Fallback for what the cheap path cannot resolve (advertised MSI links, .url, ...).
+fn shell_icon(path: &Path) -> HICON {
+    let mut fi: SHFILEINFOW = unsafe { zeroed() };
+    let w = wide(&path.to_string_lossy());
+    unsafe { SHGetFileInfoW(w.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON) };
+    fi.hIcon
 }
 
 /// WM_MEASUREITEM for menu callback bitmaps. Returns true if handled.
@@ -222,8 +270,8 @@ pub fn draw(di: &DrawItem, dpi: u32) -> bool {
     if di.ctl_type != ODT_MENU {
         return false;
     }
-    if let Some(ic) = icon(di.item_id) {
-        let s = (16 * dpi / 96) as i32;
+    let s = (16 * dpi / 96) as i32;
+    if let Some(ic) = icon(di.item_id, s) {
         let r = di.rc_item;
         unsafe { DrawIconEx(di.hdc, r.left, r.top + (r.bottom - r.top - s) / 2, ic, s, s, 0, null_mut(), DI_NORMAL) };
     }

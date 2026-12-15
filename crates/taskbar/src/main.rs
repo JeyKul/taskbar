@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bar;
+mod lnk;
 mod tasks;
 mod theme;
 mod startmenu;
