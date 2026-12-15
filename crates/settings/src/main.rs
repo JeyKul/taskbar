@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Controls::{
     INITCOMMONCONTROLSEX, LVCOLUMNW, NMHDR, NMLVDISPINFOW,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{ExtractIconExW, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
