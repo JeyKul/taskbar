@@ -24,6 +24,8 @@ pub struct Plan {
     /// Not followed: directory symlinks/junctions (copied/moved later, see BACKLOG).
     pub skipped: Vec<PathBuf>,
     pub bytes: u64,
+    /// Per item: file size for Copy items (0 otherwise). Saves a stat per file.
+    pub sizes: Vec<u64>,
 }
 
 fn bad(msg: &str) -> io::Error {
@@ -45,6 +47,7 @@ fn walk(src: &Path, dst: &Path, dirs: &mut Vec<(PathBuf, PathBuf)>, files: &mut 
             }
         } else {
             p.bytes += m.len();
+            p.sizes.push(m.len());
             files.push((s, d));
         }
     }
@@ -86,6 +89,7 @@ pub fn build(op: Op, sources: &[PathBuf], dest: Option<&Path>, same_volume: impl
             p.skipped.push(src.clone());
         } else {
             p.bytes += m.len();
+            p.sizes.push(m.len());
             files.push((src.clone(), dst));
         }
     }
@@ -94,12 +98,16 @@ pub fn build(op: Op, sources: &[PathBuf], dest: Option<&Path>, same_volume: impl
         // Plain delete: empty dst. Move deletes keep dst so the executor can verify the
         // copy exists before removing the source (also after a resume).
         Op::Delete | Op::Recycle => {
+            p.sizes.clear();
             p.items.extend(files.into_iter().map(|(s, _)| it(Kind::DelFile, (s, PathBuf::new()))));
             p.items.extend(dirs.into_iter().rev().map(|(s, _)| it(Kind::DelDir, (s, PathBuf::new()))));
         }
         Op::Copy | Op::Move => {
             p.items.extend(renames.into_iter().map(|r| it(Kind::Rename, r)));
             p.items.extend(dirs.iter().cloned().map(|d| it(Kind::Mkdir, d)));
+            let fs = std::mem::take(&mut p.sizes);
+            p.sizes = vec![0; p.items.len()];
+            p.sizes.extend(fs);
             p.items.extend(files.iter().cloned().map(|f| it(Kind::Copy, f)));
             // Writing into a folder changes its dates: restore them once its files are in.
             p.items.extend(dirs.iter().rev().cloned().map(|d| it(Kind::DirTime, d)));
@@ -109,6 +117,7 @@ pub fn build(op: Op, sources: &[PathBuf], dest: Option<&Path>, same_volume: impl
             }
         }
     }
+    p.sizes.resize(p.items.len(), 0);
     Ok(p)
 }
 
@@ -135,6 +144,10 @@ mod tests {
         let r = tree("c");
         let p = build(Op::Copy, &[r.join("src")], Some(&r.join("dst")), |_, _| true).unwrap();
         assert_eq!(kinds(&p), vec![Kind::Mkdir, Kind::Mkdir, Kind::Copy, Kind::Copy, Kind::DirTime, Kind::DirTime]);
+        assert_eq!(p.sizes.len(), p.items.len());
+        let mut cs: Vec<u64> = p.items.iter().zip(&p.sizes).filter(|(i, _)| i.kind == Kind::Copy).map(|(_, s)| *s).collect();
+        cs.sort();
+        assert_eq!(cs, vec![2, 5]);
         assert_eq!(p.items[0].dst, r.join("dst/src"));
         assert_eq!(p.bytes, 7);
         fs::remove_dir_all(r).unwrap();

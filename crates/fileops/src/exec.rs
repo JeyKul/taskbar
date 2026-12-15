@@ -9,7 +9,8 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::collections::HashSet;
+use std::sync::{Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NO_UI, FO_DELETE, SHFILEOPSTRUCTW};
@@ -165,6 +166,8 @@ pub fn free_name(dst: &Path) -> PathBuf {
 pub struct Opts {
     pub threads: usize,
     pub conflict: Conflict,
+    /// File sizes per item from the plan (empty on resume: stat instead).
+    pub sizes: Vec<u64>,
 }
 
 fn w(p: &Path) -> Vec<u16> {
@@ -205,14 +208,16 @@ unsafe extern "system" fn progress(msg: *const COPYFILE2_MESSAGE, ctx: *const c_
 
 enum Outcome {
     Done,
+    /// Mkdir that made a new, empty directory.
+    Created,
     Skipped,
     Failed(i32),
 }
 
 /// Files are written directly under their final name (user decision, DECISIONS.md).
 /// The caller journals a `B` record before this runs (see `chunk`).
-fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool) -> Outcome {
-    let size = std::fs::symlink_metadata(&it.src).map(|m| m.len()).unwrap_or(0);
+fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool, size: Option<u64>) -> Outcome {
+    let size = size.unwrap_or_else(|| std::fs::symlink_metadata(&it.src).map(|m| m.len()).unwrap_or(0));
     let ctx = CopyCtx { ctl, last: AtomicU64::new(0) };
     let mut cancel: BOOL = 0;
     let params = COPYFILE2_EXTENDED_PARAMETERS {
@@ -330,7 +335,9 @@ fn run_one(it: &Item, conflict: Conflict) -> Outcome {
             // Template = source dir: copies its attributes. Falls back to a plain dir.
             let ok = unsafe { CreateDirectoryExW(if it.src.as_os_str().is_empty() { null() } else { s.as_ptr() }, d.as_ptr(), null()) } != 0;
             let e = last_err();
-            if ok || e == ERROR_ALREADY_EXISTS as i32 || it.dst.is_dir() {
+            if ok {
+                Outcome::Created
+            } else if e == ERROR_ALREADY_EXISTS as i32 || it.dst.is_dir() {
                 Outcome::Done
             } else {
                 Outcome::Failed(e)
@@ -379,9 +386,16 @@ struct Run<'a> {
     ctl: &'a Ctl,
     o: &'a Opts,
     errors: Mutex<Vec<(usize, i32)>>,
+    /// Directories this run created empty: files going there need no existence check.
+    fresh: RwLock<HashSet<PathBuf>>,
 }
 
 impl Run<'_> {
+    fn in_fresh(&self, dst: &Path) -> bool {
+        let Some(parent) = dst.parent() else { return false };
+        self.fresh.read().map(|f| f.contains(parent)).unwrap_or(false)
+    }
+
     /// Run a batch. Existence checks happen before the `B` record, so `B` only ever
     /// marks copies whose dst is ours to (over)write. A lost `D` (crash) just redoes
     /// the item over our own file.
@@ -391,7 +405,7 @@ impl Run<'_> {
         for &k in ks {
             let it = &self.items[k];
             let overwrite = self.o.conflict == Conflict::Overwrite || self.started.get(k).copied().unwrap_or(false);
-            if it.kind == Kind::Copy && !overwrite && it.dst.exists() {
+            if it.kind == Kind::Copy && !overwrite && !self.in_fresh(&it.dst) && it.dst.exists() {
                 let c = if self.o.conflict == Conflict::Ask { self.ctl.ask(&it.src, &it.dst) } else { Choice::Skip };
                 match c {
                     Choice::Skip => {
@@ -423,8 +437,15 @@ impl Run<'_> {
             if let Some(n) = it.src.file_name() {
                 self.ctl.set_current(&n.to_string_lossy());
             }
-            let out = if it.kind == Kind::Copy { copy_file(it, self.ctl, overwrite) } else { run_one(it, self.o.conflict) };
+            let out = if it.kind == Kind::Copy { copy_file(it, self.ctl, overwrite, self.o.sizes.get(k).copied()) } else { run_one(it, self.o.conflict) };
             match out {
+                Outcome::Created => {
+                    if let Ok(mut f) = self.fresh.write() {
+                        f.insert(it.dst.clone());
+                    }
+                    self.ctl.done.fetch_add(1, Ordering::Relaxed);
+                    fin.push(k);
+                }
                 Outcome::Done => {
                     self.ctl.done.fetch_add(1, Ordering::Relaxed);
                     fin.push(k);
@@ -450,7 +471,7 @@ impl Run<'_> {
 /// Run every item with `pending[i] == true`, in plan order. `started` comes from a resumed journal.
 pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -> Report {
     let t0 = Instant::now();
-    let r = Run { items, started, j, ctl, o, errors: Mutex::new(Vec::new()) };
+    let r = Run { items, started, j, ctl, o, errors: Mutex::new(Vec::new()), fresh: RwLock::new(HashSet::new()) };
     let mut i = 0;
     while i < items.len() && ctl.gate() {
         let kind = items[i].kind;

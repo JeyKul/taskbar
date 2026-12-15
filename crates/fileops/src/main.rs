@@ -84,7 +84,7 @@ fn resume_pass(sharing_violation: i32) -> bool {
                 let left = pending.iter().filter(|&&x| x).count();
                 slog!("resume {} ({left} of {} items)", p.display(), items.len());
                 let ctl = Ctl::default();
-                let r = exec::run(&items, &pending, &started, &j, &ctl, &Opts { threads: default_threads(), conflict: Conflict::Skip });
+                let r = exec::run(&items, &pending, &started, &j, &ctl, &Opts { threads: default_threads(), conflict: Conflict::Skip, sizes: Vec::new() });
                 slog!("resumed: {} done, {} failed, {:?}", ctl.done.load(Ordering::Relaxed), r.errors.len(), r.elapsed);
                 let _ = j.finish();
             }
@@ -166,7 +166,7 @@ fn execute(op: Op, sources: &[PathBuf], dest: Option<&Path>, threads: usize, con
     // Without a window nobody can answer.
     let conflict = if conflict == Conflict::Ask && !show { Conflict::Skip } else { conflict };
     let t0 = std::time::Instant::now();
-    let plan = plan::build(op, sources, dest, same_volume).map_err(|e| format!("plan: {e}"))?;
+    let mut plan = plan::build(op, sources, dest, same_volume).map_err(|e| format!("plan: {e}"))?;
     let scan = t0.elapsed();
     let j = Journal::create(&new_journal_path(), &plan.items).map_err(|e| format!("journal: {e}"))?;
     let ctl = Arc::new(Ctl::default());
@@ -177,7 +177,8 @@ fn execute(op: Op, sources: &[PathBuf], dest: Option<&Path>, threads: usize, con
         ui::spawn(title, sub, ctl.clone())
     });
     let pending = vec![true; plan.items.len()];
-    let r = exec::run(&plan.items, &pending, &[], &j, &ctl, &Opts { threads, conflict });
+    let sizes = std::mem::take(&mut plan.sizes);
+    let r = exec::run(&plan.items, &pending, &[], &j, &ctl, &Opts { threads, conflict, sizes });
     let _ = j.finish();
     ctl.finished.store(true, Ordering::Relaxed);
     if let Some(w) = win {
