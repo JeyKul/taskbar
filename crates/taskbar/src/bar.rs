@@ -41,7 +41,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use crate::pins;
 use crate::tray::{self, TrayIcon};
-use crate::{startmenu, sys, tip, volume};
+use crate::{keyhook, start7, startmenu, sys, tip, volume};
+use common::shell;
+use std::path::PathBuf;
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, WM_SYSCOMMAND};
+
+static PINSMSG: AtomicU32 = AtomicU32::new(0);
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, ShowWindowAsync, CS_DBLCLKS, HMENU, WM_COPYDATA, WM_DRAWITEM, WM_LBUTTONDBLCLK,
@@ -262,7 +269,9 @@ pub fn create() -> Option<HWND> {
         SHELLHOOK.store(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), Ordering::Relaxed);
         if shell {
             set_taskman(h);
+            keyhook::install(h);
         }
+        PINSMSG.store(RegisterWindowMessageW(wide("TbPinsChanged").as_ptr()), Ordering::Relaxed);
         if RegisterShellHookWindow(h) == 0 {
             slog!("RegisterShellHookWindow failed");
         }
@@ -288,6 +297,9 @@ pub fn run() -> i32 {
     unsafe {
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if start7::pre_translate(&msg) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -545,9 +557,39 @@ fn popup(h: HWND, items: &[(usize, &str)], x: i32) -> usize {
 }
 
 fn start_menu(h: HWND) {
+    let Some((shell, dpi, sr)) = with(|s| (s.shell, s.dpi, s.start_rect())) else { return };
+    tip::hide();
+    let mut a = POINT { x: sr.left, y: sr.top };
+    let mut b = POINT { x: sr.right, y: sr.bottom };
+    unsafe {
+        ClientToScreen(h, &mut a);
+        ClientToScreen(h, &mut b);
+    }
+    start7::toggle(RECT { left: a.x, top: a.y, right: b.x, bottom: b.y }, shell, dpi);
+}
+
+/// The old cascading Programs menu, kept on the Start button's right-click.
+fn classic_menu(h: HWND) {
     let root = startmenu::build_root();
     let cmd = track(h, root, 0);
     startmenu::run(h, cmd); // also frees the menu
+}
+
+/// Full path of the program that owns window `w`.
+fn exe_of(w: HWND) -> Option<PathBuf> {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(w, &mut pid);
+        let hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if hp.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(hp, 0, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(hp);
+        ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])))
+    }
 }
 
 /// Screen point at the bar edge above/below the center of `r`.
@@ -714,10 +756,39 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
         refresh_pins(h);
         return;
     }
+    if hit == Hit::Start {
+        match popup(h, &[(1, "Open Files"), (2, "Programs (classic menu)")], x) {
+            1 => shell::open_folder(std::path::Path::new("")),
+            2 => classic_menu(h),
+            _ => {}
+        }
+        return;
+    }
     if let Hit::Task(i) = hit {
         if let Some(Some(t)) = with(|s| s.tasks.get(i).map(|t| t.hwnd)) {
-            if popup(h, &[(1, "Close window")], x) == 1 {
-                unsafe { PostMessageW(t, WM_CLOSE, 0, 0) };
+            let exe = exe_of(t);
+            let dir = shell::taskbar_pins();
+            let pinned = matches!((&exe, &dir), (Some(e), Some(d)) if shell::is_pinned(d, e));
+            let mut items = vec![(1, "Close window")];
+            if exe.is_some() && dir.is_some() {
+                items.insert(0, (0, ""));
+                items.insert(0, if pinned { (3, "Unpin this program from taskbar") } else { (2, "Pin this program to taskbar") });
+            }
+            match popup(h, &items, x) {
+                1 => unsafe {
+                    PostMessageW(t, WM_CLOSE, 0, 0);
+                },
+                2 => {
+                    if let (Some(e), Some(d)) = (&exe, &dir) {
+                        shell::pin(d, e);
+                    }
+                }
+                3 => {
+                    if let (Some(e), Some(d)) = (&exe, &dir) {
+                        shell::unpin(d, e);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -916,6 +987,35 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_ENDSESSION if wp != 0 => std::process::exit(0),
         _ => {}
+    }
+    match m {
+        keyhook::WM_WINKEY => {
+            match wp {
+                0 | 0x53 => start_menu(h),
+                0x45 => {
+                    start7::hide();
+                    shell::open_folder(std::path::Path::new(""));
+                }
+                0x52 => {
+                    start7::hide();
+                    startmenu::run_dialog(null_mut());
+                }
+                0x44 => show_desktop(),
+                _ => {}
+            }
+            return 0;
+        }
+        WM_SYSCOMMAND if wp & 0xFFF0 == 0xF130 => {
+            // SC_TASKLIST: Ctrl+Esc
+            start_menu(h);
+            return 0;
+        }
+        _ => {}
+    }
+    let pm = PINSMSG.load(Ordering::Relaxed);
+    if pm != 0 && m == pm {
+        refresh_pins(h);
+        return 0;
     }
     let sh = SHELLHOOK.load(Ordering::Relaxed);
     if sh != 0 && m == sh {

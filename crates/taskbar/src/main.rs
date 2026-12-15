@@ -11,6 +11,12 @@ mod sys;
 mod tip;
 mod tray;
 mod volume;
+mod keyhook;
+mod search;
+mod start7;
+#[allow(dead_code)]
+#[path = "../../settings/src/items.rs"]
+mod settings_items;
 
 use common::{child, slog, Msg, Role};
 

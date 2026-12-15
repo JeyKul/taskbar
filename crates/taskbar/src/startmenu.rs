@@ -85,7 +85,7 @@ thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
 }
 
-fn programs_dirs() -> Vec<PathBuf> {
+pub fn programs_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(d) = std::env::var_os("APPDATA") {
         v.push(PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs"));
@@ -96,7 +96,7 @@ fn programs_dirs() -> Vec<PathBuf> {
     v
 }
 
-fn hidden(p: &Path) -> bool {
+pub fn hidden(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     std::fs::metadata(p).map(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0).unwrap_or(true)
 }
@@ -293,7 +293,7 @@ fn shell_open(target: &str, args: Option<&str>) {
 }
 
 /// shell32 #61 RunFileDlg: the classic Run box, works without explorer.
-fn run_dialog(owner: HWND) {
+pub fn run_dialog(owner: HWND) {
     unsafe {
         let shell32 = LoadLibraryW(wide("shell32.dll").as_ptr());
         if shell32.is_null() {

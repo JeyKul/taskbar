@@ -1460,6 +1460,7 @@ pub fn open_window(path: PathBuf) {
         w.layout();
         w.navigate(path, true);
         ShowWindow(h, SW_SHOWNORMAL);
+        SetForegroundWindow(h);
         SetFocus(list);
     }
 }

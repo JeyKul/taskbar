@@ -12,7 +12,12 @@ use windows::Win32::UI::Shell::{
     IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, ILFindLastID, ILFree, SHBindToParent, SHParseDisplayName, CMF_CANRENAME,
     CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, GCS_VERBA,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, TrackPopupMenuEx, TPM_RETURNCMD, TPM_RIGHTBUTTON};
+use common::shell;
+use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, InsertMenuW, TrackPopupMenuEx, MF_BYPOSITION, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON};
+
+// Our own items, above the shell's id range.
+const ID_PIN_TB: u32 = 0x8001;
+const ID_PIN_SM: u32 = 0x8002;
 
 /// Our own handling for these shell verbs.
 pub enum Action {
@@ -85,11 +90,32 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
         let _ = DestroyMenu(menu);
         return r.map(|_| Action::None);
     }
+    // Pin items (Windows 7 placement: right under Open), for one program or shortcut.
+    let pin_target = (paths.len() == 1 && shell::pinnable(&paths[0])).then(|| paths[0].clone());
+    let (tb, sm) = (shell::taskbar_pins(), shell::start_pins());
+    if let (Some(p), Some(tb), Some(sm)) = (&pin_target, &tb, &sm) {
+        let t1 = if shell::is_pinned(tb, p) { "Unpin from taskbar" } else { "Pin to taskbar" };
+        let t2 = if shell::is_pinned(sm, p) { "Unpin from Start menu" } else { "Pin to Start menu" };
+        let (w1, w2) = (wide(t1), wide(t2));
+        let _ = InsertMenuW(menu, 1, MF_BYPOSITION | MF_STRING, ID_PIN_TB as usize, PCWSTR(w1.as_ptr()));
+        let _ = InsertMenuW(menu, 2, MF_BYPOSITION | MF_STRING, ID_PIN_SM as usize, PCWSTR(w2.as_ptr()));
+    }
     ACTIVE.with(|a| *a.borrow_mut() = Some(cm.clone()));
     let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None).0 as u32;
     ACTIVE.with(|a| *a.borrow_mut() = None);
     let mut out = Action::None;
-    if cmd >= FIRST {
+    if let (ID_PIN_TB | ID_PIN_SM, Some(p)) = (cmd, &pin_target) {
+        if let Some(d) = if cmd == ID_PIN_TB { tb } else { sm } {
+            if shell::is_pinned(&d, p) {
+                shell::unpin(&d, p);
+            } else {
+                shell::pin(&d, p);
+            }
+        }
+        let _ = DestroyMenu(menu);
+        return Ok(Action::None);
+    }
+    if cmd >= FIRST && cmd < ID_PIN_TB {
         let id = (cmd - FIRST) as usize;
         let mut verb = [0u8; 64];
         let v = if cm.GetCommandString(id, GCS_VERBA, None, PSTR(verb.as_mut_ptr()), verb.len() as u32).is_ok() {

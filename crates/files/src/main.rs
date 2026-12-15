@@ -39,6 +39,10 @@ fn forward(path: &std::path::Path) -> bool {
         if h.is_null() {
             return false;
         }
+        // We were just started by the user: pass the foreground right on to the running instance.
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        AllowSetForegroundWindow(pid);
         let p: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
         let cd = COPYDATASTRUCT { dwData: COPY_OPEN, cbData: (p.len() * 2) as u32, lpData: p.as_ptr() as *mut _ };
         SendMessageW(h, WM_COPYDATA, 0, &cd as *const _ as isize) != 0
