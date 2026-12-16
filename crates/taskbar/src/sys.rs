@@ -250,19 +250,23 @@ pub fn draw_link(dc: HDC, r: &RECT, s: i32, link: Link, level: i32, color: u32, 
 }
 
 /// Bluetooth glyph from the icon font.
-/// Connected: a dot on each side, like the classic phone "connected" icon.
+/// Connected: a small triangle on each side pointing outwards, like a Samsung phone.
 pub fn draw_bt(dc: HDC, r: &RECT, s: i32, color: u32, connected: bool) {
     glyph(dc, r, s, 0xE702, color);
     if connected {
+        use windows_sys::Win32::Foundation::POINT;
         use windows_sys::Win32::Graphics::Gdi::*;
         let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        let (off, d) = (s * 9 / 20, (s / 8).max(2));
+        let (off, h) = (s * 7 / 20, (s / 7).max(2)); // gap from centre, half height
         unsafe {
             let b = CreateSolidBrush(color);
             let ob = SelectObject(dc, b);
             let op = SelectObject(dc, GetStockObject(NULL_PEN));
-            for x in [cx - off, cx + off] {
-                Ellipse(dc, x - d / 2, cy - d / 2, x - d / 2 + d + 1, cy - d / 2 + d + 1);
+            for dir in [-1, 1] {
+                let base = cx + dir * off;
+                let tip = base + dir * h;
+                let pts = [POINT { x: base, y: cy - h }, POINT { x: tip, y: cy }, POINT { x: base, y: cy + h }];
+                Polygon(dc, pts.as_ptr(), 3);
             }
             SelectObject(dc, op);
             SelectObject(dc, ob);
@@ -271,3 +275,109 @@ pub fn draw_bt(dc: HDC, r: &RECT, s: i32, color: u32, connected: bool) {
     }
 }
 
+/// Copy of `src` resampled to `px` x `px` with proper filtering (area average when
+/// shrinking, bilinear when growing): DrawIconEx's own stretching looks jagged.
+/// None if `src` already has that size or can't be read (monochrome icons).
+pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HICON> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, GetIconInfo, ICONINFO};
+    if src.is_null() || px <= 0 || px > 256 {
+        return None;
+    }
+    unsafe {
+        let mut ii: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(src, &mut ii) == 0 {
+            return None;
+        }
+        let free = |ii: &ICONINFO| {
+            DeleteObject(ii.hbmColor);
+            DeleteObject(ii.hbmMask);
+        };
+        let mut bm: BITMAP = std::mem::zeroed();
+        if ii.hbmColor.is_null() || GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as _) == 0 {
+            free(&ii);
+            return None;
+        }
+        let (w, h) = (bm.bmWidth, bm.bmHeight);
+        if (w == px && h == px) || w <= 0 || h <= 0 || w > 512 || h > 512 {
+            free(&ii);
+            return None;
+        }
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+        let dc = GetDC(null_mut());
+        let mut c = vec![0u32; (w * h) as usize];
+        let mut m = vec![0u32; (w * h) as usize];
+        let ok = GetDIBits(dc, ii.hbmColor, 0, h as u32, c.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) == h
+            && GetDIBits(dc, ii.hbmMask, 0, h as u32, m.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) == h;
+        ReleaseDC(null_mut(), dc);
+        free(&ii);
+        if !ok {
+            return None;
+        }
+        // Straight alpha -> premultiplied floats. No alpha channel: take it from the mask.
+        let has_a = c.iter().any(|p| p >> 24 != 0);
+        let src_px: Vec<[f32; 4]> = c
+            .iter()
+            .zip(&m)
+            .map(|(&p, &k)| {
+                let a = if has_a { (p >> 24) as f32 } else if k & 0xFFFFFF == 0 { 255.0 } else { 0.0 } / 255.0;
+                [((p >> 16) & 0xFF) as f32 * a, ((p >> 8) & 0xFF) as f32 * a, (p & 0xFF) as f32 * a, a]
+            })
+            .collect();
+        let at = |x: i32, y: i32| src_px[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+        let (sx, sy) = (w as f32 / px as f32, h as f32 / px as f32);
+        let mut out = vec![0u32; (px * px) as usize];
+        for y in 0..px {
+            for x in 0..px {
+                let mut acc = [0f32; 4];
+                if sx > 1.0 || sy > 1.0 {
+                    // Area average over the source footprint.
+                    let (x0, x1, y0, y1) = (x as f32 * sx, (x + 1) as f32 * sx, y as f32 * sy, (y + 1) as f32 * sy);
+                    let mut wsum = 0.0;
+                    for iy in y0.floor() as i32..(y1.ceil() as i32).min(h) {
+                        let wy = (y1.min(iy as f32 + 1.0) - y0.max(iy as f32)).max(0.0);
+                        for ix in x0.floor() as i32..(x1.ceil() as i32).min(w) {
+                            let wx = (x1.min(ix as f32 + 1.0) - x0.max(ix as f32)).max(0.0);
+                            let p = at(ix, iy);
+                            for k in 0..4 {
+                                acc[k] += p[k] * wx * wy;
+                            }
+                            wsum += wx * wy;
+                        }
+                    }
+                    if wsum > 0.0 {
+                        acc.iter_mut().for_each(|v| *v /= wsum);
+                    }
+                } else {
+                    // Bilinear.
+                    let (fx, fy) = ((x as f32 + 0.5) * sx - 0.5, (y as f32 + 0.5) * sy - 0.5);
+                    let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);
+                    let (tx, ty) = (fx - ix as f32, fy - iy as f32);
+                    let (p00, p10, p01, p11) = (at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1));
+                    for k in 0..4 {
+                        acc[k] = (p00[k] * (1.0 - tx) + p10[k] * tx) * (1.0 - ty) + (p01[k] * (1.0 - tx) + p11[k] * tx) * ty;
+                    }
+                }
+                let a = acc[3];
+                let un = |v: f32| if a > 0.0 { (v / a).round().clamp(0.0, 255.0) as u32 } else { 0 };
+                out[(y * px + x) as usize] = ((a * 255.0).round().clamp(0.0, 255.0) as u32) << 24 | un(acc[0]) << 16 | un(acc[1]) << 8 | un(acc[2]);
+            }
+        }
+        bi.bmiHeader.biWidth = px;
+        bi.bmiHeader.biHeight = -px;
+        let mut bits = std::ptr::null_mut();
+        let color = CreateDIBSection(null_mut(), &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if color.is_null() || bits.is_null() {
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(out.as_ptr(), bits as *mut u32, out.len());
+        let zero = vec![0u8; ((px as usize + 15) / 16 * 2) * px as usize];
+        let mask = CreateBitmap(px, px, 1, 1, zero.as_ptr() as _);
+        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let icon = CreateIconIndirect(&info);
+        DeleteObject(color);
+        DeleteObject(mask);
+        (!icon.is_null()).then_some(icon)
+    }
+}

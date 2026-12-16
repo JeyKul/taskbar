@@ -188,3 +188,6 @@ To test by the user: drop a file into a chat/mail; drag folders onto Favorites a
 | 2026-12-16 | (this) | System32 walk | 19559 items, 3 unreadable folders: now skipped instead of aborting. To test by the user: Ctrl+C System32, Ctrl+V into D:\ (progress window, speed graph). |
 | 2026-12-16 | (this) | taskbar icons at 125 % | crisp; Windows Settings (UWP) and Windows Security show their icons; taskbar 7.2 MB after trim |
 | 2026-12-16 | (this) | Ctrl+X in Files | cut file shown grey until pasted / clipboard changes |
+| 2026-12-16 | (this) | tray icons at 125 % | smooth (OBS, G HUB, Steam, Krita) |
+
+To test by the user: connect the Buds3 Pro -> Bluetooth tray glyph gets a triangle on each side within ~1 s; disconnect -> they go.

@@ -606,6 +606,7 @@ fn paint(s: &State, hdc: HDC) {
 
         // Notification area.
         let ti = s.px(t.tray_icon);
+        crate::tray::TRAY_PX.store(ti, std::sync::atomic::Ordering::Relaxed);
         for (k, &i) in s.tray_visible().iter().enumerate() {
             let r = s.tray_rect(k);
             let gl = s.g(Hit::Tray(i));

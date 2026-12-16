@@ -91,6 +91,16 @@ impl Nid<'_> {
     }
 }
 
+/// Tray icon size in pixels (set by the bar when it paints).
+pub static TRAY_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+fn tray_px() -> i32 {
+    match TRAY_PX.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON) },
+        n => n,
+    }
+}
+
 fn apply(t: &mut TrayIcon, nid: &Nid, flags: u32) {
     if flags & NIF_MESSAGE != 0 {
         t.callback = nid.u32(O_CALLBACK).unwrap_or(0);
@@ -98,7 +108,8 @@ fn apply(t: &mut TrayIcon, nid: &Nid, flags: u32) {
     if flags & NIF_ICON != 0 {
         // Own a copy: the app may DestroyIcon right after the call.
         let h = nid.u32(O_ICON).unwrap_or(0) as i32 as isize as HICON;
-        let c = if h.is_null() { null_mut() } else { unsafe { CopyIcon(h) } };
+        // Resampled to the tray size once here (smooth), else a plain copy.
+        let c = if h.is_null() { null_mut() } else { crate::sys::fit_icon(h, tray_px()).unwrap_or_else(|| unsafe { CopyIcon(h) }) };
         if !t.icon.is_null() {
             unsafe { DestroyIcon(t.icon) };
         }

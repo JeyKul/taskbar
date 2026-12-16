@@ -1,7 +1,7 @@
 //! Which top-level windows get a task button, and their icons.
 
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicI32, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -125,7 +125,11 @@ fn icon_of(h: HWND, exe: &str) -> (HICON, bool) {
                 return (big, true);
             }
         }
-        (win.unwrap_or_else(|| LoadIconW(null_mut(), IDI_APPLICATION)), false)
+        let w = win.unwrap_or_else(|| LoadIconW(null_mut(), IDI_APPLICATION));
+        match crate::sys::fit_icon(w, px) {
+            Some(f) => (f, true),
+            None => (w, false),
+        }
     }
 }
 
@@ -164,7 +168,8 @@ fn aumid_icon(h: HWND, px: i32) -> Option<HICON> {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None).ok()?;
         let bmp = item.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
         let color = bmp.0 as windows_sys::Win32::Graphics::Gdi::HBITMAP;
-        let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(px, px, 1, 1, null());
+        let zero = vec![0u8; ((px as usize + 15) / 16 * 2) * px as usize];
+        let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(px, px, 1, 1, zero.as_ptr() as _);
         let ii = windows_sys::Win32::UI::WindowsAndMessaging::ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
         let icon = windows_sys::Win32::UI::WindowsAndMessaging::CreateIconIndirect(&ii);
         windows_sys::Win32::Graphics::Gdi::DeleteObject(color);
