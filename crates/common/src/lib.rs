@@ -8,6 +8,7 @@ pub mod menuicon;
 pub mod anim;
 pub mod apphost;
 pub mod assoc;
+pub mod tbopts;
 pub mod search;
 pub mod shell;
 

@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod items;
+mod tbopts;
 mod specs;
 
 use common::wide;
@@ -443,6 +444,12 @@ fn toggle_files_default(h: HWND) {
 }
 
 fn launch(h: HWND, it: &Item) {
+    if it.target == "tb:taskbar" {
+        if let Ok(me) = std::env::current_exe() {
+            common::shell::exec(&me.to_string_lossy(), "--taskbar", None, None);
+        }
+        return;
+    }
     if it.target == "tb:files-default" {
         toggle_files_default(h);
         return;
@@ -620,6 +627,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--taskbar") {
+        tbopts::run();
+        return;
+    }
     unsafe {
         CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
         let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };

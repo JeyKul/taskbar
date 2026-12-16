@@ -171,3 +171,7 @@ To test by the user: app sliders while music plays, mute buttons, mouse wheel ov
 | 2026-12-16 | (this) | network flyout with Wi-Fi adapter (Intel AX211, not connected) | Wi-Fi on/off row, 5 networks with signal, saved one marked; not connected/disconnected in test (would change your network) |
 | 2026-12-16 | (this) | Bluetooth icon left of network | shown while a radio is on; flyout: On, paired devices (none here, matches PnP), add device / send files / settings |
 | 2026-12-16 | (this) | network flyout while scanning | header "Wi-Fi - scanning for networks..." for 5 s after each scan; rescans every 15 s while open |
+| 2026-12-16 | (this) | Settings link while Windows Settings is open on another monitor | moves to the clicked monitor, in front |
+| 2026-12-16 | (this) | default pins migration | Notepad/Terminal/Task Manager/Calculator/Control Panel removed; Windows Media Player Legacy (.mp4 default) added; own pins kept |
+| 2026-12-16 | (this) | Bluetooth flyout | "searching nearby..." then found device listed ("click to pair"); Add a device opens the wizard |
+| 2026-12-16 | (this) | tb-settings > Taskbar / Personalization > Taskbar options | 3 options apply live: bars off on other displays (work area freed), back on, pins + all windows on lower bar; rapid clicks OK |

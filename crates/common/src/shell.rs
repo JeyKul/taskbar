@@ -80,10 +80,106 @@ pub fn exec_main(a: &[String]) -> i32 {
     if props {
         return if properties_now(get(1)) { 0 } else { 1 };
     }
-    if exec_now(get(1), get(2), Some(get(0)), Some(get(3))) {
-        0
-    } else {
+    let mut cur = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cur) };
+    if !exec_now(get(1), get(2), Some(get(0)), Some(get(3))) {
+        return 1;
+    }
+    if get(1).starts_with("ms-settings:") {
+        settings_to_front(cur);
+    }
+    0
+}
+
+/// Windows Settings is a single window: a new page reuses it wherever it is, often on
+/// another monitor behind other windows. Bring it to the monitor that was clicked on.
+fn settings_to_front(cur: windows_sys::Win32::Foundation::POINT) {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn child(h: HWND, lp: LPARAM) -> BOOL {
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(h, cls.as_mut_ptr(), 64) as usize;
+        if String::from_utf16_lossy(&cls[..n]) == "Windows.UI.Core.CoreWindow" {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            if crate::shell::exe_of(pid).to_lowercase().ends_with("systemsettings.exe") {
+                *(lp as *mut bool) = true;
+                return 0;
+            }
+        }
         1
+    }
+    unsafe extern "system" fn top(h: HWND, lp: LPARAM) -> BOOL {
+        let mut cls = [0u16; 64];
+        let n = GetClassNameW(h, cls.as_mut_ptr(), 64) as usize;
+        if String::from_utf16_lossy(&cls[..n]) == "ApplicationFrameWindow" {
+            let mut is = false;
+            EnumChildWindows(h, Some(child), &mut is as *mut bool as LPARAM);
+            if is {
+                *(lp as *mut HWND) = h;
+                return 0;
+            }
+        }
+        1
+    }
+    // A cold start takes a moment to create the window.
+    let mut w: HWND = std::ptr::null_mut();
+    for _ in 0..30 {
+        unsafe { EnumWindows(Some(top), &mut w as *mut HWND as LPARAM) };
+        if !w.is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    if w.is_null() {
+        return;
+    }
+    unsafe {
+        if IsIconic(w) != 0 {
+            ShowWindow(w, SW_RESTORE);
+        }
+        let to = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+        let from = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        if to != from {
+            let info = |m| {
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                GetMonitorInfoW(m, &mut mi);
+                mi.rcWork
+            };
+            let (a, b) = (info(from), info(to));
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(w, &mut r);
+            let ww = (r.right - r.left).min(b.right - b.left);
+            let wh = (r.bottom - r.top).min(b.bottom - b.top);
+            let x = (b.left + (r.left - a.left)).clamp(b.left, b.right - ww);
+            let y = (b.top + (r.top - a.top)).clamp(b.top, b.bottom - wh);
+            SetWindowPos(w, std::ptr::null_mut(), x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if SetForegroundWindow(w) == 0 {
+            SwitchToThisWindow(w, 1);
+        }
+    }
+}
+
+pub(crate) fn exe_of(pid: u32) -> String {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return String::new();
+        }
+        let mut b = [0u16; 520];
+        let mut n = b.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(h);
+        if ok {
+            String::from_utf16_lossy(&b[..n as usize])
+        } else {
+            String::new()
+        }
     }
 }
 

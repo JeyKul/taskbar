@@ -84,33 +84,62 @@ pub fn launch(p: &Pin, verb: Option<&str>) {
     common::shell::exec(&p.path.to_string_lossy(), "", verb, None);
 }
 
-/// First run: pin a handful of basic programs (once; the user may unpin them).
-/// Skips anything already pinned, so existing pins are never duplicated.
+/// The program Windows opens `what` with ("http", ".mp4"): (friendly name, exe).
+fn default_app(what: &str) -> Option<(String, String)> {
+    use windows_sys::Win32::UI::Shell::AssocQueryStringW;
+    let q = |kind: i32| -> Option<String> {
+        let w = common::wide(what);
+        let verb = common::wide("open");
+        let mut b = [0u16; 520];
+        let mut n = b.len() as u32;
+        let r = unsafe { AssocQueryStringW(0, kind, w.as_ptr(), verb.as_ptr(), b.as_mut_ptr(), &mut n) };
+        if r != 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1)]);
+        (!s.is_empty()).then_some(s)
+    };
+    let exe = q(2)?; // ASSOCSTR_EXECUTABLE
+    // Store apps have no plain exe to pin.
+    if exe.to_lowercase().contains("\\windowsapps\\") || !std::path::Path::new(&exe).exists() {
+        return None;
+    }
+    let name = q(4).unwrap_or_else(|| std::path::Path::new(&exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()); // FRIENDLYAPPNAME
+    Some((name, exe))
+}
+
+/// First run: pin the basics: Files, the default browser, the default media player
+/// (once; the user may unpin them). Anything already pinned is skipped.
 pub fn seed() {
-    let marker = common::data_dir().join("pins-seeded");
+    let marker = common::data_dir().join("pins-seeded-2");
     if marker.exists() {
         return;
     }
     let Some(dir) = folder() else { return };
     let _ = std::fs::create_dir_all(&dir);
+    // The first version also pinned tools that belong in the Start menu: take back
+    // exactly the links it made (same name, same target).
+    if common::data_dir().join("pins-seeded").exists() {
+        for (name, exe) in [("Notepad", "notepad.exe"), ("Terminal", "wt.exe"), ("Terminal", "cmd.exe"), ("Task Manager", "taskmgr.exe"), ("Calculator", "calc.exe"), ("Control Panel", "tb-settings.exe")] {
+            let l = dir.join(format!("{name}.lnk"));
+            if common::shell::link_target(&l).is_some_and(|t| t.to_string_lossy().to_lowercase().ends_with(exe)) {
+                let _ = std::fs::remove_file(&l);
+            }
+        }
+        common::shell::notify_pins_changed();
+    }
     let have: Vec<String> = stamp().iter().filter_map(|(p, _)| common::shell::link_target(p)).map(|t| t.to_string_lossy().to_lowercase()).collect();
     let has = |needle: &str| have.iter().any(|t| t.ends_with(needle));
-    let win = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let sys = format!(r"{win}\System32");
-    let wt = std::env::var("LOCALAPPDATA").map(|l| format!(r"{l}\Microsoft\WindowsApps\wt.exe")).unwrap_or_default();
-    let term = if std::path::Path::new(&wt).exists() { wt } else { format!(r"{sys}\cmd.exe") };
     let files = common::shell::sibling("tb-files.exe").map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let explorer = has("explorer.exe") || has("tb-files.exe") || have.iter().any(|t| t.starts_with("::{52205fd8"));
-    let mut list: Vec<(&str, String)> = Vec::new();
+    let mut list: Vec<(String, String)> = Vec::new();
     if !explorer && !files.is_empty() {
-        list.push(("Files", files));
+        list.push(("Files".into(), files));
     }
-    list.push(("Notepad", format!(r"{win}\notepad.exe")));
-    list.push(("Terminal", term));
-    list.push(("Task Manager", format!(r"{sys}\Taskmgr.exe")));
-    list.push(("Calculator", format!(r"{sys}\calc.exe")));
-    if let Some(p) = common::shell::sibling("tb-settings.exe") {
-        list.push(("Control Panel", p.to_string_lossy().into_owned()));
+    for what in ["http", ".mp4"] {
+        if let Some(app) = default_app(what) {
+            list.push(app);
+        }
     }
     for (name, target) in list {
         let t = std::path::Path::new(&target);
@@ -121,5 +150,5 @@ pub fn seed() {
         common::shell::make_link(t, &dir.join(format!("{name}.lnk")));
     }
     let _ = std::fs::create_dir_all(common::data_dir());
-    let _ = std::fs::write(marker, "1");
+    let _ = std::fs::write(marker, "2");
 }

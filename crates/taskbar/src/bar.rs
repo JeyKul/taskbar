@@ -66,6 +66,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const APPBAR_CB: u32 = WM_USER + 1;
 const TIMER_CLOCK: usize = 1;
+const TIMER_OPTS: usize = 0x7B01;
 /// One-shot, a few seconds after start: give back pages startup touched.
 const TIMER_TRIM: usize = 7;
 /// Hover fades (W7: quick in, slower out).
@@ -1065,7 +1066,8 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
     }
     if hit == Hit::Bt {
         match popup(h, &[(1, "Add a Bluetooth device"), (2, "Send or receive files"), (0, ""), (3, "Bluetooth settings")], x) {
-            1 | 3 => shell_open("ms-settings:bluetooth"),
+            1 => shell_open("DevicePairingWizard.exe"),
+            3 => shell_open("ms-settings:bluetooth"),
             2 => shell_open("fsquirt.exe"),
             _ => {}
         }
@@ -1308,7 +1310,7 @@ fn bar_menu(h: HWND, x: i32) {
         5 => shell_open("taskmgr.exe"),
         6 => {
             if let Some(p) = shell::sibling("tb-settings.exe") {
-                shell::exec(&p.to_string_lossy(), "", None, None);
+                shell::exec(&p.to_string_lossy(), "--taskbar", None, None);
             } else {
                 shell_open("ms-settings:taskbar");
             }
@@ -1374,6 +1376,15 @@ fn on_shell(h: HWND, code: u32, target: HWND) {
 }
 
 /// Task windows with their icons, and the active window (for the secondary bars).
+/// Pinned programs' icons, for the other taskbars.
+pub fn pin_icons() -> Vec<HICON> {
+    with(|s| s.pins.iter().map(|p| p.icon).collect()).unwrap_or_default()
+}
+
+pub fn launch_pin(i: usize) {
+    with(|s| s.pins.get(i).map(|p| pins::launch(p, None)));
+}
+
 pub fn task_snapshot() -> Option<(Vec<(HWND, HICON)>, HWND)> {
     with(|s| (s.tasks.iter().map(|t| (t.hwnd, t.icon)).collect(), s.active))
 }
@@ -1572,6 +1583,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             return 0;
         }
         // Not WM_SETTINGCHANGE: our own SPI_SETWORKAREA broadcast would loop.
+        _ if m == opts_msg() => {
+            // Several clicks in a row: rebuild once they stop.
+            SetTimer(h, TIMER_OPTS, 300, None);
+            return 0;
+        }
+        WM_TIMER if wp == TIMER_OPTS => {
+            KillTimer(h, TIMER_OPTS);
+            if with(|s| s.shell) == Some(true) {
+                crate::multimon::rebuild();
+            }
+            return 0;
+        }
         WM_DISPLAYCHANGE => {
             dock(h);
             if with(|s| s.shell) == Some(true) {
@@ -1647,4 +1670,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         return 0;
     }
     DefWindowProcW(h, m, wp, lp)
+}
+
+/// Sent by tb-settings after it saved the taskbar options.
+fn opts_msg() -> u32 {
+    thread_local! { static M: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    M.with(|m| {
+        if m.get() == 0 {
+            let w = wide(common::tbopts::CHANGED_MSG);
+            m.set(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(w.as_ptr()) });
+        }
+        m.get()
+    })
 }

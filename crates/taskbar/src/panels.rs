@@ -727,14 +727,44 @@ fn size_of_icc() -> u32 {
 
 // ---------------------------------------------------------------- bluetooth
 
+type Found = std::sync::Arc<std::sync::Mutex<(bool, Option<Vec<crate::sys::BtDev>>)>>;
+
 pub struct Bluetooth {
     on: bool,
-    devs: Vec<(String, bool)>,
+    devs: Vec<crate::sys::BtDev>,
+    /// (scan running, last result) shared with the scan thread.
+    found: Found,
+    last_scan: std::time::Instant,
+}
+
+/// Look for nearby devices on a short-lived thread; the flyout picks the result up.
+fn bt_scan(found: &Found) {
+    {
+        let mut g = found.lock().unwrap();
+        if g.0 {
+            return;
+        }
+        g.0 = true;
+    }
+    let f = found.clone();
+    std::thread::spawn(move || {
+        let v = crate::sys::bt_devices(true);
+        *f.lock().unwrap() = (false, Some(v));
+        crate::flyout::poke();
+    });
 }
 
 impl Bluetooth {
     pub fn new() -> Self {
-        Bluetooth { on: crate::sys::bt_radio(), devs: crate::sys::bt_devices() }
+        let on = crate::sys::bt_radio();
+        let found: Found = Default::default();
+        if on {
+            bt_scan(&found);
+        }
+        Bluetooth { on, devs: crate::sys::bt_devices(false), found, last_scan: std::time::Instant::now() }
+    }
+    fn scanning(&self) -> bool {
+        self.found.lock().map(|g| g.0).unwrap_or(false)
     }
 }
 
@@ -746,12 +776,24 @@ impl Panel for Bluetooth {
         300 * dpi as i32 / 96
     }
     fn rows(&mut self) -> Vec<Row> {
-        let mut r = vec![Row::Big("Bluetooth".into()), Row::Text(if self.on { "On".into() } else { "Off".into() }), Row::Head("Devices".into())];
-        if self.devs.is_empty() {
-            r.push(Row::Text("No paired devices".into()));
+        if let Some(v) = self.found.lock().ok().and_then(|mut g| g.1.take()) {
+            self.devs = v;
         }
-        for (i, (n, c)) in self.devs.iter().enumerate() {
-            r.push(Row::Item { id: 10 + i as u32, text: n.clone(), sub: if *c { "Connected".into() } else { "Paired".into() }, on: *c, sig: None });
+        let scanning = self.scanning();
+        let head = if scanning { "Devices  -  searching nearby..." } else { "Devices" };
+        let mut r = vec![Row::Big("Bluetooth".into()), Row::Text(if self.on { "On".into() } else { "Off".into() }), Row::Head(head.into())];
+        if self.devs.is_empty() {
+            r.push(Row::Text(if scanning { "Looking for devices in pairing mode...".into() } else { "No devices found".into() }));
+        }
+        for (i, d) in self.devs.iter().enumerate() {
+            let sub = if d.connected {
+                "Connected"
+            } else if d.paired {
+                "Paired"
+            } else {
+                "Found - click to pair"
+            };
+            r.push(Row::Item { id: 10 + i as u32, text: d.name.clone(), sub: sub.into(), on: d.connected, sig: None });
         }
         r.push(Row::Sep);
         r.push(Row::Link { id: 1, text: "Add a device".into() });
@@ -761,8 +803,17 @@ impl Panel for Bluetooth {
     }
     fn click(&mut self, id: u32) -> Act {
         match id {
-            1 => open("ms-settings:bluetooth"),
+            1 => open("DevicePairingWizard.exe"),
             2 => open("fsquirt.exe"),
+            k if k >= 10 => {
+                if let Some(d) = self.devs.get((k - 10) as usize) {
+                    if !d.paired {
+                        crate::sys::bt_pair(d.addr);
+                        return Act::None;
+                    }
+                }
+                open("ms-settings:bluetooth");
+            }
             _ => open("ms-settings:bluetooth"),
         }
         Act::Close
@@ -772,7 +823,11 @@ impl Panel for Bluetooth {
     }
     fn tick(&mut self) -> bool {
         self.on = crate::sys::bt_radio();
-        self.devs = crate::sys::bt_devices();
+        // A fresh search every 15 s while open; none while closed.
+        if self.on && self.last_scan.elapsed().as_secs() >= 15 && !self.scanning() {
+            self.last_scan = std::time::Instant::now();
+            bt_scan(&self.found);
+        }
         true
     }
 }

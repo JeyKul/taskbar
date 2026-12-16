@@ -286,16 +286,30 @@ pub fn bt_radio() -> bool {
     true
 }
 
-/// Paired (remembered) devices: (name, connected). No inquiry, so no radio scan.
-pub fn bt_devices() -> Vec<(String, bool)> {
+#[derive(Clone)]
+pub struct BtDev {
+    pub name: String,
+    pub addr: u64,
+    pub connected: bool,
+    pub paired: bool,
+}
+
+/// Paired devices, plus (with `inquiry`) devices in pairing mode nearby. The inquiry
+/// blocks ~5 s: call it off the UI thread.
+pub fn bt_devices(inquiry: bool) -> Vec<BtDev> {
     use windows_sys::Win32::Devices::Bluetooth::*;
-    let mut out = Vec::new();
+    let mut out: Vec<BtDev> = Vec::new();
     unsafe {
         let mut q: BLUETOOTH_DEVICE_SEARCH_PARAMS = std::mem::zeroed();
         q.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32;
         q.fReturnAuthenticated = 1;
         q.fReturnRemembered = 1;
         q.fReturnConnected = 1;
+        if inquiry {
+            q.fReturnUnknown = 1;
+            q.fIssueInquiry = 1;
+            q.cTimeoutMultiplier = 4; // 4 x 1.28 s
+        }
         let mut d: BLUETOOTH_DEVICE_INFO = std::mem::zeroed();
         d.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
         let f = BluetoothFindFirstDevice(&q, &mut d);
@@ -305,8 +319,9 @@ pub fn bt_devices() -> Vec<(String, bool)> {
         loop {
             let n = d.szName.iter().position(|&c| c == 0).unwrap_or(d.szName.len());
             let name = String::from_utf16_lossy(&d.szName[..n]);
-            if !name.is_empty() && !out.iter().any(|(o, _)| *o == name) {
-                out.push((name, d.fConnected != 0));
+            let addr = d.Address.Anonymous.ullLong;
+            if !name.is_empty() && !out.iter().any(|o| o.addr == addr) {
+                out.push(BtDev { name, addr, connected: d.fConnected != 0, paired: d.fAuthenticated != 0 || d.fRemembered != 0 });
             }
             if BluetoothFindNextDevice(f, &mut d) == 0 {
                 break;
@@ -314,6 +329,18 @@ pub fn bt_devices() -> Vec<(String, bool)> {
         }
         BluetoothFindDeviceClose(f);
     }
-    out.sort_by_key(|(n, c)| (!*c, n.to_lowercase()));
+    out.sort_by_key(|d| (!d.connected, !d.paired, d.name.to_lowercase()));
     out
+}
+
+/// Pair with a found device: Windows shows its own PIN/confirm UI. Blocks; own thread.
+pub fn bt_pair(addr: u64) {
+    use windows_sys::Win32::Devices::Bluetooth::*;
+    std::thread::spawn(move || unsafe {
+        let mut d: BLUETOOTH_DEVICE_INFO = std::mem::zeroed();
+        d.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
+        d.Address.Anonymous.ullLong = addr;
+        let r = BluetoothAuthenticateDeviceEx(null_mut(), null_mut(), &mut d, null_mut(), MITMProtectionNotRequiredGeneralBonding);
+        common::slog!("bt pair: {r}");
+    });
 }

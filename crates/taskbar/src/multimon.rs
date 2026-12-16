@@ -76,6 +76,8 @@ struct Sec {
     font: HFONT,
     /// Windows shown here, in button order (snapshot from the last paint).
     items: Vec<HWND>,
+    /// Pinned programs drawn before the windows (0 unless shown on every taskbar).
+    npins: usize,
     /// -1 none, -2 Start, -3 clock, k = button k.
     hover: i32,
     tracking: bool,
@@ -109,7 +111,7 @@ impl Sec {
         if x >= self.clock_rect().left {
             return -3;
         }
-        (0..self.items.len()).find(|&k| {
+        (0..self.npins + self.items.len()).find(|&k| {
             let r = self.button_rect(k);
             x >= r.left && x < r.right && r.right <= self.clock_rect().left
         }).map_or(-1, |k| k as i32)
@@ -118,6 +120,11 @@ impl Sec {
 
 thread_local! {
     static SEC: RefCell<Vec<Sec>> = const { RefCell::new(Vec::new()) };
+    static OPTS: std::cell::Cell<common::tbopts::Opts> = std::cell::Cell::new(common::tbopts::Opts::default());
+}
+
+fn opts() -> common::tbopts::Opts {
+    OPTS.with(|o| o.get())
 }
 
 fn with<R>(h: HWND, f: impl FnOnce(&mut Sec) -> R) -> Option<R> {
@@ -173,6 +180,11 @@ fn place(h: HWND) {
 /// (Re)create one bar per non-primary monitor. Called at start and on WM_DISPLAYCHANGE.
 pub fn rebuild() {
     destroy();
+    let o = common::tbopts::load();
+    OPTS.with(|c| c.set(o));
+    if !o.all_displays {
+        return;
+    }
     register();
     let cls = class();
     let title = wide("Taskbar");
@@ -201,7 +213,7 @@ pub fn rebuild() {
         let dpi = unsafe { GetDpiForWindow(h) }.max(96);
         let pushed = SEC.with(|c| {
             c.try_borrow_mut()
-                .map(|mut v| v.push(Sec { hwnd: h, mon: m.handle, rect: r, dpi, font: make_font(dpi), items: Vec::new(), hover: -1, tracking: false }))
+                .map(|mut v| v.push(Sec { hwnd: h, mon: m.handle, rect: r, dpi, font: make_font(dpi), items: Vec::new(), npins: 0, hover: -1, tracking: false }))
                 .is_ok()
         });
         if !pushed {
@@ -215,11 +227,14 @@ pub fn rebuild() {
 }
 
 pub fn destroy() {
-    let all: Vec<(HWND, HFONT)> = SEC.with(|c| c.try_borrow_mut().map(|mut v| v.drain(..).map(|s| (s.hwnd, s.font)).collect()).unwrap_or_default());
-    for (h, f) in all {
+    let all: Vec<(HWND, HFONT, RECT)> = SEC.with(|c| c.try_borrow_mut().map(|mut v| v.drain(..).map(|s| (s.hwnd, s.font, s.rect)).collect()).unwrap_or_default());
+    for (h, f, r) in all {
         unsafe {
             DestroyWindow(h);
             DeleteObject(f);
+            // Give the space back (a rebuild reserves it again).
+            let mut work = r;
+            SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut work as *mut RECT as _, SPIF_SENDCHANGE);
         }
     }
 }
@@ -275,7 +290,10 @@ fn paint(h: HWND, hdc: HDC) {
     let (tasks, active) = crate::bar::task_snapshot().unwrap_or_default();
     let t = &W7_FLAT;
     with(h, |s| {
-        s.items = tasks.iter().filter(|(w, _)| unsafe { MonitorFromWindow(*w, MONITOR_DEFAULTTONEAREST) } == s.mon).map(|x| x.0).collect();
+        let o = opts();
+        s.items = tasks.iter().filter(|(w, _)| o.all_windows || unsafe { MonitorFromWindow(*w, MONITOR_DEFAULTTONEAREST) } == s.mon).map(|x| x.0).collect();
+        let pins = if o.pins_everywhere { crate::bar::pin_icons() } else { Vec::new() };
+        s.npins = pins.len();
         let (w, hh) = (s.w(), s.h());
         unsafe {
             let mem = CreateCompatibleDC(hdc);
@@ -297,7 +315,20 @@ fn paint(h: HWND, hdc: HDC) {
 
             let ic = s.px(t.icon);
             let limit = s.clock_rect().left;
+            for (k, &icon) in pins.iter().enumerate() {
+                let r = s.button_rect(k);
+                if r.right > limit {
+                    break;
+                }
+                if s.hover == k as i32 {
+                    fill(mem, &inset(r, s.px(2)), t.hover);
+                }
+                if !icon.is_null() {
+                    DrawIconEx(mem, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, icon, ic, ic, 0, null_mut(), DI_NORMAL);
+                }
+            }
             for (k, &win) in s.items.iter().enumerate() {
+                let k = k + s.npins;
                 let r = s.button_rect(k);
                 if r.right > limit {
                     break;
@@ -361,6 +392,7 @@ fn client_to_screen(h: HWND, r: RECT) -> RECT {
 fn click(h: HWND, x: i32) {
     let Some((hit, item, sr, dpi)) = with(h, |s| {
         let k = s.hit(x);
+        let k = if k >= 0 && (k as usize) < s.npins { -10 - k } else if k >= 0 { k - s.npins as i32 } else { k };
         (k, if k >= 0 { s.items.get(k as usize).copied() } else { None }, if k == -3 { s.clock_rect() } else { s.start_rect() }, s.dpi)
     }) else {
         return;
@@ -371,6 +403,7 @@ fn click(h: HWND, x: i32) {
             let r = client_to_screen(h, sr);
             crate::flyout::show(Box::new(crate::panels::Clock::new()), (r.left + r.right) / 2, r.top, true, dpi);
         }
+        k if k <= -10 => crate::bar::launch_pin((-10 - k) as usize),
         k if k >= 0 => {
             if let Some(w) = item {
                 let active = crate::bar::task_snapshot().map(|x| x.1).unwrap_or(null_mut());
@@ -383,7 +416,7 @@ fn click(h: HWND, x: i32) {
 
 fn right_click(h: HWND, x: i32) {
     let Some(Some(w)) = with(h, |s| {
-        let k = s.hit(x);
+        let k = s.hit(x) - s.npins as i32;
         if k >= 0 { s.items.get(k as usize).copied() } else { None }
     }) else {
         return;
