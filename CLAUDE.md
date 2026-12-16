@@ -14,7 +14,8 @@ Decisions and benchmarks: `docs/DECISIONS.md`. Manual test plan: `docs/TESTING.m
 
 ## Hard rules for the agent
 0. **Exception (2026-12-15):** on the user's throwaway VM the agent may install tools, build
-   locally, run binaries and test via screen control. Rules 1–2 still apply on any other machine.
+   locally, run binaries and test via screen control. Same since 2026-12-16 for the user's real PC
+   (no deleting non-project files, no partition changes, no data loss). Rules 1–2 still apply elsewhere.
 1. **The dev machine stays untouched.** Only the repo folder changes. No installs, no registry
    writes, no running Taskbar binaries here. No Rust toolchain exists here: CI (GitHub Actions,
    windows-latest) builds and tests. Read CI results before claiming something compiles.

@@ -23,7 +23,12 @@
 | 2026-12-15 | fileops owns its progress window (not files) | progress + pause survive a files crash; Explorer does the same |
 | 2026-12-15 | fileops is exempt from the 10 MB RAM budget while a job runs (idle budget still applies) | user decision: copy buffers/threads need memory |
 | 2026-12-15 | User: this VM is now dev + test machine; agent may install tools, build locally, run binaries, test via screen control | faster loop than CI-only; CI still the gate |
-
+| 2026-12-16 | Real PC (Win11 Pro 29648, 4 monitors) is now also a dev+test machine; agent may install tools, build, deploy to C:\tb, restart the shell, push | user decision |
+| 2026-12-16 | Local toolchain = rustup + `xwin` CRT/SDK libs + rust-lld (user `~/.cargo/config.toml`); manifests embedded as .res from build.rs instead of /MANIFEST:EMBED (no mt.exe) | VS Build Tools installer fails with "Certificate is invalid" on both machines; .res works with link.exe (CI) and lld |
+| 2026-12-16 | Shell mode starts `ShellAppRuntime.exe` before our parts (Win11; marks `RunStuffHasBeenRun` first); our desktop hides its Progman. Costs ~45 MB private (Windows' process) | without it every Store app (Settings, ms-settings: links, Calculator...) starts without a window: activation fails 0x80040900 and looks hung. It only starts while nobody owns the shell window |
+| 2026-12-16 | All launches from taskbar/start/desktop/files/settings go through `tb-host --exec` (short-lived helper) | ShellExecute on a UI thread froze the bar for the length of a slow launch; frozen windows also block installers that broadcast WM_SETTINGCHANGE with SendMessage |
+| 2026-12-16 | Control Panel `/name` pages and Explorer-hosted .cpl pages (appwiz, ncpa, firewall, powercfg) map to Settings pages or standalone tools; Start "Control Panel" opens tb-settings | those pages are hosted inside explorer.exe; plain .cpl dialogs (mouse, sound, region...) still run standalone |
+| 2026-12-16 | Multi-monitor: secondary bars show only windows on their monitor; primary bar shows all (Windows' "main taskbar and taskbar where window is open") | keeps the primary bar unchanged; no per-monitor state in bar.rs |
 ## Benchmarks
 Format: component | native | custom | machine | verdict.
 | start menu icons (62 items, private bytes delta) | SHGetFileInfo +3.0 MB | .lnk parse + PrivateExtractIconsW +0.23 MB | VM, Win11 26200 | custom; SHGetFileInfo kept as fallback |

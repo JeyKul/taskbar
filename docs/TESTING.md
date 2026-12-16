@@ -126,3 +126,20 @@ Test data: 100 dirs x 200 files x 4 KB (78 MB) + one 2 GB file. CLI: `tb-fileops
 | 2026-12-15 | (this) | Hover thumbnails: live previews of grouped windows, click switches, x closes, list follows to next button, hides on leave | pass |
 | 2026-12-15 | (this) | Tray: network+volume same glyph font/size, wider cells; hover fades; popups fade in; Explorer W7 frame (sky title bar, glossy orbs, address icon) | pass (visual) |
 | 2026-12-15 | (this) | Computer page: drive tiles with usage bars (free of total), W7 selection, disks first | pass |
+
+## Real PC session 2026-12-16 (Win11 Pro 29648, 4 monitors incl. negative coordinates, 125% primary)
+Deploy loop: `powershell -ExecutionPolicy Bypass -File tools\dev-deploy.ps1` (build, rename running exes, copy to C:\tb, `tb-host --stop`; Winlogon or a one-shot scheduled task restarts the shell).
+
+| date | commit | what | result |
+|---|---|---|---|
+| 2026-12-16 | a6ac3b9 | wallpaper on 4 monitors (Fill) | each monitor shows the whole picture (was one image cut across the virtual screen) |
+| 2026-12-16 | a6ac3b9 | secondary taskbars | 3 `Shell_SecondaryTrayWnd` bars, work area reserved, buttons for that monitor's windows, clock; Start on a secondary opens the menu on that monitor |
+| 2026-12-16 | (this) | `ms-settings:display` before fix | SystemSettings starts without window, 0x80040900 (also from a normal-context scheduled task) |
+| 2026-12-16 | (this) | ShellAppRuntime started by host | owns shell window after ~100 ms; Settings opens; our desktop/taskbar unchanged |
+| 2026-12-16 | (this) | desktop right-click > Screen resolution | Windows Settings > Display |
+| 2026-12-16 | (this) | Start > Control Panel; tb-settings > Personalization > Background | tb-settings opens; Windows Settings navigates to Background |
+| 2026-12-16 | (this) | launches via `tb-host --exec` | helper exits after hand-off, no leftover processes |
+| 2026-12-16 | (this) | windows minimized before start | moved off-screen (elevated windows excepted: UIPI) |
+| 2026-12-16 | (this) | RAM private: host 1.8, taskbar 6.4 (4 bars), desktop 6.0, settings 2.8 MB; ShellAppRuntime 45 MB | pass (<10 MB for ours) |
+
+Still to test by the user: Store apps from Start (Calculator, Store), an MSI install end to end, hot-plugging a monitor (bars rebuilt on WM_DISPLAYCHANGE), sign-out/sign-in (ShellAppRuntime started at logon before our desktop).
