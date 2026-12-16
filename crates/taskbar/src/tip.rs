@@ -123,8 +123,9 @@ pub fn show(text: &str, cx: i32, y: i32, above: bool) {
             ReleaseDC(t.hwnd, dc);
             let w = r.right + 14;
             let h = r.bottom + 8;
-            let sw = GetSystemMetrics(SM_CXSCREEN);
-            let x = (cx - w / 2).clamp(0, (sw - w).max(0));
+            // Keep it on the monitor it belongs to (monitors left of the primary are negative).
+            let (ml, mr) = crate::multimon::at(cx, y).map_or((0, GetSystemMetrics(SM_CXSCREEN)), |m| (m.rect.left, m.rect.right));
+            let x = (cx - w / 2).clamp(ml, (mr - w).max(ml));
             let top = if above { y - h - 4 } else { y + 4 };
             SetWindowPos(t.hwnd, HWND_TOPMOST, x, top, w, h, SWP_NOACTIVATE);
             common::anim::fade_in(t.hwnd, 120);

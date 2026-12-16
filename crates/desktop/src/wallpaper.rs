@@ -82,33 +82,40 @@ fn render(w: i32, h: i32) -> HBITMAP {
                 GdipCreateFromHDC(dc, &mut g);
                 GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
                 let (iw, ih) = (iw.max(1) as f64, ih.max(1) as f64);
-                let (fw, fh) = (w as f64, h as f64);
                 let draw = |x: f64, y: f64, dw: f64, dh: f64| {
                     GdipDrawImageRectI(g, img as _, x.round() as i32, y.round() as i32, dw.round() as i32, dh.round() as i32);
                 };
-                match (style, tile) {
-                    (0, true) => {
-                        let mut y = 0.0;
-                        while y < fh {
-                            let mut x = 0.0;
-                            while x < fw {
-                                draw(x, y, iw, ih);
-                                x += iw;
+                // Like Explorer: every monitor gets the whole picture, except Span (22) and
+                // Tile, which run across the whole virtual screen.
+                let areas: Vec<RECT> = if style == 22 || (style == 0 && tile) { vec![RECT { left: 0, top: 0, right: w, bottom: h }] } else { monitor_rects() };
+                for a in areas {
+                    let (ox, oy, fw, fh) = (a.left as f64, a.top as f64, (a.right - a.left) as f64, (a.bottom - a.top) as f64);
+                    // Clip, so Fill does not spill onto the neighbour monitor.
+                    GdipSetClipRectI(g, a.left, a.top, a.right - a.left, a.bottom - a.top, CombineModeReplace);
+                    match (style, tile) {
+                        (0, true) => {
+                            let mut y = 0.0;
+                            while y < fh {
+                                let mut x = 0.0;
+                                while x < fw {
+                                    draw(ox + x, oy + y, iw, ih);
+                                    x += iw;
+                                }
+                                y += ih;
                             }
-                            y += ih;
                         }
-                    }
-                    (2, _) => draw(0.0, 0.0, fw, fh), // stretch
-                    (6, _) => {
-                        // fit
-                        let s = (fw / iw).min(fh / ih);
-                        draw((fw - iw * s) / 2.0, (fh - ih * s) / 2.0, iw * s, ih * s);
-                    }
-                    (0, false) => draw((fw - iw) / 2.0, (fh - ih) / 2.0, iw, ih), // center
-                    _ => {
-                        // fill (10) and span (22): cover, centered
-                        let s = (fw / iw).max(fh / ih);
-                        draw((fw - iw * s) / 2.0, (fh - ih * s) / 2.0, iw * s, ih * s);
+                        (2, _) => draw(ox, oy, fw, fh), // stretch
+                        (6, _) => {
+                            // fit
+                            let s = (fw / iw).min(fh / ih);
+                            draw(ox + (fw - iw * s) / 2.0, oy + (fh - ih * s) / 2.0, iw * s, ih * s);
+                        }
+                        (0, false) => draw(ox + (fw - iw) / 2.0, oy + (fh - ih) / 2.0, iw, ih), // center
+                        _ => {
+                            // fill (10) and span (22): cover, centered
+                            let s = (fw / iw).max(fh / ih);
+                            draw(ox + (fw - iw * s) / 2.0, oy + (fh - ih * s) / 2.0, iw * s, ih * s);
+                        }
                     }
                 }
                 GdipDeleteGraphics(g);
@@ -144,4 +151,23 @@ pub fn paint(dc: HDC) {
         DeleteDC(mem);
     }
     let _ = (null::<u8>(), unsafe { zeroed::<RECT>() });
+}
+
+/// Monitor rects relative to the virtual screen's top-left corner (our bitmap's origin).
+fn monitor_rects() -> Vec<RECT> {
+    unsafe extern "system" fn cb(_: HMONITOR, _: HDC, r: *mut RECT, lp: isize) -> i32 {
+        (*(lp as *mut Vec<RECT>)).push(*r);
+        1
+    }
+    let mut v: Vec<RECT> = Vec::new();
+    unsafe { EnumDisplayMonitors(null_mut(), null(), Some(cb), &mut v as *mut _ as isize) };
+    let (vx, vy) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)) };
+    for r in &mut v {
+        *r = RECT { left: r.left - vx, top: r.top - vy, right: r.right - vx, bottom: r.bottom - vy };
+    }
+    if v.is_empty() {
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
+        v.push(RECT { left: 0, top: 0, right: w, bottom: h });
+    }
+    v
 }

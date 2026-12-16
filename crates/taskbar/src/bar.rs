@@ -380,6 +380,11 @@ pub fn create() -> Option<HWND> {
         }
         dock(h);
         with(|s| tasks::refresh(&mut s.tasks));
+        if shell {
+            hide_minimized();
+            crate::multimon::rebuild();
+            crate::multimon::watch_moves();
+        }
         schedule_clock(h);
         if let Some(f) = with(|s| s.font) {
             tip::init(f);
@@ -724,7 +729,7 @@ fn track_leave(h: HWND) {
     unsafe { TrackMouseEvent(&mut tme) };
 }
 
-fn activate(t: HWND, is_active: bool) {
+pub(crate) fn activate(t: HWND, is_active: bool) {
     unsafe {
         if is_active && IsIconic(t) == 0 {
             ShowWindow(t, SW_MINIMIZE);
@@ -1155,6 +1160,38 @@ fn on_shell(h: HWND, code: u32, target: HWND) {
     });
     if changed == Some(true) {
         unsafe { InvalidateRect(h, null(), 0) };
+        crate::multimon::refresh();
+    }
+}
+
+/// Task windows with their icons, and the active window (for the secondary bars).
+pub fn task_snapshot() -> Option<(Vec<(HWND, HICON)>, HWND)> {
+    with(|s| (s.tasks.iter().map(|t| (t.hwnd, t.icon)).collect(), s.active))
+}
+
+/// Minimized windows go nowhere (Explorer does this at start). Without it they sit as
+/// small title bars above the taskbar.
+fn hide_minimized() {
+    #[repr(C)]
+    struct MinimizedMetrics {
+        cb_size: u32,
+        width: i32,
+        horz_gap: i32,
+        vert_gap: i32,
+        arrange: i32,
+    }
+    const SPI_GETMINIMIZEDMETRICS: u32 = 0x002B;
+    const SPI_SETMINIMIZEDMETRICS: u32 = 0x002C;
+    const ARW_HIDE: i32 = 0x0008;
+    let mut mm = MinimizedMetrics { cb_size: size_of::<MinimizedMetrics>() as u32, width: 0, horz_gap: 0, vert_gap: 0, arrange: 0 };
+    unsafe {
+        if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, mm.cb_size, &mut mm as *mut _ as *mut c_void, 0) == 0 {
+            return;
+        }
+        if mm.arrange & ARW_HIDE == 0 {
+            mm.arrange |= ARW_HIDE;
+            SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cb_size, &mut mm as *mut _ as *mut c_void, 0);
+        }
     }
 }
 
@@ -1306,12 +1343,16 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             with(|s| s.link = l);
             refresh_pins(h);
             InvalidateRect(h, null(), 0);
+            crate::multimon::refresh();
             schedule_clock(h);
             return 0;
         }
         // Not WM_SETTINGCHANGE: our own SPI_SETWORKAREA broadcast would loop.
         WM_DISPLAYCHANGE => {
             dock(h);
+            if with(|s| s.shell) == Some(true) {
+                crate::multimon::rebuild();
+            }
             return 0;
         }
         WM_DPICHANGED => {

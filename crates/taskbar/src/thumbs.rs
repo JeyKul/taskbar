@@ -372,7 +372,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let rest: Option<Vec<HWND>> = with(|s| s.cells.iter().map(|c| c.win).filter(|&w| w != win).collect());
                 let args = with(|s| (s.anchor, s.active, s.dpi));
                 if let (Some(rest), Some((a, act, dpi))) = (rest, args) {
-                    let above = unsafe { a.top > GetSystemMetrics(SM_CYSCREEN) / 2 };
+                    let above = below_middle(a);
                     show(&rest, a, above, act, dpi);
                 }
             } else {
@@ -402,7 +402,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     let rest: Option<Vec<HWND>> = with(|s| s.cells.iter().map(|c| c.win).filter(|&w| IsWindow(w) != 0).collect());
                     let args = with(|s| (s.anchor, s.active, s.dpi));
                     if let (Some(rest), Some((a, act, dpi))) = (rest, args) {
-                        show(&rest, a, a.top > GetSystemMetrics(SM_CYSCREEN) / 2, act, dpi);
+                        show(&rest, a, below_middle(a), act, dpi);
                     }
                 }
             }
@@ -411,4 +411,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
+}
+
+/// Anchor in the lower half of its monitor: the list opens upwards.
+fn below_middle(a: RECT) -> bool {
+    match crate::multimon::at(a.left, a.top) {
+        Some(m) => a.top > (m.rect.top + m.rect.bottom) / 2,
+        None => a.top > unsafe { GetSystemMetrics(SM_CYSCREEN) } / 2,
+    }
 }
