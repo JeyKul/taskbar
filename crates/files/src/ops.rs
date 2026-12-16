@@ -27,6 +27,13 @@ pub fn properties(h: HWND, p: &Path) {
 }
 
 fn verb(h: HWND, p: &Path, v: Option<&str>) {
+    if v.is_none() {
+        // Opening runs in a helper process: a slow handler never freezes our window.
+        // (Properties stays here: its sheet lives in the calling process.)
+        let dir = p.parent().map(|d| d.to_string_lossy().into_owned());
+        common::shell::exec(&p.to_string_lossy(), "", None, dir.as_deref());
+        return;
+    }
     let f = wide(&p.to_string_lossy());
     let dir = p.parent().map(|d| wide(&d.to_string_lossy()));
     let vw = v.map(wide);

@@ -16,10 +16,10 @@ use crate::lnk;
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, EWX_LOGOFF};
-use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON};
+use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, DrawIconEx, PrivateExtractIconsW, SetMenuItemInfoW, DI_NORMAL, HICON, HMENU,
-    MENUITEMINFOW, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_ID, SW_SHOWNORMAL,
+    MENUITEMINFOW, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_ID,
 };
 
 const ID_RUN: usize = 1;
@@ -284,12 +284,7 @@ pub fn draw(di: &DrawItem, dpi: u32) -> bool {
 }
 
 fn shell_open(target: &str, args: Option<&str>) {
-    let f = wide(target);
-    let a = args.map(wide);
-    let op = wide("open");
-    unsafe {
-        ShellExecuteW(null_mut(), op.as_ptr(), f.as_ptr(), a.as_ref().map_or(null(), |a| a.as_ptr()), null(), SW_SHOWNORMAL)
-    };
+    common::shell::exec(target, args.unwrap_or(""), Some("open"), None);
 }
 
 /// shell32 #61 RunFileDlg: the classic Run box, works without explorer.
@@ -320,7 +315,10 @@ pub fn run(owner: HWND, cmd: usize) {
         ID_CMD => shell_open("cmd.exe", None),
         ID_TASKMGR => shell_open("taskmgr.exe", None),
         ID_SETTINGS => shell_open("ms-settings:", None),
-        ID_CONTROL => shell_open("control.exe", None),
+        ID_CONTROL => match common::shell::sibling("tb-settings.exe") {
+            Some(p) => shell_open(&p.to_string_lossy(), None),
+            None => shell_open("control.exe", None),
+        },
         ID_SIGNOUT => unsafe {
             ExitWindowsEx(EWX_LOGOFF, 0);
         },

@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows_sys::Win32::UI::Shell::{ExtractIconExW, ShellExecuteW};
+use windows_sys::Win32::UI::Shell::ExtractIconExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const ID_LIST: i32 = 11;
@@ -438,10 +438,8 @@ fn launch(h: HWND, it: &Item) {
             None => (it.target.to_string(), String::new()),
         },
     };
-    let (f, a, verb) = (wide(&file), wide(&args), wide("open"));
-    let res = unsafe { ShellExecuteW(h, verb.as_ptr(), f.as_ptr(), if args.is_empty() { null() } else { a.as_ptr() }, null(), SW_SHOWNORMAL) };
-    if (res as isize) <= 32 {
-        let msg = wide(&format!("Could not open \"{}\" ({} {}). Error {}.", it.name, file, args, res as isize));
+    if !common::shell::exec(&file, &args, Some("open"), None) {
+        let msg = wide(&format!("Could not open \"{}\" ({} {}).", it.name, file, args));
         let t = wide("Settings");
         unsafe { MessageBoxW(h, msg.as_ptr(), t.as_ptr(), MB_ICONERROR) };
     }

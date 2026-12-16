@@ -15,6 +15,10 @@ use common::{slog, Msg, Role};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Launch helper for the UI processes (see common::shell::exec): no log, no instance.
+    if args.first().map(String::as_str) == Some("--exec") {
+        std::process::exit(common::shell::exec_main(&args[1..]));
+    }
     let has = |f: &str| args.iter().any(|a| a == f);
     common::log::init("host");
 

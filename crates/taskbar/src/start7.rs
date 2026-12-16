@@ -27,7 +27,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{
-    SHGetKnownFolderPath, ShellExecuteW, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    SHGetKnownFolderPath, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -367,7 +367,7 @@ fn links() -> Vec<(String, Act)> {
             None => Act::Cmd("control.exe".into(), String::new()),
         },
     ));
-    v.push(("Devices and Printers".into(), Act::Cmd("control.exe".into(), "/name Microsoft.DevicesAndPrinters".into())));
+    v.push(("Devices and Printers".into(), Act::Cmd("ms-settings:devices".into(), String::new())));
     v.push(("Run...".into(), Act::Run));
     v
 }
@@ -774,14 +774,9 @@ fn font(dpi: u32, px: i32, weight: i32, face: &str) -> HFONT {
 
 // ---------- actions ----------
 
+/// Handed to a helper process (never blocks the menu); true = launch handed off.
 fn shell_exec(file: &str, args: &str, verb: Option<&str>) -> bool {
-    shell::allow_foreground();
-    let (f, a) = (wide(file), wide(args));
-    let v = verb.map(wide);
-    let res = unsafe {
-        ShellExecuteW(null_mut(), v.as_ref().map_or(null(), |v| v.as_ptr()), f.as_ptr(), if args.is_empty() { null() } else { a.as_ptr() }, null(), SW_SHOWNORMAL)
-    };
-    res as isize > 32
+    shell::exec(file, args, verb, None)
 }
 
 fn launch_setting(i: usize) {

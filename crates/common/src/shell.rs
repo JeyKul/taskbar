@@ -20,6 +20,69 @@ pub fn allow_foreground() {
     unsafe { AllowSetForegroundWindow(u32::MAX) }; // ASFW_ANY
 }
 
+/// ShellExecute right here (blocks until the launch is handed off). Needs COM on the
+/// calling thread. Used by the helper process and the fallback thread of [`exec`].
+pub fn exec_now(file: &str, args: &str, verb: Option<&str>, dir: Option<&str>) -> bool {
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+    const SEE_MASK_NOASYNC: u32 = 0x100;
+    let (f, a) = (wide(file), wide(args));
+    let v = verb.filter(|v| !v.is_empty()).map(wide);
+    let d = dir.filter(|d| !d.is_empty()).map(wide);
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_NOASYNC; // we may exit right after: finish DDE/activation first
+    sei.lpVerb = v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+    sei.lpFile = f.as_ptr();
+    sei.lpParameters = if args.is_empty() { std::ptr::null() } else { a.as_ptr() };
+    sei.lpDirectory = d.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+    sei.nShow = 1; // SW_SHOWNORMAL
+    unsafe { ShellExecuteExW(&mut sei) != 0 }
+}
+
+/// Launch `file` (program, document, shortcut, URI) without blocking the caller: the
+/// ShellExecute runs in a short-lived helper process (`tb-host --exec`), so a slow or
+/// hung launch (DDE, Store app activation, offline network path, a handler that shows
+/// UI) never freezes our taskbar/desktop/start menu, and the started program is not
+/// our child. Falls back to a worker thread when the helper is missing.
+/// Returns false only if the launch could not even be handed off.
+pub fn exec(file: &str, args: &str, verb: Option<&str>, dir: Option<&str>) -> bool {
+    allow_foreground();
+    if let Some(host) = sibling("tb-host.exe") {
+        let r = std::process::Command::new(host)
+            .args(["--exec", verb.unwrap_or(""), file, args, dir.unwrap_or("")])
+            .spawn();
+        if r.is_ok() {
+            return true;
+        }
+    }
+    let (f, a, v, d) = (file.to_string(), args.to_string(), verb.map(str::to_string), dir.map(str::to_string));
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            exec_now(&f, &a, v.as_deref(), d.as_deref());
+        })
+        .is_ok()
+}
+
+/// Entry of `tb-host --exec VERB FILE ARGS DIR` (empty strings = not given).
+pub fn exec_main(a: &[String]) -> i32 {
+    let get = |i: usize| a.get(i).map(String::as_str).unwrap_or("");
+    if get(1).is_empty() {
+        return 2;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    if exec_now(get(1), get(2), Some(get(0)), Some(get(3))) {
+        0
+    } else {
+        1
+    }
+}
+
 /// Opens a folder in tb-files (empty path = Computer); Explorer if tb-files is missing.
 pub fn open_folder(p: &Path) {
     allow_foreground();

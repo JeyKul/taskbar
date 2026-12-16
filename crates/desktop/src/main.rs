@@ -33,7 +33,7 @@ use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
 use windows_sys::Win32::UI::Controls::{ImageList_BeginDrag, ImageList_Destroy, ImageList_DragEnter, ImageList_DragLeave, ImageList_DragMove, ImageList_EndDrag, ImageList_Merge, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, LVITEMW, NMHDR, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::Shell::{
-    SHEmptyRecycleBinW, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderIDList, SHGetKnownFolderPath, ShellExecuteW, FOLDERID_ComputerFolder,
+    SHEmptyRecycleBinW, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderIDList, SHGetKnownFolderPath, FOLDERID_ComputerFolder,
     FOLDERID_Desktop, FOLDERID_PublicDesktop, FOLDERID_RecycleBinFolder, SHFILEINFOW, SHGFI_OVERLAYINDEX, SHGFI_PIDL, SHGFI_SYSICONINDEX,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -354,9 +354,8 @@ fn open_item(special: Special, path: &Path, h: HWND) {
     match special {
         Special::Computer => shell::open_folder(Path::new("")),
         Special::Recycle => {
-            shell::allow_foreground();
-            let f = wide("shell:RecycleBinFolder");
-            unsafe { ShellExecuteW(h, null(), f.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+            let _ = h;
+            shell::exec("shell:RecycleBinFolder", "", None, None);
         }
         Special::No if path.is_dir() => shell::open_folder(path),
         Special::No => {
@@ -385,9 +384,7 @@ fn popup(h: HWND, items: &[(usize, &str, bool)], x: i32, y: i32) -> usize {
 }
 
 fn exec(t: &str) {
-    shell::allow_foreground();
-    let f = wide(t);
-    unsafe { ShellExecuteW(null_mut(), null(), f.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    shell::exec(t, "", None, None);
 }
 
 fn background_menu(h: HWND, x: i32, y: i32) {
@@ -910,9 +907,11 @@ fn ipc(progman: usize) {
 fn main() {
     // Explorer is the shell (dev mode): its desktop stays; just answer the host.
     let force = std::env::args().any(|a| a == "--force");
-    if !force && unsafe { !FindWindowW(wide("Progman").as_ptr(), null()).is_null() } {
+    // (ShellAppRuntime's hidden Progman does not count.)
+    if !force && common::apphost::explorer_has("Progman") {
         common::child::run_stub(Role::Desktop);
     }
+    common::apphost::hide_its_windows();
     common::log::init("desktop");
     let Some(_inst) = common::single_instance("desktop") else {
         std::process::exit(common::child::EXIT_DUP);

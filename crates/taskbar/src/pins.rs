@@ -4,12 +4,9 @@
 //! .lnk, which honors its "Run as administrator" flag.
 
 use crate::startmenu;
-use common::wide;
 use std::path::PathBuf;
-use std::ptr::{null, null_mut};
 use std::time::SystemTime;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 pub struct Pin {
     pub path: PathBuf,
@@ -77,9 +74,7 @@ pub fn free(pins: &mut Vec<Pin>) {
 
 /// `verb`: None = default (honors the link's own run-as flag), Some("runas") = elevate.
 pub fn launch(p: &Pin, verb: Option<&str>) {
-    let f = wide(&p.path.to_string_lossy());
-    let v = verb.map(wide);
-    unsafe { ShellExecuteW(null_mut(), v.as_ref().map_or(null(), |v| v.as_ptr()), f.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    common::shell::exec(&p.path.to_string_lossy(), "", verb, None);
 }
 
 /// Unpin = remove the shortcut from the pinned folder (only that .lnk).

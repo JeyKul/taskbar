@@ -25,15 +25,15 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{
-    SHAppBarMessage, ShellExecuteW, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA,
+    SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyMenu,
-    DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW, GetMessageW, GetSystemMetrics, IsIconic, KillTimer,
+    DestroyWindow, DispatchMessageW, DrawIconEx, GetMessageW, GetSystemMetrics, IsIconic, KillTimer,
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW,
     SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage,
     DI_NORMAL, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN,
-    SPIF_SENDCHANGE, SPI_SETWORKAREA, SWP_NOACTIVATE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    SPIF_SENDCHANGE, SPI_SETWORKAREA, SWP_NOACTIVATE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE,
@@ -298,7 +298,7 @@ pub fn create() -> Option<HWND> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
         // explorer's bar present = dev mode: own class name, dock at top beside it.
-        let shell = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null()).is_null();
+        let shell = !common::apphost::explorer_has("Shell_TrayWnd");
         let class = wide(if shell { "Shell_TrayWnd" } else { "Tb_TrayWnd" });
         let inst = GetModuleHandleW(null());
         let wc = WNDCLASSEXW {
@@ -743,9 +743,7 @@ pub(crate) fn activate(t: HWND, is_active: bool) {
 }
 
 fn shell_open(target: &str) {
-    let f = wide(target);
-    let op = wide("open");
-    unsafe { ShellExecuteW(null_mut(), op.as_ptr(), f.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    shell::exec(target, "", Some("open"), None);
 }
 
 /// Popup anchored at the bar edge; returns the chosen id (0 = none).
@@ -1192,6 +1190,16 @@ fn hide_minimized() {
             mm.arrange |= ARW_HIDE;
             SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cb_size, &mut mm as *mut _ as *mut c_void, 0);
         }
+        // Windows minimized before this took effect still sit above the bar: move them
+        // where ARW_HIDE puts minimized windows (restoring uses their saved placement).
+        unsafe extern "system" fn park(h: HWND, _: LPARAM) -> i32 {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SWP_NOSIZE, SWP_NOZORDER};
+            if IsIconic(h) != 0 && IsWindowVisible(h) != 0 {
+                SetWindowPos(h, null_mut(), -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            1
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(Some(park), 0);
     }
 }
 

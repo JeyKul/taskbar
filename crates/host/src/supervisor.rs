@@ -97,6 +97,9 @@ pub fn run(shell: bool, no_children: bool) -> io::Result<()> {
         fallback: false,
     };
     slog!("host up shell={shell} session={}", common::session_id());
+    if shell && !no_children {
+        win::start_app_runtime();
+    }
     if !no_children {
         s.spawn(Role::Desktop, false);
         s.spawn(Role::Taskbar, false);

@@ -29,7 +29,58 @@ pub fn safe_mode() -> bool {
     unsafe { GetSystemMetrics(SM_CLEANBOOT) != 0 }
 }
 
+/// Start ShellAppRuntime (Store app host) while nobody owns the shell window yet, so
+/// packaged apps can activate. See common::apphost.
+pub fn start_app_runtime() {
+    use common::apphost::{self, EXE};
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let exe = Path::new(&windir).join(r"System32\ShellAppRuntime.exe");
+    if !exe.is_file() {
+        return;
+    }
+    match apphost::shell_window_owner() {
+        Some(o) if o == EXE => {
+            apphost::hide_its_windows();
+            return;
+        }
+        Some(o) => {
+            common::slog!("shell window owned by {o}: ShellAppRuntime not started");
+            return;
+        }
+        None => {}
+    }
+    apphost::mark_run_done();
+    if let Err(e) = Command::new(&exe).spawn() {
+        common::slog!("ShellAppRuntime: {e}");
+        return;
+    }
+    // One-shot wait at startup (it owns the shell window within ~100 ms).
+    let t = std::time::Instant::now();
+    while t.elapsed() < std::time::Duration::from_secs(5) {
+        if apphost::shell_window_owner().as_deref() == Some(EXE) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    apphost::hide_its_windows();
+    common::slog!("ShellAppRuntime: owner={:?} after {} ms", apphost::shell_window_owner(), t.elapsed().as_millis());
+}
+
+/// Explorer will not become the shell while ShellAppRuntime owns the shell window.
+pub fn stop_app_runtime() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    if common::apphost::shell_window_owner().as_deref() != Some(common::apphost::EXE) {
+        return;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), &mut pid) };
+    if pid != 0 {
+        terminate(pid);
+    }
+}
+
 pub fn spawn_explorer() {
+    stop_app_runtime();
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     if let Err(e) = Command::new(format!(r"{windir}\explorer.exe")).spawn() {
         common::slog!("explorer fallback failed: {e}");

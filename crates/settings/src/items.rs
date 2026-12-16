@@ -3,7 +3,8 @@
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Modern,  // ms-settings: URI
-    Classic, // control.exe argument (/name X or file.cpl[,@n])
+    Classic, // control.exe argument: file.cpl[,@n] applets only (they run without Explorer;
+             // /name pages open inside Explorer, so those map to Settings pages instead)
     Console, // .msc or other program
 }
 
@@ -43,18 +44,18 @@ pub static ITEMS: &[Item] = &[
     // System and Security
     c("System and Security", "System (advanced: performance, env vars)", "sysdm.cpl", "computer name environment variables performance virtual memory startup recovery"),
     m("System and Security", "About this PC", "ms-settings:about", "system info rename pc specs"),
-    c("System and Security", "Security and Maintenance", "/name Microsoft.ActionCenter", "action center messages troubleshoot"),
+    m("System and Security", "Security and Maintenance", "ms-settings:troubleshoot", "action center messages troubleshoot"),
     m("System and Security", "Windows Security", "windowsdefender:", "defender antivirus virus firewall protection"),
-    c("System and Security", "Windows Defender Firewall", "firewall.cpl", "firewall allow app port"),
+    m("System and Security", "Windows Defender Firewall", "windowsdefender://network/", "firewall allow app port"),
     m("System and Security", "Windows Update", "ms-settings:windowsupdate", "updates patch"),
-    c("System and Security", "Power Options", "powercfg.cpl", "power plan sleep battery lid"),
+    m("System and Security", "Power Options", "ms-settings:powersleep", "power plan sleep battery lid"),
     m("System and Security", "Power & battery", "ms-settings:powersleep", "sleep screen timeout energy"),
-    c("System and Security", "File History", "/name Microsoft.FileHistory", "backup restore"),
-    c("System and Security", "Backup and Restore (Windows 7)", "/name Microsoft.BackupAndRestoreCenter", "backup image"),
-    c("System and Security", "BitLocker Drive Encryption", "/name Microsoft.BitLockerDriveEncryption", "encrypt drive"),
-    c("System and Security", "Storage Spaces", "/name Microsoft.StorageSpaces", "pool raid"),
+    m("System and Security", "File History", "ms-settings:backup", "backup restore"),
+    m("System and Security", "Backup", "ms-settings:backup", "backup image"),
+    m("System and Security", "Device encryption (BitLocker)", "ms-settings:deviceencryption", "encrypt drive"),
+    m("System and Security", "Disks & volumes (Storage Spaces)", "ms-settings:disksandvolumes", "pool raid"),
     m("System and Security", "Storage", "ms-settings:storagesense", "disk space cleanup storage sense"),
-    c("System and Security", "Recovery", "/name Microsoft.Recovery", "restore point reset"),
+    x("System and Security", "System Restore", "rstrui.exe", "restore point reset"),
     m("System and Security", "Recovery (reset this PC)", "ms-settings:recovery", "reset advanced startup"),
     m("System and Security", "Activation", "ms-settings:activation", "product key license"),
     m("System and Security", "Remote Desktop", "ms-settings:remotedesktop", "rdp remote"),
@@ -64,8 +65,8 @@ pub static ITEMS: &[Item] = &[
     m("System and Security", "Clipboard", "ms-settings:clipboard", "history copy paste"),
     m("System and Security", "Privacy & security", "ms-settings:privacy", "permissions camera microphone location"),
     // Network and Internet
-    c("Network and Internet", "Network and Sharing Center", "/name Microsoft.NetworkAndSharingCenter", "network sharing"),
-    c("Network and Internet", "Network Connections (adapters)", "ncpa.cpl", "adapter ip dns ethernet ipv4"),
+    m("Network and Internet", "Network and Sharing Center", "ms-settings:network-advancedsettings", "network sharing"),
+    m("Network and Internet", "Network Connections (adapters)", "ms-settings:network-advancedsettings", "adapter ip dns ethernet ipv4"),
     m("Network and Internet", "Network & internet", "ms-settings:network", "status"),
     m("Network and Internet", "Wi-Fi", "ms-settings:network-wifi", "wireless wlan"),
     m("Network and Internet", "Ethernet", "ms-settings:network-ethernet", "lan cable"),
@@ -75,7 +76,7 @@ pub static ITEMS: &[Item] = &[
     c("Network and Internet", "Internet Options", "inetcpl.cpl", "internet explorer certificates proxy"),
     m("Network and Internet", "Advanced network settings", "ms-settings:network-advancedsettings", "reset adapters"),
     // Hardware and Sound
-    c("Hardware and Sound", "Devices and Printers", "/name Microsoft.DevicesAndPrinters", "printer device"),
+    m("Hardware and Sound", "Devices and Printers", "ms-settings:devices", "printer device"),
     m("Hardware and Sound", "Bluetooth & devices", "ms-settings:bluetooth", "bluetooth pair"),
     m("Hardware and Sound", "Printers & scanners", "ms-settings:printers", "printer scanner"),
     c("Hardware and Sound", "Sound (playback/recording devices)", "mmsys.cpl", "audio speakers microphone volume"),
@@ -84,25 +85,25 @@ pub static ITEMS: &[Item] = &[
     m("Hardware and Sound", "Mouse settings", "ms-settings:mousetouchpad", "pointer speed scroll"),
     c("Hardware and Sound", "Keyboard", "main.cpl @1", "repeat delay cursor blink"),
     m("Hardware and Sound", "Display", "ms-settings:display", "resolution scale monitor brightness night light hdr"),
-    c("Hardware and Sound", "AutoPlay", "/name Microsoft.AutoPlay", "removable media"),
+    m("Hardware and Sound", "AutoPlay", "ms-settings:autoplay", "removable media"),
     c("Hardware and Sound", "Game Controllers", "joy.cpl", "gamepad joystick"),
     x("Hardware and Sound", "Device Manager", "devmgmt.msc", "drivers hardware"),
-    c("Hardware and Sound", "Color Management", "/name Microsoft.ColorManagement", "icc profile"),
+    x("Hardware and Sound", "Color Management", "colorcpl.exe", "icc profile"),
     m("Hardware and Sound", "Pen & Windows Ink", "ms-settings:pen", "stylus"),
     // Programs
-    c("Programs", "Programs and Features", "appwiz.cpl", "uninstall programs"),
+    m("Programs", "Programs and Features", "ms-settings:appsfeatures", "uninstall programs"),
     m("Programs", "Installed apps", "ms-settings:appsfeatures", "uninstall apps"),
     m("Programs", "Default apps", "ms-settings:defaultapps", "file association open with browser"),
     m("Programs", "Optional features", "ms-settings:optionalfeatures", "capabilities"),
-    c("Programs", "Turn Windows features on or off", "/name Microsoft.ProgramsAndFeatures /page ::{D450A8A1-9568-45C7-9C0E-B4F9FB4537BD}", "hyper-v wsl features"),
+    x("Programs", "Turn Windows features on or off", "optionalfeatures.exe", "hyper-v wsl features"),
     m("Programs", "Startup apps", "ms-settings:startupapps", "autostart login"),
     // User Accounts
-    c("User Accounts", "User Accounts", "/name Microsoft.UserAccounts", "account password uac"),
+    m("User Accounts", "User Accounts", "ms-settings:accounts", "account password uac"),
     x("User Accounts", "Advanced user accounts (netplwiz)", "netplwiz", "autologon users groups"),
     m("User Accounts", "Your info", "ms-settings:yourinfo", "account picture microsoft account"),
     m("User Accounts", "Sign-in options", "ms-settings:signinoptions", "pin password hello"),
     m("User Accounts", "Other users", "ms-settings:otherusers", "family add user"),
-    c("User Accounts", "Credential Manager", "/name Microsoft.CredentialManager", "passwords vault"),
+    x("User Accounts", "Credential Manager", "rundll32.exe keymgr.dll,KRShowKeyMgr", "passwords vault"),
     x("User Accounts", "User Account Control settings", "UserAccountControlSettings.exe", "uac prompt"),
     // Appearance and Personalization
     m("Appearance and Personalization", "Personalization", "ms-settings:personalization", "theme"),
@@ -111,8 +112,8 @@ pub static ITEMS: &[Item] = &[
     m("Appearance and Personalization", "Themes", "ms-settings:themes", "theme desktop icons"),
     m("Appearance and Personalization", "Lock screen", "ms-settings:lockscreen", "lock"),
     m("Appearance and Personalization", "Taskbar (Windows)", "ms-settings:taskbar", "tray"),
-    c("Appearance and Personalization", "File Explorer Options", "/name Microsoft.FolderOptions", "folder options hidden files extensions"),
-    c("Appearance and Personalization", "Fonts", "/name Microsoft.Fonts", "font install"),
+    x("Appearance and Personalization", "File Explorer Options", "rundll32.exe shell32.dll,Options_RunDLL 0", "folder options hidden files extensions"),
+    m("Appearance and Personalization", "Fonts", "ms-settings:fonts", "font install"),
     c("Appearance and Personalization", "Desktop icon settings", "desk.cpl,,@Web", "computer recycle bin icons"),
     x("Appearance and Personalization", "Performance options (visual effects)", "SystemPropertiesPerformance.exe", "animations shadows visual effects"),
     // Clock, Language, and Region
@@ -121,10 +122,9 @@ pub static ITEMS: &[Item] = &[
     c("Clock, Language, and Region", "Region (formats)", "intl.cpl", "format date number currency locale"),
     m("Clock, Language, and Region", "Language & region", "ms-settings:regionlanguage", "language display keyboard"),
     m("Clock, Language, and Region", "Typing", "ms-settings:typing", "autocorrect"),
-    c("Clock, Language, and Region", "Speech Recognition", "/name Microsoft.SpeechRecognition", "voice"),
+    m("Clock, Language, and Region", "Speech", "ms-settings:speech", "voice"),
     // Ease of Access
-    c("Ease of Access", "Ease of Access Center", "/name Microsoft.EaseOfAccessCenter", "accessibility"),
-    m("Ease of Access", "Accessibility", "ms-settings:easeofaccess", "accessibility"),
+    m("Ease of Access", "Accessibility", "ms-settings:easeofaccess", "accessibility ease of access center"),
     m("Ease of Access", "Text size", "ms-settings:easeofaccess-display", "bigger text"),
     m("Ease of Access", "Magnifier", "ms-settings:easeofaccess-magnifier", "zoom"),
     m("Ease of Access", "Narrator", "ms-settings:easeofaccess-narrator", "screen reader"),
@@ -132,7 +132,6 @@ pub static ITEMS: &[Item] = &[
     m("Ease of Access", "Mouse pointer and touch", "ms-settings:easeofaccess-mousepointer", "cursor size"),
     m("Ease of Access", "Keyboard (sticky keys)", "ms-settings:easeofaccess-keyboard", "sticky filter keys on-screen keyboard"),
     // Administrative Tools
-    c("Administrative Tools", "Windows Tools", "/name Microsoft.AdministrativeTools", "administrative tools"),
     x("Administrative Tools", "Computer Management", "compmgmt.msc", "management"),
     x("Administrative Tools", "Disk Management", "diskmgmt.msc", "partition format volume"),
     x("Administrative Tools", "Services", "services.msc", "service start stop"),

@@ -6,6 +6,7 @@ pub mod pipe;
 pub mod proto;
 pub mod menuicon;
 pub mod anim;
+pub mod apphost;
 pub mod search;
 pub mod shell;
 
