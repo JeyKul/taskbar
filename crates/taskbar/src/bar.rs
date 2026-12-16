@@ -69,6 +69,8 @@ const TIMER_CLOCK: usize = 1;
 const TIMER_OPTS: usize = 0x7B01;
 /// One-shot, a few seconds after start: give back pages startup touched.
 const TIMER_TRIM: usize = 7;
+/// Device changes settle: re-read Bluetooth connections once.
+const TIMER_BT: usize = 9;
 /// Hover fades (W7: quick in, slower out).
 const TIMER_ANIM: usize = 8;
 const FADE_IN_MS: f32 = 90.0;
@@ -123,6 +125,8 @@ struct State {
     link: sys::Link,
     /// A Bluetooth radio is on: show its icon left of network.
     bt: bool,
+    /// A Bluetooth device is connected: dots beside the glyph.
+    bt_conn: bool,
     pins: Vec<pins::Pin>,
     pin_stamp: pins::Stamp,
     /// Keys of tray icons the user moved to the overflow popup.
@@ -363,7 +367,8 @@ pub fn create() -> Option<HWND> {
             pin_stamp: Vec::new(),
             tray_hidden: tray::load_hidden(),
             link: sys::link(),
-            bt: sys::bt_radio(),
+            bt: common::bt::radio(),
+            bt_conn: common::bt::any_connected(),
             drag: None,
         };
         ST.with(|c| *c.borrow_mut() = Some(st));
@@ -464,6 +469,19 @@ fn dock(h: HWND) {
 }
 
 /// Fire on the next minute boundary; no per-second wakeups.
+/// Re-read Bluetooth radio and connection state. True when it changed.
+fn bt_refresh() -> bool {
+    let on = common::bt::radio();
+    let conn = on && common::bt::any_connected();
+    with(|s| {
+        let changed = s.bt != on || s.bt_conn != conn;
+        s.bt = on;
+        s.bt_conn = conn;
+        changed
+    })
+    .unwrap_or(false)
+}
+
 fn schedule_clock(h: HWND) {
     unsafe {
         let mut t: SYSTEMTIME = zeroed();
@@ -625,7 +643,7 @@ fn paint(s: &State, hdc: HDC) {
                 fill(mem, &inset(r, s.px(2)), mix(t.bg, t.hover, gl));
             }
             if k < 0 {
-                sys::draw_bt(mem, &r, gs, t.text);
+                sys::draw_bt(mem, &r, gs, t.text, s.bt_conn);
             } else if k == 0 {
                 sys::draw_link(mem, &r, gs, s.link, s.net, t.text, t.top_line);
             } else {
@@ -756,6 +774,16 @@ pub(crate) fn activate(t: HWND, is_active: bool) {
 
 fn shell_open(target: &str) {
     shell::exec(target, "", Some("open"), None);
+}
+
+/// Open a page of our Settings app (tb-settings --page <name>); Windows Settings without it.
+pub fn settings_page(page: &str) {
+    match shell::sibling("tb-settings.exe") {
+        Some(p) => {
+            shell::exec(&p.to_string_lossy(), &format!("--page {page}"), None, None);
+        }
+        None => shell_open(&format!("ms-settings:{page}")),
+    }
 }
 
 /// Popup anchored at the bar edge; returns the chosen id (0 = none).
@@ -1058,7 +1086,7 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
     if hit == Hit::Vol {
         match popup(h, &[(1, "Open Volume mixer"), (2, "Sound settings"), (0, ""), (3, "Mute / Unmute")], x) {
             1 => shell_open("sndvol.exe"),
-            2 => shell_open("ms-settings:sound"),
+            2 => settings_page("sound"),
             3 => volume::toggle_mute(),
             _ => {}
         }
@@ -1067,7 +1095,7 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
     if hit == Hit::Bt {
         match popup(h, &[(1, "Add a Bluetooth device"), (2, "Send or receive files"), (0, ""), (3, "Bluetooth settings")], x) {
             1 => shell_open("DevicePairingWizard.exe"),
-            3 => shell_open("ms-settings:bluetooth"),
+            3 => settings_page("bluetooth"),
             2 => shell_open("fsquirt.exe"),
             _ => {}
         }
@@ -1075,7 +1103,7 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
     }
     if hit == Hit::Net {
         if popup(h, &[(1, "Network settings")], x) == 1 {
-            shell_open("ms-settings:network");
+            settings_page("network");
         }
         return;
     }
@@ -1134,7 +1162,7 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
             1 => shell::open_folder(std::path::Path::new("")),
             2 => classic_menu(h),
             3 => shell_open("taskmgr.exe"),
-            4 => shell_open("ms-settings:"),
+            4 => settings_page("home"),
             5 => run_dialog(),
             _ => {}
         }
@@ -1142,7 +1170,7 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
     }
     if hit == Hit::Clock {
         match popup(h, &[(1, "Adjust date/time"), (2, "Notifications"), (0, ""), (3, "Task Manager")], x) {
-            1 => shell_open("ms-settings:dateandtime"),
+            1 => settings_page("dateandtime"),
             2 => shell_open("ms-settings:notifications"),
             3 => shell_open("taskmgr.exe"),
             _ => {}
@@ -1308,14 +1336,8 @@ fn bar_menu(h: HWND, x: i32) {
         },
         4 => show_desktop(),
         5 => shell_open("taskmgr.exe"),
-        6 => {
-            if let Some(p) = shell::sibling("tb-settings.exe") {
-                shell::exec(&p.to_string_lossy(), "--taskbar", None, None);
-            } else {
-                shell_open("ms-settings:taskbar");
-            }
-        }
-        7 => shell_open("ms-settings:personalization"),
+        6 => settings_page("taskbar"),
+        7 => settings_page("personalization"),
         _ => {}
     }
 }
@@ -1568,13 +1590,22 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(windows_sys::Win32::System::Threading::GetCurrentProcess(), usize::MAX, usize::MAX);
             return 0;
         }
+        // DBT_DEVNODES_CHANGED (a Bluetooth device (dis)connects): settle, then re-read.
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE if wp == 7 => {
+            SetTimer(h, TIMER_BT, 800, None);
+            return 1;
+        }
+        WM_TIMER if wp == TIMER_BT => {
+            KillTimer(h, TIMER_BT);
+            if bt_refresh() {
+                InvalidateRect(h, null(), 0);
+            }
+            return 0;
+        }
         WM_TIMER if wp == TIMER_CLOCK => {
             KillTimer(h, TIMER_CLOCK);
             let l = sys::link(); // Wi-Fi signal
-            let bt = sys::bt_radio();
-            if with(|s| std::mem::replace(&mut s.bt, bt) != bt).unwrap_or(false) {
-                InvalidateRect(h, null(), 0);
-            }
+            bt_refresh();
             with(|s| s.link = l);
             refresh_pins(h);
             InvalidateRect(h, null(), 0);
@@ -1648,6 +1679,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     startmenu::run_dialog(null_mut());
                 }
                 0x44 => show_desktop(),
+                0x153 => {
+                    shell::exec("ms-screenclip:", "", None, None);
+                }
                 _ => {}
             }
             return 0;

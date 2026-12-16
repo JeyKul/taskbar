@@ -293,7 +293,7 @@ unsafe fn text(dc: HDC, font: HFONT, color: u32, s: &str, mut r: RECT, flags: u3
     let w: Vec<u16> = s.encode_utf16().collect();
     SelectObject(dc, font);
     SetTextColor(dc, color);
-    DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, flags | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut r, flags | DT_SINGLELINE | DT_NOPREFIX);
 }
 
 unsafe fn fill(dc: HDC, r: RECT, c: u32) {

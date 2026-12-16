@@ -1,135 +1,97 @@
-//! tb-settings: every setting in one window, laid out like Windows 10/11 Settings.
-//! Left: search and categories. Home: PC summary card plus category tiles.
-//! Category or search: one list mixing Settings pages, Control Panel applets and tools.
-//! (Pages still open the Windows page/applet; native in-app pages come later.)
+//! tb-settings: every setting in one window, laid out like Windows 11 Settings.
+//! Left: back, search and sections. Home: PC summary plus section tiles. Sections and pages
+//! are our own native pages (cards with switches, sliders, choices); what we do not cover
+//! yet is listed under "More settings" and opens the Windows page, applet or tool.
+//! One window: a second start (`--page sound`) hands its page to the open window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod items;
-mod tbopts;
+mod pages;
 mod specs;
+mod ui;
 
 use common::wide;
-use items::{Item, Kind, ITEMS, LOOKS};
+use items::{Item, Kind, LOOKS};
+use pages::{Act, Go, Page, P};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use ui::*;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData, COPYDATASTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::UI::Controls::{
-    ImageList_Create, ImageList_ReplaceIcon, InitCommonControlsEx, SetWindowTheme, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, ILC_COLOR32,
-    INITCOMMONCONTROLSEX, LVCOLUMNW, NMHDR, NMLVDISPINFOW,
-};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::ExtractIconExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const ID_LIST: i32 = 11;
 const ID_SEARCH: i32 = 12;
 const EN_CHANGE: u32 = 0x300;
 const EM_SETCUEBANNER: u32 = 0x1501;
-const LVM_SETIMAGELIST: u32 = 0x1003;
-const LVM_GETNEXTITEM: u32 = 0x100C;
-const LVM_SETITEMCOUNT: u32 = 0x102F;
-const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
-const LVM_INSERTCOLUMNW: u32 = 0x1061;
-const LVM_SETBKCOLOR: u32 = 0x1001;
-const LVM_SETTEXTBKCOLOR: u32 = 0x1026;
-const LVN_GETDISPINFOW: i32 = -177;
-const LVN_ITEMACTIVATE: i32 = -114;
-const LVS_REPORT: u32 = 1;
-const LVS_SINGLESEL: u32 = 4;
-const LVS_SHOWSELALWAYS: u32 = 8;
-const LVS_OWNERDATA: u32 = 0x1000;
-const LVIF_TEXT: u32 = 1;
-const LVIF_IMAGE: u32 = 2;
-const LVNI_SELECTED: isize = 2;
 const WM_MOUSELEAVE: u32 = 0x2A3;
+const WM_POKE: u32 = WM_APP + 1;
+const TIMER_TICK: usize = 1;
+const CLASS: &str = "TbSettings";
 
-const fn rgb(c: u32) -> u32 {
-    ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
-}
-const BG: u32 = rgb(0xF3F3F3);
-const CARD: u32 = rgb(0xFFFFFF);
-const CARD_HOT: u32 = rgb(0xF9F9F9);
-const BORDER: u32 = rgb(0xE5E5E5);
-const NAV_HOT: u32 = rgb(0xEAEAEA);
-const NAV_SEL: u32 = rgb(0xE5E5E5);
-const ACCENT: u32 = rgb(0x0067C0);
-const TEXT: u32 = rgb(0x1A1A1A);
-const TEXT2: u32 = rgb(0x5F5F5F);
-
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     None,
     Nav(usize), // 0 = Home, n = LOOKS[n-1]
     Tile(usize),
     Copy,
     Rename,
-}
-
-struct Fonts {
-    body: HFONT,
-    small: HFONT,
-    sub: HFONT,
-    head: HFONT,
-    title: HFONT,
-    glyph: HFONT,
-    glyph_big: HFONT,
+    Back,
+    Crumb,
+    Row(usize, Part),
 }
 
 struct App {
     h: HWND,
-    list: HWND,
     search: HWND,
     f: Fonts,
     dpi: u32,
-    page: usize, // 0 = Home, n = LOOKS[n-1]
-    view: Vec<usize>,
+    page: P,
+    cur: Box<dyn Page>,
+    rows: Vec<Row>,
+    /// Row tops (content coordinates, before scrolling) and heights.
+    tops: Vec<i32>,
+    hs: Vec<i32>,
+    back: Vec<P>,
     hot: Hit,
     tracking: bool,
     scroll: i32,
+    /// Row whose slider is being dragged.
+    drag: Option<usize>,
     specs: specs::Specs,
     white: HBRUSH,
+    ticking: bool,
 }
 
 static mut APP: Option<App> = None;
 static mut READY: bool = false;
+static mut MAIN: HWND = null_mut();
 
 #[allow(static_mut_refs)]
 fn app() -> &'static mut App {
     unsafe { APP.as_mut().unwrap() }
 }
 
-fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
-    RECT { left: l, top: t, right: rr, bottom: b }
-}
-fn inside(rc: &RECT, x: i32, y: i32) -> bool {
-    x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
-}
-
-fn font(dpi: u32, px: i32, weight: i32, face: &str) -> HFONT {
-    let f = wide(face);
-    unsafe { CreateFontW(-(px * dpi as i32 / 96), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr()) }
-}
-
-fn fonts(dpi: u32) -> Fonts {
-    let ui = "Segoe UI Variable Text";
-    Fonts {
-        body: font(dpi, 14, 400, ui),
-        small: font(dpi, 12, 400, ui),
-        sub: font(dpi, 14, 600, ui),
-        head: font(dpi, 20, 600, "Segoe UI Variable Display"),
-        title: font(dpi, 28, 600, "Segoe UI Variable Display"),
-        glyph: font(dpi, 16, 400, "Segoe Fluent Icons"),
-        glyph_big: font(dpi, 24, 400, "Segoe Fluent Icons"),
+/// Ask the window to rebuild the current page (from any thread).
+pub fn poke() {
+    unsafe {
+        if !MAIN.is_null() {
+            PostMessageW(MAIN, WM_POKE, 0, 0);
+        }
     }
 }
 
 impl App {
+    fn px(&self) -> Px {
+        Px(self.dpi)
+    }
     fn s(&self, v: i32) -> i32 {
         v * self.dpi as i32 / 96
     }
@@ -141,11 +103,11 @@ impl App {
     fn nav_w(&self) -> i32 {
         self.s(290)
     }
-    fn searching(&self) -> bool {
-        !get_text(self.search).trim().is_empty()
-    }
     fn home(&self) -> bool {
-        self.page == 0 && !self.searching()
+        self.page == P::Home
+    }
+    fn back_rect(&self) -> RECT {
+        r(self.s(8), self.s(10), self.s(44), self.s(46))
     }
     fn search_rect(&self) -> RECT {
         r(self.s(16), self.s(56), self.nav_w() - self.s(16), self.s(90))
@@ -156,11 +118,24 @@ impl App {
     }
     fn content_x(&self) -> (i32, i32) {
         let (cw, _) = self.client();
-        (self.nav_w() + self.s(16), (cw - self.s(32)).max(self.nav_w() + self.s(200)))
+        let x0 = self.nav_w() + self.s(16);
+        let x1 = (cw - self.s(32)).max(x0 + self.s(200));
+        (x0, x1.min(x0 + self.s(1000)))
     }
     fn body_top(&self) -> i32 {
         self.s(76)
     }
+    /// Section shown as selected in the nav.
+    fn nav_sel(&self) -> Option<usize> {
+        match self.page {
+            P::Home => Some(0),
+            P::Search => None,
+            P::Cat(i) => Some(i + 1),
+            p => pages::meta_of(p).map(|m| m.cat + 1),
+        }
+    }
+
+    // ---- Home layout
     fn card(&self) -> RECT {
         let (x0, x1) = self.content_x();
         let y = self.body_top() - self.scroll;
@@ -180,7 +155,7 @@ impl App {
     }
     fn cols(&self) -> i32 {
         let (x0, x1) = self.content_x();
-        ((x1 - x0 + self.s(8)) / (self.s(300) + self.s(8))).clamp(1, 4)
+        ((x1 - x0 + self.s(8)) / (self.s(300) + self.s(8))).clamp(1, 3)
     }
     fn tile(&self, i: usize) -> RECT {
         let (x0, x1) = self.content_x();
@@ -193,172 +168,297 @@ impl App {
         let y = self.tiles_top() + row * (h + gap);
         r(x, y, x + w, y + h)
     }
-    fn content_h(&self) -> i32 {
-        self.tile(LOOKS.len() - 1).bottom + self.scroll + self.s(24)
-    }
 
-    fn hit(&self, x: i32, y: i32) -> Hit {
-        for i in 0..=LOOKS.len() {
-            if inside(&self.nav_rect(i), x, y) {
-                return Hit::Nav(i);
-            }
-        }
-        if !self.home() || x < self.nav_w() {
-            return Hit::None;
-        }
-        if inside(&self.btn(Hit::Copy), x, y) {
-            return Hit::Copy;
-        }
-        if inside(&self.btn(Hit::Rename), x, y) {
-            return Hit::Rename;
-        }
-        for i in 0..LOOKS.len() {
-            if inside(&self.tile(i), x, y) {
-                return Hit::Tile(i);
-            }
-        }
-        Hit::None
-    }
-
-    fn layout(&mut self) {
-        let (_, ch) = self.client();
+    // ---- page layout
+    fn row_rect(&self, i: usize) -> RECT {
         let (x0, x1) = self.content_x();
+        let y = self.body_top() - self.scroll + self.tops[i];
+        r(x0, y, x1, y + self.hs[i])
+    }
+    fn content_h(&self) -> i32 {
+        if self.home() {
+            self.tile(LOOKS.len() - 1).bottom + self.scroll + self.s(24)
+        } else {
+            self.body_top() + self.tops.last().copied().unwrap_or(0) + self.hs.last().copied().unwrap_or(0) + self.s(24)
+        }
+    }
+    fn layout(&mut self) {
         let sr = self.search_rect();
-        unsafe {
-            MoveWindow(self.search, sr.left + self.s(12), sr.top + self.s(8), sr.right - sr.left - self.s(44), sr.bottom - sr.top - self.s(14), 1);
-            MoveWindow(self.list, x0, self.body_top(), x1 - x0, ch - self.body_top() - self.s(16), 1);
-            ShowWindow(self.list, if self.home() { SW_HIDE } else { SW_SHOW });
+        unsafe { MoveWindow(self.search, sr.left + self.s(12), sr.top + self.s(8), sr.right - sr.left - self.s(44), sr.bottom - sr.top - self.s(14), 1) };
+        let (x0, x1) = self.content_x();
+        let dc = unsafe { GetDC(self.h) };
+        self.hs = ui::heights(dc, &self.f, self.px(), &self.rows, x1 - x0);
+        unsafe { ReleaseDC(self.h, dc) };
+        self.tops.clear();
+        let mut y = 0;
+        for (i, row) in self.rows.iter().enumerate() {
+            self.tops.push(y);
+            y += self.hs[i];
+            if matches!(row, Row::Card(_)) {
+                y += self.s(GAP);
+            }
         }
         self.clamp_scroll();
     }
-
     fn clamp_scroll(&mut self) {
         let (_, ch) = self.client();
         let max = (self.content_h() - ch).max(0);
         self.scroll = self.scroll.clamp(0, max);
     }
 
-    fn set_page(&mut self, p: usize) {
-        self.page = p;
-        if p != 0 || self.searching() {
-            unsafe { SetWindowTextW(self.search, wide("").as_ptr()) };
-        }
-        self.scroll = 0;
-        self.filter();
-    }
-
-    fn filter(&mut self) {
-        let q = get_text(self.search).to_lowercase();
-        let words: Vec<&str> = q.split_whitespace().collect();
-        let cat = if self.page == 0 { None } else { Some(LOOKS[self.page - 1].cat) };
-        self.view = (0..ITEMS.len())
-            .filter(|&i| {
-                let it = &ITEMS[i];
-                if words.is_empty() {
-                    return cat.is_some_and(|c| it.cat == c);
-                }
-                words.iter().all(|w| {
-                    it.name.to_lowercase().contains(w) || it.words.contains(w) || it.target.to_lowercase().contains(w) || it.cat.to_lowercase().contains(w)
-                })
-            })
-            .collect();
-        self.view.sort_by_key(|&i| ITEMS[i].name.to_lowercase());
-        unsafe {
-            SendMessageW(self.list, LVM_SETITEMCOUNT, self.view.len(), 0);
-            InvalidateRect(self.list, null(), 1);
-        }
+    /// Rebuild the current page's rows.
+    fn refresh(&mut self) {
+        self.rows = self.cur.rows();
         self.layout();
         unsafe { InvalidateRect(self.h, null(), 0) };
     }
 
-    fn copy_specs(&self) {
-        let t: Vec<u16> = self.specs.text().encode_utf16().chain(Some(0)).collect();
+    fn open(&mut self, p: P, push: bool) {
+        if push && p != self.page && self.page != P::Search {
+            self.back.push(self.page);
+            if self.back.len() > 50 {
+                self.back.remove(0);
+            }
+        }
+        if p != P::Search && !get_text(self.search).is_empty() {
+            self.page = p; // keeps EN_CHANGE from reopening Search
+            unsafe { SetWindowTextW(self.search, wide("").as_ptr()) };
+        }
+        self.page = p;
+        self.cur = pages::make(p, get_text(self.search).trim());
+        self.scroll = 0;
+        self.drag = None;
+        self.hot = Hit::None;
+        let tick = self.cur.ticks();
         unsafe {
-            if OpenClipboard(self.h) == 0 {
-                return;
+            if tick && !self.ticking {
+                SetTimer(self.h, TIMER_TICK, 1000, None);
+            } else if !tick && self.ticking {
+                KillTimer(self.h, TIMER_TICK);
             }
-            EmptyClipboard();
-            let g = GlobalAlloc(GMEM_MOVEABLE, t.len() * 2);
-            if !g.is_null() {
-                let p = GlobalLock(g) as *mut u16;
-                std::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
-                GlobalUnlock(g);
-                SetClipboardData(13 /* CF_UNICODETEXT */, g as _);
-            }
-            CloseClipboard();
+        }
+        self.ticking = tick;
+        self.refresh();
+    }
+
+    fn go_back(&mut self) {
+        if let Some(p) = self.back.pop() {
+            self.open(p, false);
         }
     }
 
-    fn click(&mut self, h: Hit) {
-        match h {
-            Hit::Nav(i) => self.set_page(i),
-            Hit::Tile(i) => self.set_page(i + 1),
-            Hit::Copy => self.copy_specs(),
+    fn hit(&self, x: i32, y: i32) -> Hit {
+        if !self.back.is_empty() && inside(&self.back_rect(), x, y) {
+            return Hit::Back;
+        }
+        for i in 0..=LOOKS.len() {
+            if inside(&self.nav_rect(i), x, y) {
+                return Hit::Nav(i);
+            }
+        }
+        if x < self.nav_w() {
+            return Hit::None;
+        }
+        if self.home() {
+            if inside(&self.btn(Hit::Copy), x, y) {
+                return Hit::Copy;
+            }
+            if inside(&self.btn(Hit::Rename), x, y) {
+                return Hit::Rename;
+            }
+            for i in 0..LOOKS.len() {
+                if inside(&self.tile(i), x, y) {
+                    return Hit::Tile(i);
+                }
+            }
+            return Hit::None;
+        }
+        if y < self.body_top() {
+            if let Some(m) = pages::meta_of(self.page) {
+                let (x0, _) = self.content_x();
+                let dc = unsafe { GetDC(self.h) };
+                let w = text_w(dc, self.f.title, LOOKS[m.cat].label);
+                unsafe { ReleaseDC(self.h, dc) };
+                if x >= x0 && x < x0 + w && y >= self.s(16) && y < self.s(64) {
+                    return Hit::Crumb;
+                }
+            }
+            return Hit::None;
+        }
+        let dc = unsafe { GetDC(self.h) };
+        let mut out = Hit::None;
+        for (i, row) in self.rows.iter().enumerate() {
+            let rc = self.row_rect(i);
+            if rc.top > y {
+                break;
+            }
+            if let Row::Card(c) = row {
+                if let Some(p) = ui::hit(dc, &self.f, self.px(), c, &rc, x, y) {
+                    out = Hit::Row(i, p);
+                    break;
+                }
+            }
+        }
+        unsafe { ReleaseDC(self.h, dc) };
+        out
+    }
+
+    fn result(&mut self, g: Go) {
+        match g {
+            Go::None => {}
+            Go::Refresh => self.refresh(),
+            Go::Open(p) => self.open(p, true),
+        }
+    }
+
+    fn click(&mut self, hit: Hit) {
+        match hit {
+            Hit::Back => self.go_back(),
+            Hit::Nav(0) => self.open(P::Home, true),
+            Hit::Nav(i) => self.open(P::Cat(i - 1), true),
+            Hit::Tile(i) => self.open(P::Cat(i), true),
+            Hit::Crumb => {
+                if let Some(m) = pages::meta_of(self.page) {
+                    self.open(P::Cat(m.cat), true);
+                }
+            }
+            Hit::Copy => {
+                copy_text(self.h, &self.specs.text());
+            }
             Hit::Rename => launch(self.h, &Item { cat: "", name: "Rename this PC", kind: Kind::Console, target: "SystemPropertiesComputerName.exe", words: "" }),
+            Hit::Row(i, part) => {
+                let Some(Row::Card(c)) = self.rows.get(i) else { return };
+                let id = c.id;
+                let act = match (&c.ctl, part) {
+                    (Ctl::Toggle(on), _) => Act::Toggle(!on),
+                    (Ctl::Choice(opts, sel), _) => {
+                        let rc = ui::choice_rect(self.px(), &self.row_rect(i));
+                        match choose(self.h, opts, *sel, &rc) {
+                            Some(k) => Act::Choose(k),
+                            None => return,
+                        }
+                    }
+                    (Ctl::Slider(..), Part::Ctl) => return,
+                    (_, Part::Ctl2) => Act::Click2,
+                    _ => Act::Click,
+                };
+                let g = self.cur.act(id, act, self.h);
+                self.result(g);
+            }
             Hit::None => {}
         }
     }
 
-    // ---- painting ----
+    fn slide(&mut self, i: usize, x: i32, done: bool) {
+        let Some(Row::Card(c)) = self.rows.get(i) else { return };
+        let v = ui::slider_value(self.px(), &self.row_rect(i), x);
+        let id = c.id;
+        let g = self.cur.act(id, Act::Slide(v, done), self.h);
+        match g {
+            Go::None => self.refresh(),
+            g => self.result(g),
+        }
+    }
+
+    // ---- painting
     fn paint(&self, dc: HDC, cw: i32, ch: i32) {
         fill(dc, r(0, 0, cw, ch), BG);
         unsafe { SetBkMode(dc, TRANSPARENT as _) };
         let f = &self.f;
-        let one = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+        let px = self.px();
 
-        // Nav: title, search box, entries.
-        text(dc, f.glyph, ACCENT, "\u{E713}", r(self.s(20), self.s(14), self.s(48), self.s(42)), one);
-        text(dc, f.sub, TEXT, "Settings", r(self.s(50), self.s(14), self.nav_w(), self.s(42)), one);
+        // Nav: back, title, search box, sections.
+        let mut tx = self.s(20);
+        if !self.back.is_empty() {
+            let b = self.back_rect();
+            if self.hot == Hit::Back {
+                round(dc, b, self.s(4), NAV_HOT, NAV_HOT);
+            }
+            text(dc, f.glyph, TEXT, "\u{E72B}", b, ONE | DT_CENTER);
+            tx = b.right + self.s(6);
+        }
+        text(dc, f.glyph, ACCENT, "\u{E713}", r(tx, self.s(14), tx + self.s(28), self.s(42)), ONE);
+        text(dc, f.sub, TEXT, "Settings", r(tx + self.s(30), self.s(14), self.nav_w(), self.s(42)), ONE);
         let sr = self.search_rect();
-        round(dc, sr, self.s(4), CARD, BORDER);
+        round(dc, sr, self.s(4), WHITE, BORDER);
         fill(dc, r(sr.left + self.s(1), sr.bottom - self.s(2), sr.right - self.s(1), sr.bottom - self.s(1)), if unsafe { GetFocus() } == self.search { ACCENT } else { rgb(0x868686) });
-        text(dc, f.glyph, TEXT2, "\u{E721}", r(sr.right - self.s(30), sr.top, sr.right - self.s(8), sr.bottom), one);
+        text(dc, f.glyph, TEXT2, "\u{E721}", r(sr.right - self.s(30), sr.top, sr.right - self.s(8), sr.bottom), ONE);
+        let sel = self.nav_sel();
         for i in 0..=LOOKS.len() {
             let rc = self.nav_rect(i);
-            let sel = i == self.page && !self.searching();
-            if sel || self.hot == Hit::Nav(i) {
-                round(dc, rc, self.s(4), if sel { NAV_SEL } else { NAV_HOT }, if sel { NAV_SEL } else { NAV_HOT });
+            let on = sel == Some(i);
+            if on || self.hot == Hit::Nav(i) {
+                let c = if on { NAV_SEL } else { NAV_HOT };
+                round(dc, rc, self.s(4), c, c);
             }
-            if sel {
+            if on {
                 let m = (rc.top + rc.bottom) / 2;
                 round(dc, r(rc.left, m - self.s(8), rc.left + self.s(3), m + self.s(8)), self.s(1), ACCENT, ACCENT);
             }
             let (g, label) = if i == 0 { ('\u{E80F}', "Home") } else { (LOOKS[i - 1].glyph, LOOKS[i - 1].label) };
-            text(dc, f.glyph, TEXT, &g.to_string(), r(rc.left + self.s(14), rc.top, rc.left + self.s(40), rc.bottom), one);
-            text(dc, f.body, TEXT, label, r(rc.left + self.s(48), rc.top, rc.right, rc.bottom), one);
+            text(dc, f.glyph, TEXT, &g.to_string(), r(rc.left + self.s(14), rc.top, rc.left + self.s(40), rc.bottom), ONE);
+            text(dc, f.body, TEXT, label, r(rc.left + self.s(48), rc.top, rc.right, rc.bottom), ONE);
         }
 
-        // Content title.
         let (x0, x1) = self.content_x();
-        let title = if self.searching() {
-            format!("Results for \u{201C}{}\u{201D}", get_text(self.search).trim())
-        } else if self.page == 0 {
-            "Home".to_string()
-        } else {
-            LOOKS[self.page - 1].label.to_string()
-        };
-        if !self.home() {
-            text(dc, f.title, TEXT, &title, r(x0, self.s(16), x1, self.s(64)), one);
+        unsafe { IntersectClipRect(dc, self.nav_w(), 0, cw, ch) };
+        if self.home() {
+            self.paint_home(dc, x0, x1);
             return;
         }
 
-        unsafe { IntersectClipRect(dc, self.nav_w(), 0, cw, ch) };
-        let tt = self.s(16) - self.scroll;
-        text(dc, f.title, TEXT, &title, r(x0, tt, x1, tt + self.s(48)), one);
+        // Title (breadcrumb for pages inside a section).
+        let ty = r(x0, self.s(16), x1, self.s(64));
+        match self.page {
+            P::Search => text(dc, f.title, TEXT, &format!("Results for \u{201C}{}\u{201D}", get_text(self.search).trim()), ty, ONE),
+            P::Cat(i) => text(dc, f.title, TEXT, LOOKS[i].label, ty, ONE),
+            p => {
+                if let Some(m) = pages::meta_of(p) {
+                    let sec = LOOKS[m.cat].label;
+                    let w = text_w(dc, f.title, sec);
+                    text(dc, f.title, if self.hot == Hit::Crumb { TEXT } else { TEXT2 }, sec, ty, ONE);
+                    let sep = r(x0 + w + self.s(8), ty.top + self.s(4), x0 + w + self.s(36), ty.bottom);
+                    text(dc, f.glyph, TEXT2, "\u{E76C}", sep, ONE | DT_CENTER);
+                    text(dc, f.title, TEXT, m.title, r(sep.right + self.s(4), ty.top, x1, ty.bottom), ONE);
+                }
+            }
+        }
 
-        // PC card.
+        // Rows, clipped below the title.
+        unsafe { IntersectClipRect(dc, self.nav_w(), self.body_top() - self.s(4), cw, ch) };
+        for (i, row) in self.rows.iter().enumerate() {
+            let rc = self.row_rect(i);
+            if rc.bottom < self.body_top() - self.s(4) {
+                continue;
+            }
+            if rc.top > ch {
+                break;
+            }
+            let hot = match self.hot {
+                Hit::Row(k, p) if k == i => Some(p),
+                _ => None,
+            };
+            let hot = if self.drag == Some(i) { Some(Part::Ctl) } else { hot };
+            ui::paint_row(dc, f, px, row, rc, hot);
+        }
+    }
+
+    fn paint_home(&self, dc: HDC, x0: i32, x1: i32) {
+        let f = &self.f;
+        let tt = self.s(16) - self.scroll;
+        text(dc, f.title, TEXT, "Home", r(x0, tt, x1, tt + self.s(48)), ONE);
         let c = self.card();
-        round(dc, c, self.s(8), CARD, BORDER);
-        text(dc, f.glyph_big, ACCENT, "\u{E7F8}", r(c.left + self.s(20), c.top + self.s(20), c.left + self.s(64), c.top + self.s(64)), one | DT_CENTER);
+        round(dc, c, self.s(8), WHITE, BORDER);
+        text(dc, f.glyph_big, ACCENT, "\u{E7F8}", r(c.left + self.s(20), c.top + self.s(20), c.left + self.s(64), c.top + self.s(64)), ONE | DT_CENTER);
         let tx = c.left + self.s(76);
         let bl = self.btn(Hit::Rename).left - self.s(8);
-        text(dc, f.head, TEXT, &self.specs.name, r(tx, c.top + self.s(18), bl, c.top + self.s(46)), one);
+        text(dc, f.head, TEXT, &self.specs.name, r(tx, c.top + self.s(18), bl, c.top + self.s(46)), ONE);
         let line2 = [self.specs.model.as_str(), self.specs.os.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  \u{00B7}  ");
-        text(dc, f.small, TEXT2, &line2, r(tx, c.top + self.s(46), bl, c.top + self.s(66)), one);
+        text(dc, f.small, TEXT2, &line2, r(tx, c.top + self.s(46), bl, c.top + self.s(66)), ONE);
         for (b, label) in [(Hit::Rename, "Rename this PC"), (Hit::Copy, "Copy specs")] {
             let rc = self.btn(b);
-            round(dc, rc, self.s(4), if self.hot == b { CARD_HOT } else { rgb(0xFBFBFB) }, BORDER);
-            text(dc, f.body, TEXT, label, rc, one | DT_CENTER);
+            round(dc, rc, self.s(4), if self.hot == b { CARD_HOT } else { CARD }, BORDER);
+            text(dc, f.body, TEXT, label, rc, ONE | DT_CENTER);
         }
         fill(dc, r(c.left + self.s(20), c.top + self.s(90), c.right - self.s(20), c.top + self.s(91)), BORDER);
         let colw = (c.right - c.left - self.s(40)) / 2;
@@ -366,23 +466,36 @@ impl App {
             let (col, row) = ((k % 2) as i32, (k / 2) as i32);
             let x = c.left + self.s(20) + col * colw;
             let y = c.top + self.s(100) + row * self.s(48);
-            text(dc, f.small, TEXT2, label, r(x, y, x + colw - self.s(16), y + self.s(18)), one);
-            text(dc, f.body, TEXT, val, r(x, y + self.s(18), x + colw - self.s(16), y + self.s(40)), one);
+            text(dc, f.small, TEXT2, label, r(x, y, x + colw - self.s(16), y + self.s(18)), ONE);
+            text(dc, f.body, TEXT, val, r(x, y + self.s(18), x + colw - self.s(16), y + self.s(40)), ONE);
         }
-
-        // Category tiles.
         let ht = self.tiles_top() - self.s(36);
-        text(dc, f.sub, TEXT, "All settings", r(x0, ht, x1, ht + self.s(28)), one);
+        text(dc, f.sub, TEXT, "All settings", r(x0, ht, x1, ht + self.s(28)), ONE);
         for (i, l) in LOOKS.iter().enumerate() {
             let rc = self.tile(i);
-            round(dc, rc, self.s(8), if self.hot == Hit::Tile(i) { CARD_HOT } else { CARD }, BORDER);
-            text(dc, f.glyph_big, ACCENT, &l.glyph.to_string(), r(rc.left + self.s(16), rc.top, rc.left + self.s(56), rc.bottom), one | DT_CENTER);
+            round(dc, rc, self.s(8), if self.hot == Hit::Tile(i) { CARD_HOT } else { WHITE }, BORDER);
+            text(dc, f.glyph_big, ACCENT, &l.glyph.to_string(), r(rc.left + self.s(16), rc.top, rc.left + self.s(56), rc.bottom), ONE | DT_CENTER);
             let lx = rc.left + self.s(68);
-            text(dc, f.sub, TEXT, l.label, r(lx, rc.top + self.s(14), rc.right - self.s(48), rc.top + self.s(36)), one);
-            text(dc, f.small, TEXT2, l.sub, r(lx, rc.top + self.s(36), rc.right - self.s(12), rc.top + self.s(56)), one);
-            text(dc, f.small, TEXT2, &items::count(l.cat).to_string(), r(rc.right - self.s(48), rc.top + self.s(14), rc.right - self.s(28), rc.top + self.s(36)), one | DT_RIGHT);
-            text(dc, f.glyph, TEXT2, "\u{E76C}", r(rc.right - self.s(28), rc.top, rc.right - self.s(8), rc.bottom), one);
+            text(dc, f.sub, TEXT, l.label, r(lx, rc.top + self.s(14), rc.right - self.s(32), rc.top + self.s(36)), ONE);
+            text(dc, f.small, TEXT2, l.sub, r(lx, rc.top + self.s(36), rc.right - self.s(12), rc.top + self.s(56)), ONE);
+            text(dc, f.glyph_small, TEXT2, "\u{E76C}", r(rc.right - self.s(28), rc.top, rc.right - self.s(8), rc.bottom), ONE);
         }
+    }
+}
+
+/// Popup list for a choice card; returns the picked index.
+fn choose(h: HWND, opts: &[String], sel: usize, rc: &RECT) -> Option<usize> {
+    unsafe {
+        let m = CreatePopupMenu();
+        for (k, o) in opts.iter().enumerate() {
+            let w = wide(o);
+            AppendMenuW(m, MF_STRING | if k == sel { MF_CHECKED } else { 0 }, k + 1, w.as_ptr());
+        }
+        let mut pt = POINT { x: rc.left, y: rc.bottom };
+        ClientToScreen(h, &mut pt);
+        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, pt.x, pt.y, 0, h, null());
+        DestroyMenu(m);
+        (r > 0).then(|| r as usize - 1)
     }
 }
 
@@ -393,67 +506,26 @@ fn get_text(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n])
 }
 
-fn fill(dc: HDC, rc: RECT, c: u32) {
+pub fn copy_text(h: HWND, s: &str) {
+    let t: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
     unsafe {
-        let b = CreateSolidBrush(c);
-        FillRect(dc, &rc, b);
-        DeleteObject(b);
-    }
-}
-fn round(dc: HDC, rc: RECT, rad: i32, f: u32, l: u32) {
-    unsafe {
-        let b = CreateSolidBrush(f);
-        let p = CreatePen(PS_SOLID, 1, l);
-        let (ob, op) = (SelectObject(dc, b), SelectObject(dc, p));
-        RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, rad * 2, rad * 2);
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(b);
-        DeleteObject(p);
-    }
-}
-fn text(dc: HDC, font: HFONT, c: u32, s: &str, mut rc: RECT, f: u32) {
-    let w: Vec<u16> = s.encode_utf16().collect();
-    unsafe {
-        let o = SelectObject(dc, font);
-        SetTextColor(dc, c);
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, f);
-        SelectObject(dc, o);
-    }
-}
-
-fn kind_label(k: Kind) -> &'static str {
-    match k {
-        Kind::Modern => "Settings",
-        Kind::Classic => "Control Panel",
-        Kind::Console => "Tool",
-    }
-}
-
-/// Our own switch: open folders in tb-files instead of Windows Explorer.
-fn toggle_files_default(h: HWND) {
-    let on = !common::assoc::is_default();
-    let ok = common::shell::sibling("tb-files.exe").is_some_and(|f| common::assoc::set_default(on, &f));
-    let msg = match (ok, on) {
-        (false, _) => "Could not change the default folder handler (tb-files.exe missing?).",
-        (true, true) => "Folders, drives and \"File Explorer\" now open in Files.\n\nRun this item again to go back to Windows Explorer.",
-        (true, false) => "Folders open in Windows Explorer again.",
-    };
-    let (m, t) = (wide(msg), wide("Default file manager"));
-    unsafe { MessageBoxW(h, m.as_ptr(), t.as_ptr(), if ok { MB_ICONINFORMATION } else { MB_ICONERROR }) };
-}
-
-fn launch(h: HWND, it: &Item) {
-    if it.target == "tb:taskbar" {
-        if let Ok(me) = std::env::current_exe() {
-            common::shell::exec(&me.to_string_lossy(), "--taskbar", None, None);
+        if OpenClipboard(h) == 0 {
+            return;
         }
-        return;
+        EmptyClipboard();
+        let g = GlobalAlloc(GMEM_MOVEABLE, t.len() * 2);
+        if !g.is_null() {
+            let p = GlobalLock(g) as *mut u16;
+            std::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
+            GlobalUnlock(g);
+            SetClipboardData(13 /* CF_UNICODETEXT */, g as _);
+        }
+        CloseClipboard();
     }
-    if it.target == "tb:files-default" {
-        toggle_files_default(h);
-        return;
-    }
+}
+
+/// Open a catalogue entry (Windows page, applet or tool).
+pub fn launch(h: HWND, it: &Item) {
     let (file, args) = match it.kind {
         Kind::Modern => (it.target.to_string(), String::new()),
         Kind::Classic => ("control.exe".to_string(), it.target.to_string()),
@@ -463,16 +535,35 @@ fn launch(h: HWND, it: &Item) {
         },
     };
     if !common::shell::exec(&file, &args, Some("open"), None) {
-        let msg = wide(&format!("Could not open \"{}\" ({} {}).", it.name, file, args));
-        let t = wide("Settings");
-        unsafe { MessageBoxW(h, msg.as_ptr(), t.as_ptr(), MB_ICONERROR) };
+        pages::msg(h, &format!("Could not open \"{}\" ({} {}).", it.name, file, args), MB_ICONERROR);
     }
 }
 
-fn open_selected(a: &App) {
-    let row = unsafe { SendMessageW(a.list, LVM_GETNEXTITEM, usize::MAX, LVNI_SELECTED) };
-    if let Some(&i) = a.view.get(row as usize) {
-        launch(a.h, &ITEMS[i]);
+/// Center a window of the given size (at 96 dpi) on the monitor under the cursor.
+fn place_on_cursor_monitor(h: HWND, w96: i32, h96: i32) {
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return;
+        }
+        let (mut dx, mut dy) = (96u32, 96u32);
+        GetDpiForMonitor(mon, 0, &mut dx, &mut dy);
+        let wa = mi.rcWork;
+        let w = (w96 * dx as i32 / 96).min(wa.right - wa.left);
+        let ht = (h96 * dx as i32 / 96).min(wa.bottom - wa.top);
+        let mut cur: RECT = zeroed();
+        GetWindowRect(h, &mut cur);
+        let same = inside(&wa, (cur.left + cur.right) / 2, (cur.top + cur.bottom) / 2);
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        if !same || w96 > 0 && cur.right - cur.left < 10 {
+            SetWindowPos(h, null_mut(), wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - ht) / 2, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 }
 
@@ -506,15 +597,18 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_MOUSEMOVE => {
+            let (x, y) = xy();
+            if let Some(i) = a.drag {
+                a.slide(i, x, false);
+                return 0;
+            }
             if !a.tracking {
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                 a.tracking = TrackMouseEvent(&mut t) != 0;
             }
-            let (x, y) = xy();
             let hot = a.hit(x, y);
             if hot != a.hot {
                 a.hot = hot;
-                SetCursor(LoadCursorW(null_mut(), if hot == Hit::None { IDC_ARROW } else { IDC_HAND }));
                 InvalidateRect(h, null(), 0);
             }
             0
@@ -525,84 +619,109 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_MOUSELEAVE => {
             a.tracking = false;
-            a.hot = Hit::None;
-            InvalidateRect(h, null(), 0);
-            0
-        }
-        WM_LBUTTONUP => {
-            let (x, y) = xy();
-            let hit = a.hit(x, y);
-            a.click(hit);
+            if a.drag.is_none() {
+                a.hot = Hit::None;
+                InvalidateRect(h, null(), 0);
+            }
             0
         }
         WM_LBUTTONDOWN => {
             let (x, y) = xy();
             if inside(&a.search_rect(), x, y) {
                 SetFocus(a.search);
+                return 0;
+            }
+            if let Hit::Row(i, Part::Ctl) = a.hit(x, y) {
+                if matches!(a.rows.get(i), Some(Row::Card(Card { ctl: Ctl::Slider(..), .. }))) {
+                    a.drag = Some(i);
+                    SetCapture(h);
+                    a.slide(i, x, false);
+                }
             }
             0
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = xy();
+            if let Some(i) = a.drag.take() {
+                ReleaseCapture();
+                a.slide(i, x, true);
+                return 0;
+            }
+            let hit = a.hit(x, y);
+            a.click(hit);
+            0
+        }
+        WM_XBUTTONUP => {
+            if (wp >> 16) & 0xFFFF == 1 {
+                a.go_back();
+            }
+            1
         }
         WM_MOUSEWHEEL => {
             let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ScreenToClient(h, &mut pt);
-            if a.home() && pt.x >= a.nav_w() {
+            if pt.x >= a.nav_w() {
                 let d = ((wp >> 16) & 0xFFFF) as i16 as i32;
-                a.scroll -= d * a.s(48) / 120;
+                a.scroll -= d * a.s(64) / 120;
                 a.clamp_scroll();
+                let hot = a.hit(pt.x, pt.y);
+                a.hot = hot;
                 InvalidateRect(h, null(), 0);
             }
             0
         }
+        WM_TIMER if wp == TIMER_TICK => {
+            if a.drag.is_none() && a.cur.tick() {
+                a.refresh();
+            }
+            0
+        }
+        WM_POKE => {
+            if a.drag.is_none() {
+                a.refresh();
+            }
+            0
+        }
+        WM_ACTIVATE => {
+            // Back in front: pick up changes made elsewhere (volume keys, other apps).
+            if wp & 0xFFFF != 0 && !a.home() && a.drag.is_none() {
+                a.refresh();
+            }
+            DefWindowProcW(h, msg, wp, lp)
+        }
+        WM_COPYDATA => {
+            let cd = &*(lp as *const COPYDATASTRUCT);
+            let n = (cd.cbData as usize / 2).min(256);
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(cd.lpData as *const u16, n));
+            place_on_cursor_monitor(h, 1120, 780);
+            a.open(pages::from_name(&s), true);
+            SetForegroundWindow(h);
+            1
+        }
         WM_COMMAND => {
             let (id, code) = ((wp & 0xFFFF) as i32, ((wp >> 16) & 0xFFFF) as u32);
             if id == ID_SEARCH && code == EN_CHANGE {
-                a.filter();
+                let q = get_text(a.search);
+                if !q.trim().is_empty() {
+                    if a.page != P::Search {
+                        a.back.push(a.page);
+                    }
+                    a.page = P::Search;
+                    a.cur = pages::make(P::Search, q.trim());
+                    a.scroll = 0;
+                    a.refresh();
+                } else if a.page == P::Search {
+                    a.go_back();
+                }
             } else if id == ID_SEARCH && (code == 0x100 || code == 0x200) {
                 InvalidateRect(h, null(), 0); // focus line under the search box
-            } else if id == 1 {
-                open_selected(a);
             }
             0
         }
         WM_CTLCOLOREDIT => {
             SetTextColor(wp as HDC, TEXT);
-            SetBkColor(wp as HDC, CARD);
+            SetBkColor(wp as HDC, WHITE);
             a.white as LRESULT
-        }
-        WM_NOTIFY => {
-            let nm = &*(lp as *const NMHDR);
-            if nm.idFrom == ID_LIST as usize {
-                match nm.code as i32 {
-                    LVN_GETDISPINFOW => {
-                        let di = &mut *(lp as *mut NMLVDISPINFOW);
-                        if let Some(&i) = a.view.get(di.item.iItem as usize) {
-                            let it = &ITEMS[i];
-                            if di.item.mask & LVIF_IMAGE != 0 {
-                                di.item.iImage = it.kind as i32;
-                            }
-                            if di.item.mask & LVIF_TEXT != 0 && !di.item.pszText.is_null() {
-                                let label = LOOKS.iter().find(|l| l.cat == it.cat).map_or(it.cat, |l| l.label);
-                                let t = match di.item.iSubItem {
-                                    0 => it.name,
-                                    1 => kind_label(it.kind),
-                                    2 => label,
-                                    _ => it.target,
-                                };
-                                let w: Vec<u16> = t.encode_utf16().take(di.item.cchTextMax.max(1) as usize - 1).collect();
-                                std::ptr::copy_nonoverlapping(w.as_ptr(), di.item.pszText, w.len());
-                                *di.item.pszText.add(w.len()) = 0;
-                            }
-                        }
-                        return 0;
-                    }
-                    LVN_ITEMACTIVATE => {
-                        open_selected(a);
-                        return 0;
-                    }
-                    _ => {}
-                }
-            }
-            DefWindowProcW(h, msg, wp, lp)
         }
         WM_SETFOCUS => {
             SetFocus(a.search);
@@ -610,12 +729,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_DPICHANGED => {
             a.dpi = ((wp >> 16) & 0xFFFF) as u32;
-            a.f = fonts(a.dpi);
-            for c in [a.list, a.search] {
-                SendMessageW(c, WM_SETFONT, a.f.body as usize, 1);
-            }
+            a.f = Fonts::new(a.dpi);
+            SendMessageW(a.search, WM_SETFONT, a.f.body as usize, 1);
             let rc = &*(lp as *const RECT);
             SetWindowPos(h, null_mut(), rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            a.layout();
             0
         }
         WM_DESTROY => {
@@ -626,18 +744,36 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-fn main() {
-    if std::env::args().any(|a| a == "--taskbar") {
-        tbopts::run();
-        return;
+/// The page asked for on the command line (`--page sound`; `--taskbar` = taskbar page).
+fn start_page() -> String {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--taskbar") {
+        return "taskbar".into();
     }
+    args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1).cloned()).unwrap_or_default()
+}
+
+fn main() {
+    let page = start_page();
+    let cls = wide(CLASS);
     unsafe {
+        // Already open: hand over the page and step back.
+        let other = FindWindowW(cls.as_ptr(), null());
+        if !other.is_null() {
+            let w: Vec<u16> = page.encode_utf16().collect();
+            let cd = COPYDATASTRUCT { dwData: 1, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as _ };
+            let mut pid = 0;
+            GetWindowThreadProcessId(other, &mut pid);
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+            SendMessageW(other, WM_COPYDATA, 0, &cd as *const _ as LPARAM);
+            SetForegroundWindow(other);
+            return;
+        }
         CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
-        let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };
+        let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES };
         InitCommonControlsEx(&icc);
         let specs = specs::read();
         let inst = GetModuleHandleW(null());
-        let cls = wide("TbSettings");
         let shell32 = wide("shell32.dll");
         // Our own icon (resource 1); shell32's as a fallback.
         let mut big = LoadIconW(inst, 1 as _);
@@ -657,59 +793,53 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let title = wide("Settings");
-        let h = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, null_mut(), null_mut(), inst, null());
+        if h.is_null() {
+            return;
+        }
+        MAIN = h;
+        place_on_cursor_monitor(h, 1120, 780);
         let dpi = GetDpiForWindow(h).max(96);
-        SetWindowPos(h, null_mut(), 0, 0, dpi as i32 * 1120 / 96, dpi as i32 * 780 / 96, SWP_NOMOVE | SWP_NOZORDER);
-        let f = fonts(dpi);
-        let mk = |class: &str, style: u32, id: i32| {
-            let c = wide(class);
-            let ch = CreateWindowExW(0, c.as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | style, 0, 0, 0, 0, h, id as usize as _, inst, null());
-            SendMessageW(ch, WM_SETFONT, f.body as usize, 1);
-            ch
-        };
-        let search = mk("Edit", 0x80, ID_SEARCH);
+        let f = Fonts::new(dpi);
+        let edit = wide("Edit");
+        let search = CreateWindowExW(0, edit.as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x80, 0, 0, 0, 0, h, ID_SEARCH as usize as _, inst, null());
+        SendMessageW(search, WM_SETFONT, f.body as usize, 1);
         let cue = wide("Find a setting");
         SendMessageW(search, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);
-        let list = mk("SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_OWNERDATA, ID_LIST);
-        let ex = wide("Explorer");
-        SetWindowTheme(list, ex.as_ptr(), null());
-        SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (0x20 | 0x10000) as isize);
-        SendMessageW(list, LVM_SETBKCOLOR, 0, BG as isize);
-        SendMessageW(list, LVM_SETTEXTBKCOLOR, 0, BG as isize);
-        let px = dpi as i32 * 16 / 96;
-        let il = ImageList_Create(px, px, ILC_COLOR32, 3, 0);
-        let imageres = wide("imageres.dll");
-        for (file, idx) in [(&imageres, 114), (&shell32, 21), (&imageres, 109)] {
-            let mut sm = null_mut();
-            ExtractIconExW(file.as_ptr(), idx, null_mut(), &mut sm, 1);
-            ImageList_ReplaceIcon(il, -1, sm);
-        }
-        SendMessageW(list, LVM_SETIMAGELIST, 1, il as isize);
-        for (i, (name, w)) in [("Name", 360), ("Opens in", 120), ("Category", 170), ("Target", 260)].iter().enumerate() {
-            let t = wide(name);
-            let mut col: LVCOLUMNW = zeroed();
-            col.mask = 1 | 2 | 4;
-            col.cx = dpi as i32 * w / 96;
-            col.pszText = t.as_ptr() as *mut u16;
-            SendMessageW(list, LVM_INSERTCOLUMNW, i, &col as *const _ as isize);
-        }
-        APP = Some(App { h, list, search, f, dpi, page: 0, view: Vec::new(), hot: Hit::None, tracking: false, scroll: 0, specs, white: CreateSolidBrush(CARD) });
+        APP = Some(App {
+            h,
+            search,
+            f,
+            dpi,
+            page: P::Home,
+            cur: pages::make(P::Home, ""),
+            rows: Vec::new(),
+            tops: Vec::new(),
+            hs: Vec::new(),
+            back: Vec::new(),
+            hot: Hit::None,
+            tracking: false,
+            scroll: 0,
+            drag: None,
+            specs,
+            white: CreateSolidBrush(WHITE),
+            ticking: false,
+        });
         READY = true;
-        app().filter();
+        let p = pages::from_name(&page);
+        app().open(p, false);
         ShowWindow(h, SW_SHOWNORMAL);
+        SetForegroundWindow(h);
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
             if m.message == WM_KEYDOWN && m.hwnd == search {
-                let a = app();
                 match m.wParam {
                     0x0D => {
-                        if let Some(&i) = a.view.first() {
-                            launch(h, &ITEMS[i]);
+                        let q = get_text(search);
+                        if let Some(id) = pages::first_result(q.trim()) {
+                            let g = pages::search_act(q.trim(), id, h);
+                            app().result(g);
                         }
-                        continue;
-                    }
-                    0x28 if !a.home() => {
-                        SetFocus(a.list);
                         continue;
                     }
                     0x1B => {
@@ -718,6 +848,11 @@ fn main() {
                     }
                     _ => {}
                 }
+            }
+            // Alt+Left: back.
+            if m.message == WM_SYSKEYDOWN && m.wParam == 0x25 {
+                app().go_back();
+                continue;
             }
             if IsDialogMessageW(h, &m) == 0 {
                 TranslateMessage(&m);

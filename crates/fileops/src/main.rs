@@ -126,6 +126,7 @@ fn cli(args: &[String]) -> i32 {
             "--threads" => threads = it.next().and_then(|n| n.parse().ok()).unwrap_or(threads).clamp(1, 64),
             "--overwrite" => conflict = Conflict::Overwrite,
             "--ask" => conflict = Conflict::Ask,
+            "--keep-both" => conflict = Conflict::KeepBoth,
             "--ui" => show = true,
             _ => paths.push(a.clone()),
         }

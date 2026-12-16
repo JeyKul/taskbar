@@ -13,6 +13,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_Devices_Bluetooth",
   "Win32_Foundation",
   "Win32_Globalization",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_Devices_Display",
+  "Win32_System_Power",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_GdiPlus",
@@ -52,6 +55,9 @@ windows-sys = { version = "0.59", features = [
 
 windows = { version = "0.58", features = [
   "implement",
+  "Devices_Bluetooth",
+  "Devices_Enumeration",
+  "Foundation",
   "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

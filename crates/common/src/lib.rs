@@ -8,6 +8,11 @@ pub mod menuicon;
 pub mod anim;
 pub mod apphost;
 pub mod assoc;
+pub mod audio;
+pub mod bt;
+pub mod net;
+pub mod reg;
+pub mod wifi;
 pub mod tbopts;
 pub mod search;
 pub mod shell;
@@ -23,6 +28,20 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 /// NUL-terminated UTF-16.
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Read a NUL-terminated UTF-16 string (null = empty).
+pub fn pwstr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
 }
 
 pub fn session_id() -> u32 {

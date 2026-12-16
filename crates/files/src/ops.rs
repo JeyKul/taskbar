@@ -142,8 +142,20 @@ pub fn transfer(sources: &[PathBuf], dest: &Path, mv: bool) {
     if sources.is_empty() {
         return;
     }
+    // Into the folder they came from: a move does nothing, a copy keeps both (like Explorer).
+    let here = |p: &PathBuf| p.parent().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(dest.as_os_str()));
+    let (same, other): (Vec<&PathBuf>, Vec<&PathBuf>) = sources.iter().partition(|p| here(p));
+    if !same.is_empty() && !mv {
+        let mut a = vec!["copy".to_string(), "--ui".into(), "--keep-both".into()];
+        a.extend(same.iter().map(|p| p.to_string_lossy().into_owned()));
+        a.push(dest.to_string_lossy().into_owned());
+        fileops(a);
+    }
+    if other.is_empty() {
+        return;
+    }
     let mut a = vec![if mv { "move" } else { "copy" }.to_string(), "--ui".into(), "--ask".into()];
-    a.extend(sources.iter().map(|p| p.to_string_lossy().into_owned()));
+    a.extend(other.iter().map(|p| p.to_string_lossy().into_owned()));
     a.push(dest.to_string_lossy().into_owned());
     fileops(a);
 }

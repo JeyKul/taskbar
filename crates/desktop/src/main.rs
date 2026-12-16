@@ -766,6 +766,31 @@ unsafe extern "system" fn view_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             ImageList_DragMove((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
             return 0;
         }
+        // Files dropped from Explorer/Files onto the desktop.
+        WM_DROPFILES => {
+            use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+            let hd = wp as HDROP;
+            let n = DragQueryFileW(hd, u32::MAX, null_mut(), 0);
+            let mut srcs = Vec::new();
+            for i in 0..n {
+                let len = DragQueryFileW(hd, i, null_mut(), 0) as usize;
+                let mut b = vec![0u16; len + 1];
+                if len > 0 && DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32) as usize == len {
+                    srcs.push(std::path::PathBuf::from(String::from_utf16_lossy(&b[..len])));
+                }
+            }
+            DragFinish(hd);
+            if let Some(dir) = with(|s| s.desktop_dir()) {
+                srcs.retain(|p| p.parent() != Some(dir.as_path()));
+                if !srcs.is_empty() {
+                    let root = |p: &std::path::Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+                    let (ctrl, shift) = (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0);
+                    let mv = shift || (!ctrl && root(&srcs[0]) == root(&dir));
+                    ops::transfer(&srcs, &dir, mv);
+                }
+            }
+            return 0;
+        }
         WM_TIMER if wp == TIMER_RELOAD => {
             KillTimer(h, TIMER_RELOAD);
             // Not while renaming: rebuilding the list would cancel the edit.
@@ -963,6 +988,7 @@ fn main() {
         let inst = GetModuleHandleW(null());
         let progman = CreateWindowExW(WS_EX_TOOLWINDOW, wide("Progman").as_ptr(), wide("Program Manager").as_ptr(), WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
         let view = CreateWindowExW(0, wide("SHELLDLL_DefView").as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, progman, null_mut(), inst, null());
+        windows_sys::Win32::UI::Shell::DragAcceptFiles(view, 1);
         let list = CreateWindowExW(
             0,
             wide("SysListView32").as_ptr(),

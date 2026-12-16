@@ -202,23 +202,7 @@ fn icon_font(px: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
 }
 
 pub fn has_font(name: &str) -> bool {
-    use windows_sys::Win32::Graphics::Gdi::*;
-    unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, lp: windows_sys::Win32::Foundation::LPARAM) -> i32 {
-        *(lp as *mut bool) = true;
-        0
-    }
-    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
-    lf.lfCharSet = DEFAULT_CHARSET as u8;
-    for (i, ch) in name.encode_utf16().take(31).enumerate() {
-        lf.lfFaceName[i] = ch;
-    }
-    let mut ok = false;
-    unsafe {
-        let dc = GetDC(null_mut());
-        EnumFontFamiliesExW(dc, &lf, Some(found), &mut ok as *mut bool as isize, 0);
-        ReleaseDC(null_mut(), dc);
-    }
-    ok
+    common::shell::font_exists(name)
 }
 
 fn glyph(dc: HDC, r: &RECT, px: i32, ch: u16, color: u32) {
@@ -266,81 +250,24 @@ pub fn draw_link(dc: HDC, r: &RECT, s: i32, link: Link, level: i32, color: u32, 
 }
 
 /// Bluetooth glyph from the icon font.
-pub fn draw_bt(dc: HDC, r: &RECT, s: i32, color: u32) {
+/// Connected: a dot on each side, like the classic phone "connected" icon.
+pub fn draw_bt(dc: HDC, r: &RECT, s: i32, color: u32, connected: bool) {
     glyph(dc, r, s, 0xE702, color);
-}
-
-/// A Bluetooth radio is present and on (Windows hides off radios from this API).
-pub fn bt_radio() -> bool {
-    use windows_sys::Win32::Devices::Bluetooth::{BluetoothFindFirstRadio, BluetoothFindRadioClose, BLUETOOTH_FIND_RADIO_PARAMS};
-    let p = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
-    let mut radio: HANDLE = null_mut();
-    let f = unsafe { BluetoothFindFirstRadio(&p, &mut radio) };
-    if f.is_null() {
-        return false;
-    }
-    unsafe {
-        windows_sys::Win32::Foundation::CloseHandle(radio);
-        BluetoothFindRadioClose(f);
-    }
-    true
-}
-
-#[derive(Clone)]
-pub struct BtDev {
-    pub name: String,
-    pub addr: u64,
-    pub connected: bool,
-    pub paired: bool,
-}
-
-/// Paired devices, plus (with `inquiry`) devices in pairing mode nearby. The inquiry
-/// blocks ~5 s: call it off the UI thread.
-pub fn bt_devices(inquiry: bool) -> Vec<BtDev> {
-    use windows_sys::Win32::Devices::Bluetooth::*;
-    let mut out: Vec<BtDev> = Vec::new();
-    unsafe {
-        let mut q: BLUETOOTH_DEVICE_SEARCH_PARAMS = std::mem::zeroed();
-        q.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32;
-        q.fReturnAuthenticated = 1;
-        q.fReturnRemembered = 1;
-        q.fReturnConnected = 1;
-        if inquiry {
-            q.fReturnUnknown = 1;
-            q.fIssueInquiry = 1;
-            q.cTimeoutMultiplier = 4; // 4 x 1.28 s
-        }
-        let mut d: BLUETOOTH_DEVICE_INFO = std::mem::zeroed();
-        d.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
-        let f = BluetoothFindFirstDevice(&q, &mut d);
-        if f.is_null() {
-            return out;
-        }
-        loop {
-            let n = d.szName.iter().position(|&c| c == 0).unwrap_or(d.szName.len());
-            let name = String::from_utf16_lossy(&d.szName[..n]);
-            let addr = d.Address.Anonymous.ullLong;
-            if !name.is_empty() && !out.iter().any(|o| o.addr == addr) {
-                out.push(BtDev { name, addr, connected: d.fConnected != 0, paired: d.fAuthenticated != 0 || d.fRemembered != 0 });
+    if connected {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let (off, d) = (s * 9 / 20, (s / 8).max(2));
+        unsafe {
+            let b = CreateSolidBrush(color);
+            let ob = SelectObject(dc, b);
+            let op = SelectObject(dc, GetStockObject(NULL_PEN));
+            for x in [cx - off, cx + off] {
+                Ellipse(dc, x - d / 2, cy - d / 2, x - d / 2 + d + 1, cy - d / 2 + d + 1);
             }
-            if BluetoothFindNextDevice(f, &mut d) == 0 {
-                break;
-            }
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(b);
         }
-        BluetoothFindDeviceClose(f);
     }
-    out.sort_by_key(|d| (!d.connected, !d.paired, d.name.to_lowercase()));
-    out
 }
 
-/// Pair with a found device: Windows shows its own PIN/confirm UI. Blocks; own thread.
-pub fn bt_pair(addr: u64) {
-    use windows_sys::Win32::Devices::Bluetooth::*;
-    std::thread::spawn(move || unsafe {
-        let mut d: BLUETOOTH_DEVICE_INFO = std::mem::zeroed();
-        d.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
-        d.Address.Anonymous.ullLong = addr;
-        let r = BluetoothAuthenticateDeviceEx(null_mut(), null_mut(), &mut d, null_mut(), MITMProtectionNotRequiredGeneralBonding);
-        common::slog!("bt pair: {r}");
-    });
-}

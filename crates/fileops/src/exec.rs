@@ -35,6 +35,8 @@ pub enum Conflict {
     Overwrite,
     /// Ask the user in the progress window (needs the window).
     Ask,
+    /// Copy under a free name ("a (2).txt"): pasting into the source folder.
+    KeepBoth,
 }
 
 /// Answer to a conflict question.
@@ -418,7 +420,11 @@ impl Run<'_> {
             let it = &self.items[k];
             let overwrite = self.o.conflict == Conflict::Overwrite || self.started.get(k).copied().unwrap_or(false);
             if it.kind == Kind::Copy && !overwrite && !self.in_fresh(&it.dst) && it.dst.exists() {
-                let c = if self.o.conflict == Conflict::Ask { self.ctl.ask(&it.src, &it.dst) } else { Choice::Skip };
+                let c = match self.o.conflict {
+                        Conflict::Ask => self.ctl.ask(&it.src, &it.dst),
+                        Conflict::KeepBoth => Choice::KeepBoth,
+                        _ => Choice::Skip,
+                    };
                 match c {
                     Choice::Skip => {
                         self.ctl.skipped.fetch_add(1, Ordering::Relaxed);

@@ -1472,6 +1472,48 @@ impl Win {
         }
     }
 
+    /// Files dropped from Explorer (or any app): onto a tree folder, a listed folder or the
+    /// open folder. Same drive moves, other drives copy (W7); Ctrl copies, Shift moves.
+    fn drop_files(&mut self, hd: windows_sys::Win32::UI::Shell::HDROP) {
+        use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW};
+        let n = unsafe { DragQueryFileW(hd, u32::MAX, null_mut(), 0) };
+        let mut srcs = Vec::new();
+        for i in 0..n {
+            let len = unsafe { DragQueryFileW(hd, i, null_mut(), 0) } as usize;
+            let mut b = vec![0u16; len + 1];
+            if len > 0 && unsafe { DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32) } as usize == len {
+                srcs.push(PathBuf::from(String::from_utf16_lossy(&b[..len])));
+            }
+        }
+        unsafe { DragFinish(hd) };
+        let item = self.tree_at_cursor();
+        let dest = if item != 0 { self.tree_item_param(item) } else { self.list_dir_at_cursor() }
+            .or_else(|| (self.in_folder() && !self.read_only() && !self.remote()).then(|| self.path.clone()));
+        let Some(dest) = dest.filter(|d| d.is_dir()) else { return };
+        srcs.retain(|p| p.parent() != Some(dest.as_path()) && *p != dest);
+        if srcs.is_empty() {
+            return;
+        }
+        let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+        let (ctrl, shift) = unsafe { (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0) };
+        let mv = shift || (!ctrl && root(&srcs[0]) == root(&dest));
+        ops::transfer(&srcs, &dest, mv);
+    }
+
+    /// Folder row under the mouse in the file list.
+    fn list_dir_at_cursor(&self) -> Option<PathBuf> {
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+            windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.list, &mut pt);
+        }
+        // LVHITTESTINFO: pt, flags, iItem, iSubItem, iGroup
+        let mut ht = [pt.x, pt.y, 0, 0, 0, 0];
+        let i = send(self.list, 0x1012 /* LVM_HITTEST */, 0, ht.as_mut_ptr() as isize);
+        let e = &self.all[*self.view.get(usize::try_from(i).ok()?)?];
+        e.dir.then(|| model::join(&self.path, e))
+    }
+
     // ---- tree ----
     fn tree_add(&mut self, parent: isize, text: &str, path: Option<PathBuf>, icon: i32, children: bool, bold: bool) -> isize {
         let w = wide(text);
@@ -2019,7 +2061,7 @@ fn text(dc: HDC, font: HFONT, c: u32, s: &str, mut r: RECT, f: u32) {
     unsafe {
         let o = SelectObject(dc, font);
         SetTextColor(dc, c);
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, f | DT_NOPREFIX);
+        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut r, f | DT_NOPREFIX);
         SelectObject(dc, o);
     }
 }
@@ -2028,7 +2070,7 @@ fn measure(dc: HDC, font: HFONT, s: &str) -> i32 {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     unsafe {
         let o = SelectObject(dc, font);
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, o);
     }
     r.right - r.left
@@ -2154,6 +2196,7 @@ pub fn open_window(path: PathBuf) {
         SetWindowLongPtrW(h, GWLP_USERDATA, wp as isize);
         COUNT.with(|c| c.set(c.get() + 1));
         let w = &mut *wp;
+        windows_sys::Win32::UI::Shell::DragAcceptFiles(h, 1);
         w.build_tree();
         w.layout();
         w.navigate(path, true);
@@ -2192,6 +2235,10 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         WM_ERASEBKGND => 1,
+        WM_DROPFILES => {
+            w.drop_files(wp as _);
+            0
+        }
         WM_MOUSEMOVE if w.drag.is_some() => {
             w.drag_move();
             0

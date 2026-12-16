@@ -286,7 +286,7 @@ fn paint(h: HWND) {
                 let mut tr = RECT { left: r.left + s.s(30), top: r.top + s.s(2), right, bottom: r.top + s.title_h() + s.s(2) };
                 let w: Vec<u16> = c.title.encode_utf16().collect();
                 SetTextColor(mem, t.text);
-                DrawTextW(mem, w.as_ptr(), w.len() as i32, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                DrawTextW(mem, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
                 if c.thumb == 0 {
                     // No preview (minimized without a snapshot): the big icon instead.
                     let a = s.thumb_rect(i);

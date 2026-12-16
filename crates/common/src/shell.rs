@@ -163,7 +163,7 @@ fn settings_to_front(cur: windows_sys::Win32::Foundation::POINT) {
     }
 }
 
-pub(crate) fn exe_of(pid: u32) -> String {
+pub fn exe_of(pid: u32) -> String {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
@@ -377,4 +377,25 @@ pub fn alias_target(p: &Path) -> Option<PathBuf> {
         let strings: Vec<String> = words.split(|&c| c == 0).map(String::from_utf16_lossy).collect();
         strings.get(2).filter(|s| !s.is_empty()).map(PathBuf::from)
     }
+}
+
+/// An installed font family (e.g. "Segoe Fluent Icons").
+pub fn font_exists(name: &str) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, lp: windows_sys::Win32::Foundation::LPARAM) -> i32 {
+        *(lp as *mut bool) = true;
+        0
+    }
+    let mut lf: LOGFONTW = unsafe { std::mem::zeroed() };
+    lf.lfCharSet = DEFAULT_CHARSET as u8;
+    for (i, ch) in name.encode_utf16().take(31).enumerate() {
+        lf.lfFaceName[i] = ch;
+    }
+    let mut ok = false;
+    unsafe {
+        let dc = GetDC(std::ptr::null_mut());
+        EnumFontFamiliesExW(dc, &lf, Some(found), &mut ok as *mut bool as isize, 0);
+        ReleaseDC(std::ptr::null_mut(), dc);
+    }
+    ok
 }

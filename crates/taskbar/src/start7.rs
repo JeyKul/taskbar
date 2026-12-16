@@ -763,7 +763,7 @@ fn text(dc: HDC, font: HFONT, c: u32, s: &str, mut rc: RECT, f: u32) {
     unsafe {
         let o = SelectObject(dc, font);
         SetTextColor(dc, c);
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, f);
+        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut rc, f);
         SelectObject(dc, o);
     }
 }
@@ -1392,7 +1392,7 @@ fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
     let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     unsafe {
         let o = SelectObject(dc, font);
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, o);
     }
     rc.right

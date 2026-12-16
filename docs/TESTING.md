@@ -175,3 +175,10 @@ To test by the user: app sliders while music plays, mute buttons, mouse wheel ov
 | 2026-12-16 | (this) | default pins migration | Notepad/Terminal/Task Manager/Calculator/Control Panel removed; Windows Media Player Legacy (.mp4 default) added; own pins kept |
 | 2026-12-16 | (this) | Bluetooth flyout | "searching nearby..." then found device listed ("click to pair"); Add a device opens the wizard |
 | 2026-12-16 | (this) | tb-settings > Taskbar / Personalization > Taskbar options | 3 options apply live: bars off on other displays (work area freed), back on, pins + all windows on lower bar; rapid clicks OK |
+| 2026-12-16 | (this) | fileops progress window when a copy runs long enough to paint (conflict prompt) | crashed in user32 (DrawTextW given a dangling pointer for an empty string); fixed, window shows the prompt |
+| 2026-12-16 | (this) | copy into the source folder (--keep-both) | a (2).txt created |
+| 2026-12-16 | (this) | Win key | our Start menu opens; Windows 11 Start no longer |
+| 2026-12-16 | (this) | Win+Shift+S | screen clip overlay (ScreenClippingHost) opens |
+| 2026-12-16 | (this) | tb-settings home, System pages, second launch with --page | one window, navigates; sound/display/startup pages filled |
+
+To test by the user: drag files from Explorer into Files (folder, tree folder, empty area) and onto the desktop; Ctrl+C/Ctrl+V in Files in the same and another folder; pair a Bluetooth device from the flyout and from tb-settings > Bluetooth; tray icon shows dots while it is connected.
