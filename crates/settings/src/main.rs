@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, 
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData, COPYDATASTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX};
+use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, DRAWITEMSTRUCT, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::ExtractIconExW;
@@ -77,6 +77,46 @@ static mut MAIN: HWND = null_mut();
 #[allow(static_mut_refs)]
 fn app() -> &'static mut App {
     unsafe { APP.as_mut().unwrap() }
+}
+
+const WM_RETHEME: u32 = WM_APP + 2;
+
+/// Re-read the look (light/dark/aero) and repaint; posted, so callable from a page.
+pub fn retheme_later() {
+    unsafe {
+        if !MAIN.is_null() {
+            PostMessageW(MAIN, WM_RETHEME, 0, 0);
+        }
+    }
+}
+
+/// Apply the current look to the window: dark title bar, Aero = DWM acrylic behind a
+/// frame extended over the whole client area (background pixels are painted see-through).
+unsafe fn retheme(h: HWND, search: HWND) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+    let t = reload_theme();
+    let dark: i32 = t.dark as i32;
+    DwmSetWindowAttribute(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark as *const i32 as _, 4);
+    let m = windows_sys::Win32::UI::Controls::MARGINS { cxLeftWidth: if t.aero { -1 } else { 0 }, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
+    DwmExtendFrameIntoClientArea(h, &m);
+    let backdrop: i32 = if t.aero { 3 /* DWMSBT_TRANSIENTWINDOW: acrylic */ } else { 0 /* auto */ };
+    DwmSetWindowAttribute(h, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop as *const i32 as _, 4);
+    // The search box draws itself with GDI (no alpha): on glass it becomes its own opaque layer.
+    if !search.is_null() {
+        let ex = GetWindowLongPtrW(search, GWL_EXSTYLE) as u32;
+        let ex = if t.aero { ex | WS_EX_LAYERED } else { ex & !WS_EX_LAYERED };
+        SetWindowLongPtrW(search, GWL_EXSTYLE, ex as isize);
+        if t.aero {
+            SetLayeredWindowAttributes(search, 0, 255, LWA_ALPHA);
+        }
+        InvalidateRect(search, null(), 1);
+    }
+    #[allow(static_mut_refs)]
+    if let Some(a) = APP.as_mut() {
+        DeleteObject(a.white);
+        a.white = CreateSolidBrush(t.ctl);
+    }
+    InvalidateRect(h, null(), 0);
 }
 
 /// Ask the window to rebuild the current page (from any thread).
@@ -362,7 +402,7 @@ impl App {
 
     // ---- painting
     fn paint(&self, dc: HDC, cw: i32, ch: i32) {
-        fill(dc, r(0, 0, cw, ch), BG);
+        fill(dc, r(0, 0, cw, ch), th().bg);
         unsafe { SetBkMode(dc, TRANSPARENT as _) };
         let f = &self.f;
         let px = self.px();
@@ -372,32 +412,32 @@ impl App {
         if !self.back.is_empty() {
             let b = self.back_rect();
             if self.hot == Hit::Back {
-                round(dc, b, self.s(4), NAV_HOT, NAV_HOT);
+                round(dc, b, self.s(4), th().nav_hot, th().nav_hot);
             }
-            text(dc, f.glyph, TEXT, "\u{E72B}", b, ONE | DT_CENTER);
+            text(dc, f.glyph, th().text, "\u{E72B}", b, ONE | DT_CENTER);
             tx = b.right + self.s(6);
         }
-        text(dc, f.glyph, ACCENT, "\u{E713}", r(tx, self.s(14), tx + self.s(28), self.s(42)), ONE);
-        text(dc, f.sub, TEXT, "Settings", r(tx + self.s(30), self.s(14), self.nav_w(), self.s(42)), ONE);
+        text(dc, f.glyph, th().accent, "\u{E713}", r(tx, self.s(14), tx + self.s(28), self.s(42)), ONE);
+        text(dc, f.sub, th().text, "Settings", r(tx + self.s(30), self.s(14), self.nav_w(), self.s(42)), ONE);
         let sr = self.search_rect();
-        round(dc, sr, self.s(4), WHITE, BORDER);
-        fill(dc, r(sr.left + self.s(1), sr.bottom - self.s(2), sr.right - self.s(1), sr.bottom - self.s(1)), if unsafe { GetFocus() } == self.search { ACCENT } else { rgb(0x868686) });
-        text(dc, f.glyph, TEXT2, "\u{E721}", r(sr.right - self.s(30), sr.top, sr.right - self.s(8), sr.bottom), ONE);
+        round(dc, sr, self.s(4), th().ctl, th().border);
+        fill(dc, r(sr.left + self.s(1), sr.bottom - self.s(2), sr.right - self.s(1), sr.bottom - self.s(1)), if unsafe { GetFocus() } == self.search { th().accent } else { rgb(0x868686) });
+        text(dc, f.glyph, th().text2, "\u{E721}", r(sr.right - self.s(30), sr.top, sr.right - self.s(8), sr.bottom), ONE);
         let sel = self.nav_sel();
         for i in 0..=LOOKS.len() {
             let rc = self.nav_rect(i);
             let on = sel == Some(i);
             if on || self.hot == Hit::Nav(i) {
-                let c = if on { NAV_SEL } else { NAV_HOT };
+                let c = if on { th().nav_sel } else { th().nav_hot };
                 round(dc, rc, self.s(4), c, c);
             }
             if on {
                 let m = (rc.top + rc.bottom) / 2;
-                round(dc, r(rc.left, m - self.s(8), rc.left + self.s(3), m + self.s(8)), self.s(1), ACCENT, ACCENT);
+                round(dc, r(rc.left, m - self.s(8), rc.left + self.s(3), m + self.s(8)), self.s(1), th().accent, th().accent);
             }
             let (g, label) = if i == 0 { ('\u{E80F}', "Home") } else { (LOOKS[i - 1].glyph, LOOKS[i - 1].label) };
-            text(dc, f.glyph, TEXT, &g.to_string(), r(rc.left + self.s(14), rc.top, rc.left + self.s(40), rc.bottom), ONE);
-            text(dc, f.body, TEXT, label, r(rc.left + self.s(48), rc.top, rc.right, rc.bottom), ONE);
+            text(dc, f.glyph, th().text, &g.to_string(), r(rc.left + self.s(14), rc.top, rc.left + self.s(40), rc.bottom), ONE);
+            text(dc, f.body, th().text, label, r(rc.left + self.s(48), rc.top, rc.right, rc.bottom), ONE);
         }
 
         let (x0, x1) = self.content_x();
@@ -410,16 +450,16 @@ impl App {
         // Title (breadcrumb for pages inside a section).
         let ty = r(x0, self.s(16), x1, self.s(64));
         match self.page {
-            P::Search => text(dc, f.title, TEXT, &format!("Results for \u{201C}{}\u{201D}", get_text(self.search).trim()), ty, ONE),
-            P::Cat(i) => text(dc, f.title, TEXT, LOOKS[i].label, ty, ONE),
+            P::Search => text(dc, f.title, th().text, &format!("Results for \u{201C}{}\u{201D}", get_text(self.search).trim()), ty, ONE),
+            P::Cat(i) => text(dc, f.title, th().text, LOOKS[i].label, ty, ONE),
             p => {
                 if let Some(m) = pages::meta_of(p) {
                     let sec = LOOKS[m.cat].label;
                     let w = text_w(dc, f.title, sec);
-                    text(dc, f.title, if self.hot == Hit::Crumb { TEXT } else { TEXT2 }, sec, ty, ONE);
+                    text(dc, f.title, if self.hot == Hit::Crumb { th().text } else { th().text2 }, sec, ty, ONE);
                     let sep = r(x0 + w + self.s(8), ty.top + self.s(4), x0 + w + self.s(36), ty.bottom);
-                    text(dc, f.glyph, TEXT2, "\u{E76C}", sep, ONE | DT_CENTER);
-                    text(dc, f.title, TEXT, m.title, r(sep.right + self.s(4), ty.top, x1, ty.bottom), ONE);
+                    text(dc, f.glyph, th().text2, "\u{E76C}", sep, ONE | DT_CENTER);
+                    text(dc, f.title, th().text, m.title, r(sep.right + self.s(4), ty.top, x1, ty.bottom), ONE);
                 }
             }
         }
@@ -446,57 +486,88 @@ impl App {
     fn paint_home(&self, dc: HDC, x0: i32, x1: i32) {
         let f = &self.f;
         let tt = self.s(16) - self.scroll;
-        text(dc, f.title, TEXT, "Home", r(x0, tt, x1, tt + self.s(48)), ONE);
+        text(dc, f.title, th().text, "Home", r(x0, tt, x1, tt + self.s(48)), ONE);
         let c = self.card();
-        round(dc, c, self.s(8), WHITE, BORDER);
-        text(dc, f.glyph_big, ACCENT, "\u{E7F8}", r(c.left + self.s(20), c.top + self.s(20), c.left + self.s(64), c.top + self.s(64)), ONE | DT_CENTER);
+        round(dc, c, self.s(8), th().ctl, th().border);
+        text(dc, f.glyph_big, th().accent, "\u{E7F8}", r(c.left + self.s(20), c.top + self.s(20), c.left + self.s(64), c.top + self.s(64)), ONE | DT_CENTER);
         let tx = c.left + self.s(76);
         let bl = self.btn(Hit::Rename).left - self.s(8);
-        text(dc, f.head, TEXT, &self.specs.name, r(tx, c.top + self.s(18), bl, c.top + self.s(46)), ONE);
+        text(dc, f.head, th().text, &self.specs.name, r(tx, c.top + self.s(18), bl, c.top + self.s(46)), ONE);
         let line2 = [self.specs.model.as_str(), self.specs.os.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  \u{00B7}  ");
-        text(dc, f.small, TEXT2, &line2, r(tx, c.top + self.s(46), bl, c.top + self.s(66)), ONE);
+        text(dc, f.small, th().text2, &line2, r(tx, c.top + self.s(46), bl, c.top + self.s(66)), ONE);
         for (b, label) in [(Hit::Rename, "Rename this PC"), (Hit::Copy, "Copy specs")] {
             let rc = self.btn(b);
-            round(dc, rc, self.s(4), if self.hot == b { CARD_HOT } else { CARD }, BORDER);
-            text(dc, f.body, TEXT, label, rc, ONE | DT_CENTER);
+            round(dc, rc, self.s(4), if self.hot == b { th().card_hot } else { th().card }, th().border);
+            text(dc, f.body, th().text, label, rc, ONE | DT_CENTER);
         }
-        fill(dc, r(c.left + self.s(20), c.top + self.s(90), c.right - self.s(20), c.top + self.s(91)), BORDER);
+        fill(dc, r(c.left + self.s(20), c.top + self.s(90), c.right - self.s(20), c.top + self.s(91)), th().border);
         let colw = (c.right - c.left - self.s(40)) / 2;
         for (k, (label, val)) in self.specs.rows().iter().enumerate() {
             let (col, row) = ((k % 2) as i32, (k / 2) as i32);
             let x = c.left + self.s(20) + col * colw;
             let y = c.top + self.s(100) + row * self.s(48);
-            text(dc, f.small, TEXT2, label, r(x, y, x + colw - self.s(16), y + self.s(18)), ONE);
-            text(dc, f.body, TEXT, val, r(x, y + self.s(18), x + colw - self.s(16), y + self.s(40)), ONE);
+            text(dc, f.small, th().text2, label, r(x, y, x + colw - self.s(16), y + self.s(18)), ONE);
+            text(dc, f.body, th().text, val, r(x, y + self.s(18), x + colw - self.s(16), y + self.s(40)), ONE);
         }
         let ht = self.tiles_top() - self.s(36);
-        text(dc, f.sub, TEXT, "All settings", r(x0, ht, x1, ht + self.s(28)), ONE);
+        text(dc, f.sub, th().text, "All settings", r(x0, ht, x1, ht + self.s(28)), ONE);
         for (i, l) in LOOKS.iter().enumerate() {
             let rc = self.tile(i);
-            round(dc, rc, self.s(8), if self.hot == Hit::Tile(i) { CARD_HOT } else { WHITE }, BORDER);
-            text(dc, f.glyph_big, ACCENT, &l.glyph.to_string(), r(rc.left + self.s(16), rc.top, rc.left + self.s(56), rc.bottom), ONE | DT_CENTER);
+            round(dc, rc, self.s(8), if self.hot == Hit::Tile(i) { th().card_hot } else { th().ctl }, th().border);
+            text(dc, f.glyph_big, th().accent, &l.glyph.to_string(), r(rc.left + self.s(16), rc.top, rc.left + self.s(56), rc.bottom), ONE | DT_CENTER);
             let lx = rc.left + self.s(68);
-            text(dc, f.sub, TEXT, l.label, r(lx, rc.top + self.s(14), rc.right - self.s(32), rc.top + self.s(36)), ONE);
-            text(dc, f.small, TEXT2, l.sub, r(lx, rc.top + self.s(36), rc.right - self.s(12), rc.top + self.s(56)), ONE);
-            text(dc, f.glyph_small, TEXT2, "\u{E76C}", r(rc.right - self.s(28), rc.top, rc.right - self.s(8), rc.bottom), ONE);
+            text(dc, f.sub, th().text, l.label, r(lx, rc.top + self.s(14), rc.right - self.s(32), rc.top + self.s(36)), ONE);
+            text(dc, f.small, th().text2, l.sub, r(lx, rc.top + self.s(36), rc.right - self.s(12), rc.top + self.s(56)), ONE);
+            text(dc, f.glyph_small, th().text2, "\u{E76C}", r(rc.right - self.s(28), rc.top, rc.right - self.s(8), rc.bottom), ONE);
         }
     }
 }
 
-/// Popup list for a choice card; returns the picked index.
+thread_local! {
+    /// Options of the open choice popup (owner-drawn items read them) and the selected one.
+    static MENU: std::cell::RefCell<(Vec<String>, usize)> = const { std::cell::RefCell::new((Vec::new(), usize::MAX)) };
+}
+
+/// Popup list for a choice card, drawn like the cards (theme colours, accent mark on the
+/// current option); returns the picked index.
 fn choose(h: HWND, opts: &[String], sel: usize, rc: &RECT) -> Option<usize> {
+    MENU.with(|m| *m.borrow_mut() = (opts.to_vec(), sel));
     unsafe {
         let m = CreatePopupMenu();
-        for (k, o) in opts.iter().enumerate() {
-            let w = wide(o);
-            AppendMenuW(m, MF_STRING | if k == sel { MF_CHECKED } else { 0 }, k + 1, w.as_ptr());
+        let bg = CreateSolidBrush(th().card);
+        let mi = MENUINFO { cbSize: size_of::<MENUINFO>() as u32, fMask: MIM_BACKGROUND | MIM_STYLE, dwStyle: MNS_NOCHECK, cyMax: 0, hbrBack: bg, dwContextHelpID: 0, dwMenuData: 0 };
+        SetMenuInfo(m, &mi);
+        for k in 0..opts.len() {
+            AppendMenuW(m, MF_OWNERDRAW, k + 1, k as *const u16);
         }
-        let mut pt = POINT { x: rc.left, y: rc.bottom };
+        let mut pt = POINT { x: rc.left, y: rc.bottom + 2 };
         ClientToScreen(h, &mut pt);
         let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, pt.x, pt.y, 0, h, null());
         DestroyMenu(m);
+        DeleteObject(bg);
         (r > 0).then(|| r as usize - 1)
     }
+}
+
+unsafe fn draw_menu_item(a: &App, di: &DRAWITEMSTRUCT) {
+    let t = th();
+    let k = di.itemData;
+    let (label, sel) = MENU.with(|m| {
+        let m = m.borrow();
+        (m.0.get(k).cloned().unwrap_or_default(), m.1 == k)
+    });
+    let rc = di.rcItem;
+    fill(di.hDC, rc, t.card);
+    SetBkMode(di.hDC, TRANSPARENT as _);
+    let inner = r(rc.left + a.s(4), rc.top + a.s(2), rc.right - a.s(4), rc.bottom - a.s(2));
+    if di.itemState & ODS_SELECTED != 0 || sel {
+        round(di.hDC, inner, a.s(4), t.nav_hot, t.nav_hot);
+    }
+    if sel {
+        let m = (rc.top + rc.bottom) / 2;
+        round(di.hDC, r(inner.left, m - a.s(8), inner.left + a.s(3), m + a.s(8)), a.s(1), t.accent, t.accent);
+    }
+    text(di.hDC, a.f.body, t.text, &label, r(inner.left + a.s(14), rc.top, rc.right - a.s(8), rc.bottom), ONE);
 }
 
 fn get_text(h: HWND) -> String {
@@ -540,7 +611,7 @@ pub fn launch(h: HWND, it: &Item) {
 }
 
 /// Center a window of the given size (at 96 dpi) on the monitor under the cursor.
-fn place_on_cursor_monitor(h: HWND, w96: i32, h96: i32) {
+fn place_on_cursor_monitor(h: HWND, w96: i32, h96: i32, force: bool) {
     unsafe {
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -561,7 +632,7 @@ fn place_on_cursor_monitor(h: HWND, w96: i32, h96: i32) {
         if IsIconic(h) != 0 {
             ShowWindow(h, SW_RESTORE);
         }
-        if !same || w96 > 0 && cur.right - cur.left < 10 {
+        if !same || force {
             SetWindowPos(h, null_mut(), wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - ht) / 2, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
@@ -586,9 +657,23 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let dc = BeginPaint(h, &mut ps);
             let (cw, ch) = a.client();
             let mem = CreateCompatibleDC(dc);
-            let bmp = CreateCompatibleBitmap(dc, cw.max(1), ch.max(1));
+            let (w, hh) = (cw.max(1), ch.max(1));
+            let mut bi: BITMAPINFO = zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..zeroed() };
+            let mut bits = null_mut();
+            let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             let ob = SelectObject(mem, bmp);
             a.paint(mem, cw, ch);
+            let t = th();
+            if t.aero && !bits.is_null() {
+                // Glass: background pixels fully see-through, everything else opaque.
+                GdiFlush();
+                let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * hh) as usize);
+                let key = (t.bg & 0xFF) << 16 | (t.bg & 0xFF00) | (t.bg >> 16) & 0xFF; // COLORREF -> BGRA
+                for p in px.iter_mut() {
+                    *p = if *p & 0xFFFFFF == key { 0 } else { *p | 0xFF00_0000 };
+                }
+            }
             BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
             SelectObject(mem, ob);
             DeleteObject(bmp);
@@ -693,7 +778,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let cd = &*(lp as *const COPYDATASTRUCT);
             let n = (cd.cbData as usize / 2).min(256);
             let s = String::from_utf16_lossy(std::slice::from_raw_parts(cd.lpData as *const u16, n));
-            place_on_cursor_monitor(h, 1120, 780);
+            place_on_cursor_monitor(h, 1120, 780, false);
             a.open(pages::from_name(&s), true);
             SetForegroundWindow(h);
             1
@@ -719,9 +804,40 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_CTLCOLOREDIT => {
-            SetTextColor(wp as HDC, TEXT);
-            SetBkColor(wp as HDC, WHITE);
+            SetTextColor(wp as HDC, th().text);
+            SetBkColor(wp as HDC, th().ctl);
             a.white as LRESULT
+        }
+        WM_RETHEME => {
+            retheme(h, a.search);
+            a.refresh();
+            0
+        }
+        // Windows switched light/dark or the accent colour: follow it.
+        WM_SETTINGCHANGE if lp != 0 && common::pwstr(lp as *const u16) == "ImmersiveColorSet" => {
+            retheme(h, a.search);
+            0
+        }
+        0x320 /* WM_DWMCOLORIZATIONCOLORCHANGED */ => {
+            retheme(h, a.search);
+            0
+        }
+        WM_MEASUREITEM => {
+            let mi = &mut *(lp as *mut MEASUREITEMSTRUCT);
+            if mi.CtlType == ODT_MENU {
+                mi.itemWidth = (a.s(240) - a.s(8)) as u32;
+                mi.itemHeight = a.s(36) as u32;
+                return 1;
+            }
+            DefWindowProcW(h, msg, wp, lp)
+        }
+        WM_DRAWITEM => {
+            let di = &*(lp as *const DRAWITEMSTRUCT);
+            if di.CtlType == ODT_MENU {
+                draw_menu_item(a, di);
+                return 1;
+            }
+            DefWindowProcW(h, msg, wp, lp)
         }
         WM_SETFOCUS => {
             SetFocus(a.search);
@@ -793,12 +909,12 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let title = wide("Settings");
-        let h = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, null_mut(), null_mut(), inst, null());
         if h.is_null() {
             return;
         }
         MAIN = h;
-        place_on_cursor_monitor(h, 1120, 780);
+        place_on_cursor_monitor(h, 1120, 780, true);
         let dpi = GetDpiForWindow(h).max(96);
         let f = Fonts::new(dpi);
         let edit = wide("Edit");
@@ -822,10 +938,11 @@ fn main() {
             scroll: 0,
             drag: None,
             specs,
-            white: CreateSolidBrush(WHITE),
+            white: CreateSolidBrush(th().ctl),
             ticking: false,
         });
         READY = true;
+        retheme(h, search);
         let p = pages::from_name(&page);
         app().open(p, false);
         ShowWindow(h, SW_SHOWNORMAL);

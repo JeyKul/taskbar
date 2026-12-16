@@ -38,6 +38,10 @@ impl Page for Colors {
         let (mut c, mut op) = (0u32, 0i32);
         let accent = if unsafe { windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut c, &mut op) } == 0 { format!("#{:06X}", c & 0xFFFFFF) } else { String::new() };
         r.push(card(6, '\u{E790}', "Accent color", "Opens Windows Settings to pick another", Ctl::Value(accent)));
+        let (look, aero) = crate::ui::look();
+        r.push(head("Taskbar apps"));
+        r.push(card(9, '\u{E771}', "App theme", "For Settings (Files follows later)", Ctl::Choice(vec!["Same as Windows".into(), "Light".into(), "Dark".into()], look as usize)));
+        r.push(card(10, '\u{E81E}', "Aero glass", "Blurred see-through background behind the cards", Ctl::Toggle(aero)));
         r.push(head("Related"));
         r.push(card(7, '\u{E771}', "Themes", "Opens Windows Settings", Ctl::Ext));
         r.push(card(8, '\u{E7F4}', "Contrast themes", "Opens Windows Settings", Ctl::Ext));
@@ -81,6 +85,16 @@ impl Page for Colors {
             (8, _) => {
                 exec("ms-settings:easeofaccess-highcontrast");
                 return Go::None;
+            }
+            (9, Act::Choose(i)) => {
+                crate::ui::set_look(i.min(2) as u32, crate::ui::look().1);
+                crate::retheme_later();
+                return Go::Refresh;
+            }
+            (10, Act::Toggle(on)) => {
+                crate::ui::set_look(crate::ui::look().0, on);
+                crate::retheme_later();
+                return Go::Refresh;
             }
             _ => return Go::None,
         }

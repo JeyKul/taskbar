@@ -8,17 +8,114 @@ use windows_sys::Win32::Graphics::Gdi::*;
 pub const fn rgb(c: u32) -> u32 {
     ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
 }
-pub const BG: u32 = rgb(0xF3F3F3);
-pub const CARD: u32 = rgb(0xFBFBFB);
-pub const CARD_HOT: u32 = rgb(0xF6F6F6);
-pub const WHITE: u32 = rgb(0xFFFFFF);
-pub const BORDER: u32 = rgb(0xE5E5E5);
-pub const NAV_HOT: u32 = rgb(0xEAEAEA);
-pub const NAV_SEL: u32 = rgb(0xE5E5E5);
-pub const ACCENT: u32 = rgb(0x0067C0);
-pub const TEXT: u32 = rgb(0x1A1A1A);
-pub const TEXT2: u32 = rgb(0x5F5F5F);
-pub const RED: u32 = rgb(0xC42B1C);
+
+/// Colours of the current look (COLORREF values). Light/dark follow Windows' app mode
+/// unless look.ini says otherwise; `aero` = glass (DWM acrylic) behind the background.
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub dark: bool,
+    pub aero: bool,
+    pub bg: u32,
+    pub card: u32,
+    pub card_hot: u32,
+    /// Inputs and buttons.
+    pub ctl: u32,
+    pub border: u32,
+    pub nav_hot: u32,
+    pub nav_sel: u32,
+    pub accent: u32,
+    pub text: u32,
+    pub text2: u32,
+    pub track: u32,
+    pub red: u32,
+    /// Slider thumb disc and the knob of a switched-on toggle.
+    pub thumb: u32,
+    pub knob: u32,
+}
+
+const LIGHT: Theme = Theme {
+    dark: false,
+    aero: false,
+    bg: rgb(0xF3F3F3),
+    card: rgb(0xFBFBFB),
+    card_hot: rgb(0xF6F6F6),
+    ctl: rgb(0xFFFFFF),
+    border: rgb(0xE5E5E5),
+    nav_hot: rgb(0xEAEAEA),
+    nav_sel: rgb(0xE5E5E5),
+    accent: rgb(0x0067C0),
+    text: rgb(0x1A1A1A),
+    text2: rgb(0x5F5F5F),
+    track: rgb(0x8A8A8A),
+    red: rgb(0xC42B1C),
+    thumb: rgb(0xFFFFFF),
+    knob: rgb(0xFFFFFF),
+};
+
+const DARK: Theme = Theme {
+    dark: true,
+    aero: false,
+    bg: rgb(0x202020),
+    card: rgb(0x2B2B2B),
+    card_hot: rgb(0x323232),
+    ctl: rgb(0x2D2D2D),
+    border: rgb(0x1C1C1C),
+    nav_hot: rgb(0x2D2D2D),
+    nav_sel: rgb(0x2D2D2D),
+    accent: rgb(0x4CC2FF),
+    text: rgb(0xFFFFFF),
+    text2: rgb(0xC5C5C5),
+    track: rgb(0x9A9A9A),
+    red: rgb(0xFF99A4),
+    thumb: rgb(0x454545),
+    knob: rgb(0x000000),
+};
+
+static THEME: std::sync::RwLock<Theme> = std::sync::RwLock::new(LIGHT);
+
+/// The current colours.
+pub fn th() -> Theme {
+    THEME.read().map(|t| *t).unwrap_or(LIGHT)
+}
+
+/// look.ini: `theme=0|1|2` (same as Windows, light, dark), `aero=0|1`. Shared by our apps.
+fn look_path() -> std::path::PathBuf {
+    common::data_dir().join("look.ini")
+}
+
+pub fn look() -> (u32, bool) {
+    let s = std::fs::read_to_string(look_path()).unwrap_or_default();
+    let get = |k: &str| s.lines().find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().parse::<u32>().ok());
+    (get("theme").unwrap_or(0).min(2), get("aero").unwrap_or(0) != 0)
+}
+
+pub fn set_look(theme: u32, aero: bool) {
+    let _ = std::fs::create_dir_all(common::data_dir());
+    let _ = std::fs::write(look_path(), format!("theme={theme}\r\naero={}\r\n", aero as u32));
+}
+
+/// Re-read Windows' app mode, accent palette and look.ini; returns the new theme.
+pub fn reload_theme() -> Theme {
+    use common::reg;
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER as HKCU;
+    let (mode, aero) = look();
+    let dark = match mode {
+        1 => false,
+        2 => true,
+        _ => reg::dw(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").unwrap_or(1) == 0,
+    };
+    let mut t = if dark { DARK } else { LIGHT };
+    t.aero = aero;
+    // Windows 11 uses a darker accent shade on light, a lighter one on dark.
+    if let Some(p) = reg::bin(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent", "AccentPalette").filter(|p| p.len() >= 32) {
+        let i = if dark { 1 } else { 4 } * 4;
+        t.accent = p[i] as u32 | (p[i + 1] as u32) << 8 | (p[i + 2] as u32) << 16;
+    }
+    if let Ok(mut g) = THEME.write() {
+        *g = t;
+    }
+    t
+}
 
 pub struct Fonts {
     pub body: HFONT,
@@ -75,17 +172,90 @@ pub fn fill(dc: HDC, rc: RECT, c: u32) {
         DeleteObject(b);
     }
 }
+/// Rounded rectangle, fill `f` and 1 px outline `l`, with anti-aliased corners:
+/// straight parts are plain fills, only the four corners are blended in (cheap).
 pub fn round(dc: HDC, rc: RECT, rad: i32, f: u32, l: u32) {
-    unsafe {
-        let b = CreateSolidBrush(f);
-        let p = CreatePen(PS_SOLID, 1, l);
-        let (ob, op) = (SelectObject(dc, b), SelectObject(dc, p));
-        RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, rad * 2, rad * 2);
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(b);
-        DeleteObject(p);
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    if w <= 0 || h <= 0 {
+        return;
     }
+    let rad = rad.min(w / 2).min(h / 2).max(0);
+    let edge = l != f;
+    if rad < 2 {
+        fill(dc, rc, if edge { l } else { f });
+        if edge && w > 2 && h > 2 {
+            fill(dc, r(rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1), f);
+        }
+        return;
+    }
+    let (o, i) = (if edge { 1 } else { 0 }, rad);
+    // Body: middle column full height, side columns between the corners.
+    fill(dc, r(rc.left + i, rc.top + o, rc.right - i, rc.bottom - o), f);
+    fill(dc, r(rc.left + o, rc.top + i, rc.left + i, rc.bottom - i), f);
+    fill(dc, r(rc.right - i, rc.top + i, rc.right - o, rc.bottom - i), f);
+    if edge {
+        fill(dc, r(rc.left + i, rc.top, rc.right - i, rc.top + 1), l);
+        fill(dc, r(rc.left + i, rc.bottom - 1, rc.right - i, rc.bottom), l);
+        fill(dc, r(rc.left, rc.top + i, rc.left + 1, rc.bottom - i), l);
+        fill(dc, r(rc.right - 1, rc.top + i, rc.right, rc.bottom - i), l);
+    }
+    for (x, y, mx, my) in [(rc.left, rc.top, false, false), (rc.right - rad, rc.top, true, false), (rc.left, rc.bottom - rad, false, true), (rc.right - rad, rc.bottom - rad, true, true)] {
+        unsafe { corner(dc, x, y, rad, f, if edge { Some(l) } else { None }, mx, my) };
+    }
+}
+
+/// One rad x rad corner of a rounded rect, 4x4 supersampled, alpha-blended onto `dc`.
+unsafe fn corner(dc: HDC, x: i32, y: i32, rad: i32, f: u32, l: Option<u32>, mx: bool, my: bool) {
+    let n = rad as usize;
+    let mut px = vec![0u32; n * n];
+    let rf = rad as f32;
+    let ch = |c: u32, s: u32| ((c >> s) & 0xFF) as f32;
+    for j in 0..n {
+        for i in 0..n {
+            // Distance measured from the corner's inner centre, mirrored per corner.
+            let (ci, cj) = (if mx { n - 1 - i } else { i }, if my { n - 1 - j } else { j });
+            let (mut r_, mut g_, mut b_, mut a_) = (0f32, 0f32, 0f32, 0f32);
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let (px_, py_) = (ci as f32 + (sx as f32 + 0.5) / 4.0, cj as f32 + (sy as f32 + 0.5) / 4.0);
+                    let d = ((rf - px_).powi(2) + (rf - py_).powi(2)).sqrt();
+                    if d <= rf {
+                        let c = match l {
+                            Some(l) if d > rf - 1.0 => l,
+                            _ => f,
+                        };
+                        r_ += ch(c, 0);
+                        g_ += ch(c, 8);
+                        b_ += ch(c, 16);
+                        a_ += 1.0;
+                    }
+                }
+            }
+            // Premultiplied BGRA.
+            let k = 1.0 / 16.0;
+            px[j * n + i] = ((a_ * k * 255.0) as u32) << 24 | ((r_ * k) as u32) << 16 | ((g_ * k) as u32) << 8 | (b_ * k) as u32;
+        }
+    }
+    blit_argb(dc, x, y, rad, rad, &px);
+}
+
+/// Alpha-blend a premultiplied top-down BGRA buffer onto `dc`.
+unsafe fn blit_argb(dc: HDC, x: i32, y: i32, w: i32, h: i32, px: &[u32]) {
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+    let mut bits = std::ptr::null_mut();
+    let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if bmp.is_null() || bits.is_null() {
+        return;
+    }
+    std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u32, px.len());
+    let mem = CreateCompatibleDC(dc);
+    let ob = SelectObject(mem, bmp);
+    let bf = BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 };
+    GdiAlphaBlend(dc, x, y, w, h, mem, 0, 0, w, h, bf);
+    SelectObject(mem, ob);
+    DeleteDC(mem);
+    DeleteObject(bmp);
 }
 pub fn text(dc: HDC, font: HFONT, c: u32, s: &str, mut rc: RECT, f: u32) {
     let w: Vec<u16> = s.encode_utf16().collect();
@@ -276,19 +446,19 @@ pub fn choice_rect(px: Px, rc: &RECT) -> RECT {
 /// Paint one row. `hot` = the part under the mouse.
 pub fn paint_row(dc: HDC, f: &Fonts, px: Px, row: &Row, rc: RECT, hot: Option<Part>) {
     match row {
-        Row::Head(s) => text(dc, f.sub, TEXT, s, r(rc.left + px.s(2), rc.top + px.s(14), rc.right, rc.bottom - px.s(2)), ONE),
-        Row::Note(s) => text(dc, f.body, TEXT2, s, r(rc.left + px.s(2), rc.top + px.s(4), rc.right, rc.bottom), DT_WORDBREAK | DT_NOPREFIX),
-        Row::Big(s) => text(dc, f.title, TEXT, s, r(rc.left + px.s(2), rc.top, rc.right, rc.bottom), ONE),
+        Row::Head(s) => text(dc, f.sub, th().text, s, r(rc.left + px.s(2), rc.top + px.s(14), rc.right, rc.bottom - px.s(2)), ONE),
+        Row::Note(s) => text(dc, f.body, th().text2, s, r(rc.left + px.s(2), rc.top + px.s(4), rc.right, rc.bottom), DT_WORDBREAK | DT_NOPREFIX),
+        Row::Big(s) => text(dc, f.title, th().text, s, r(rc.left + px.s(2), rc.top, rc.right, rc.bottom), ONE),
         Row::Card(c) => paint_card(dc, f, px, c, rc, hot),
     }
 }
 
 fn paint_card(dc: HDC, f: &Fonts, px: Px, c: &Card, rc: RECT, hot: Option<Part>) {
     let clickable = matches!(c.ctl, Ctl::Go | Ctl::Ext | Ctl::Toggle(_) | Ctl::Choice(..));
-    let bg = if clickable && hot.is_some() { CARD_HOT } else { CARD };
-    round(dc, rc, px.s(4), bg, BORDER);
+    let bg = if clickable && hot.is_some() { th().card_hot } else { th().card };
+    round(dc, rc, px.s(4), bg, th().border);
     let muted = matches!(c.ctl, Ctl::Slider(..)) && c.glyph == '\u{E74F}';
-    let gc = if hot == Some(Part::Glyph) { ACCENT } else if muted { TEXT2 } else { TEXT };
+    let gc = if hot == Some(Part::Glyph) { th().accent } else if muted { th().text2 } else { th().text };
     text(dc, f.glyph, gc, &c.glyph.to_string(), r(rc.left + px.s(18), rc.top, rc.left + px.s(44), rc.bottom), ONE | DT_CENTER);
     // Room for the control on the right.
     let ctl_w = match &c.ctl {
@@ -311,18 +481,18 @@ fn paint_card(dc: HDC, f: &Fonts, px: Px, c: &Card, rc: RECT, hot: Option<Part>)
         (rc.top + px.s(13), rc.top + px.s(35))
     };
     if c.sub.is_empty() && c.meter.is_none() {
-        text(dc, f.body, TEXT, &c.title, r(tx, rc.top, tr, rc.bottom), ONE);
+        text(dc, f.body, th().text, &c.title, r(tx, rc.top, tr, rc.bottom), ONE);
     } else {
-        text(dc, f.body, TEXT, &c.title, r(tx, title_y, tr, title_y + px.s(22)), ONE);
-        text(dc, f.small, TEXT2, &c.sub, r(tx, sub_y, tr, sub_y + px.s(20)), ONE);
+        text(dc, f.body, th().text, &c.title, r(tx, title_y, tr, title_y + px.s(22)), ONE);
+        text(dc, f.small, th().text2, &c.sub, r(tx, sub_y, tr, sub_y + px.s(20)), ONE);
     }
     if let Some(m) = c.meter {
         let y = rc.top + px.s(60);
         let bar = r(tx, y, tr.max(tx + px.s(100)), y + px.s(6));
-        round(dc, bar, px.s(3), BORDER, BORDER);
+        round(dc, bar, px.s(3), th().border, th().border);
         let w = ((bar.right - bar.left) as f32 * m.clamp(0.0, 1.0)) as i32;
         if w > 0 {
-            let col = if m > 0.9 { RED } else { ACCENT };
+            let col = if m > 0.9 { th().red } else { th().accent };
             round(dc, r(bar.left, bar.top, bar.left + w, bar.bottom), px.s(3), col, col);
         }
     }
@@ -330,42 +500,42 @@ fn paint_card(dc: HDC, f: &Fonts, px: Px, c: &Card, rc: RECT, hot: Option<Part>)
     let right = rc.right - px.s(16);
     match &c.ctl {
         Ctl::None => {}
-        Ctl::Go => text(dc, f.glyph_small, TEXT, "\u{E76C}", r(right - px.s(20), rc.top, right, rc.bottom), ONE | DT_CENTER),
-        Ctl::Ext => text(dc, f.glyph_small, TEXT, "\u{E8A7}", r(right - px.s(20), rc.top, right, rc.bottom), ONE | DT_CENTER),
-        Ctl::Value(v) => text(dc, f.body, TEXT2, v, r(tr, rc.top, right, rc.bottom), ONE | DT_RIGHT),
+        Ctl::Go => text(dc, f.glyph_small, th().text, "\u{E76C}", r(right - px.s(20), rc.top, right, rc.bottom), ONE | DT_CENTER),
+        Ctl::Ext => text(dc, f.glyph_small, th().text, "\u{E8A7}", r(right - px.s(20), rc.top, right, rc.bottom), ONE | DT_CENTER),
+        Ctl::Value(v) => text(dc, f.body, th().text2, v, r(tr, rc.top, right, rc.bottom), ONE | DT_RIGHT),
         Ctl::Toggle(on) => {
             let sw = r(right - px.s(40), m - px.s(10), right, m + px.s(10));
             if *on {
-                round(dc, sw, px.s(10), ACCENT, ACCENT);
+                round(dc, sw, px.s(10), th().accent, th().accent);
                 let k = r(sw.right - px.s(17), m - px.s(7), sw.right - px.s(3), m + px.s(7));
-                unsafe { draw_dot(dc, k, WHITE) };
+                unsafe { draw_dot(dc, k, th().knob) };
             } else {
-                round(dc, sw, px.s(10), WHITE, TEXT2);
+                round(dc, sw, px.s(10), th().ctl, th().text2);
                 let k = r(sw.left + px.s(5), m - px.s(5), sw.left + px.s(15), m + px.s(5));
-                unsafe { draw_dot(dc, k, TEXT2) };
+                unsafe { draw_dot(dc, k, th().text2) };
             }
-            text(dc, f.body, TEXT, if *on { "On" } else { "Off" }, r(sw.left - px.s(60), rc.top, sw.left - px.s(12), rc.bottom), ONE | DT_RIGHT);
+            text(dc, f.body, th().text, if *on { "On" } else { "Off" }, r(sw.left - px.s(60), rc.top, sw.left - px.s(12), rc.bottom), ONE | DT_RIGHT);
         }
         Ctl::Slider(v, label) => {
             let t = slider_track(px, &rc);
             let (l, rr) = (t.left + px.s(10), t.right - px.s(10));
             let x = l + ((rr - l) as f32 * v.clamp(0.0, 1.0)) as i32;
-            round(dc, r(l, m - px.s(2), rr, m + px.s(2)), px.s(2), rgb(0x8A8A8A), rgb(0x8A8A8A));
-            round(dc, r(l, m - px.s(2), x.max(l + 1), m + px.s(2)), px.s(2), ACCENT, ACCENT);
+            round(dc, r(l, m - px.s(2), rr, m + px.s(2)), px.s(2), th().track, th().track);
+            round(dc, r(l, m - px.s(2), x.max(l + 1), m + px.s(2)), px.s(2), th().accent, th().accent);
             unsafe {
-                draw_dot(dc, r(x - px.s(10), m - px.s(10), x + px.s(10), m + px.s(10)), BORDER);
-                draw_dot(dc, r(x - px.s(9), m - px.s(9), x + px.s(9), m + px.s(9)), WHITE);
+                draw_dot(dc, r(x - px.s(10), m - px.s(10), x + px.s(10), m + px.s(10)), if th().dark { th().thumb } else { th().border });
+                draw_dot(dc, r(x - px.s(9), m - px.s(9), x + px.s(9), m + px.s(9)), th().thumb);
                 let k = if hot == Some(Part::Ctl) { 7 } else { 5 };
-                draw_dot(dc, r(x - px.s(k), m - px.s(k), x + px.s(k), m + px.s(k)), ACCENT);
+                draw_dot(dc, r(x - px.s(k), m - px.s(k), x + px.s(k), m + px.s(k)), th().accent);
             }
-            text(dc, f.body, TEXT2, label, r(t.right + px.s(8), rc.top, right, rc.bottom), ONE | DT_RIGHT);
+            text(dc, f.body, th().text2, label, r(t.right + px.s(8), rc.top, right, rc.bottom), ONE | DT_RIGHT);
         }
         Ctl::Choice(opts, sel) => {
             let b = choice_box(px, &rc);
-            round(dc, b, px.s(4), if hot == Some(Part::Ctl) { CARD_HOT } else { WHITE }, BORDER);
+            round(dc, b, px.s(4), if hot == Some(Part::Ctl) { th().card_hot } else { th().ctl }, th().border);
             let s = opts.get(*sel).map(|s| s.as_str()).unwrap_or("");
-            text(dc, f.body, TEXT, s, r(b.left + px.s(12), b.top, b.right - px.s(34), b.bottom), ONE);
-            text(dc, f.glyph_small, TEXT2, "\u{E70D}", r(b.right - px.s(30), b.top, b.right - px.s(10), b.bottom), ONE | DT_CENTER);
+            text(dc, f.body, th().text, s, r(b.left + px.s(12), b.top, b.right - px.s(34), b.bottom), ONE);
+            text(dc, f.glyph_small, th().text2, "\u{E70D}", r(b.right - px.s(30), b.top, b.right - px.s(10), b.bottom), ONE | DT_CENTER);
         }
         Ctl::Button(label) => button(dc, f, px, button_box(dc, f, px, &rc, label, right), label, hot == Some(Part::Ctl)),
         Ctl::Buttons(a, b) => {
@@ -377,17 +547,12 @@ fn paint_card(dc: HDC, f: &Fonts, px: Px, c: &Card, rc: RECT, hot: Option<Part>)
 }
 
 fn button(dc: HDC, f: &Fonts, px: Px, b: RECT, label: &str, hot: bool) {
-    round(dc, b, px.s(4), if hot { CARD_HOT } else { WHITE }, BORDER);
-    text(dc, f.body, TEXT, label, b, ONE | DT_CENTER);
+    round(dc, b, px.s(4), if hot { th().card_hot } else { th().ctl }, th().border);
+    text(dc, f.body, th().text, label, b, ONE | DT_CENTER);
 }
 
+/// Anti-aliased filled circle in a square `rc`.
 unsafe fn draw_dot(dc: HDC, rc: RECT, c: u32) {
-    let b = CreateSolidBrush(c);
-    let p = CreatePen(PS_SOLID, 1, c);
-    let (ob, op) = (SelectObject(dc, b), SelectObject(dc, p));
-    Ellipse(dc, rc.left, rc.top, rc.right, rc.bottom);
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    DeleteObject(b);
-    DeleteObject(p);
+    let d = (rc.right - rc.left).min(rc.bottom - rc.top);
+    round(dc, r(rc.left, rc.top, rc.left + d, rc.top + d), d / 2, c, c);
 }

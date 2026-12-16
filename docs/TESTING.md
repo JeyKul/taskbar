@@ -192,3 +192,6 @@ To test by the user: drop a file into a chat/mail; drag folders onto Favorites a
 
 To test by the user: connect the Buds3 Pro -> Bluetooth tray glyph gets a triangle on each side within ~1 s; disconnect -> they go.
 | 2026-12-16 | 6f7d7ba | Buds3 Pro connected | Bluetooth tray glyph shows the triangles (confirmed by user) |
+| 2026-12-16 | (this) | tb-settings dark (Windows apps dark), Aero glass on, switch to light | follows live, glass shows blurred desktop, toggles smooth; window opens at full size on the cursor's monitor |
+
+To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme Light/Dark override.
