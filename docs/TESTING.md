@@ -197,3 +197,4 @@ To test by the user: connect the Buds3 Pro -> Bluetooth tray glyph gets a triang
 To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme Light/Dark override.
 | 2026-12-16 | (this) | tb-settings light + Aero | cards translucent, wallpaper colours show through, text crisp; inactive window falls back to solid (Windows acrylic behaviour) |
 | 2026-12-16 | (this) | Colors > Card opacity, drag 0..100 in dark and light | live update, 100 = solid cards, 0 = clear |
+| 2026-12-16 | (this) | Colors: App theme Light/Dark/Windows, Aero on/off, Card opacity, Glass tint, When not focused | Settings, Files and the copy window switch live; unfocused window fades to solid (or stays glass); context menus follow dark/light |

@@ -11,6 +11,7 @@ pub mod assoc;
 pub mod audio;
 pub mod bt;
 pub mod net;
+pub mod look;
 pub mod reg;
 pub mod wifi;
 pub mod tbopts;

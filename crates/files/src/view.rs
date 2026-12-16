@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{SIZE, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GetStockObject, GradientFill, InvalidateRect,
     RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_SINGLELINE, DT_VCENTER, GRADIENT_FILL_RECT_V, GRADIENT_RECT, HDC, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID, SRCCOPY,
@@ -56,6 +56,13 @@ pub const ID_TREE: i32 = 101;
 pub const ID_ADDR: i32 = 102;
 pub const ID_SEARCH: i32 = 103;
 const TIMER_CHANGED: usize = 1;
+/// Focus fade of the glass (runs only while fading).
+const TIMER_FADE: usize = 7;
+
+thread_local! {
+    /// Fade of the window being painted (0 = glass, 1 = solid); `pal` reads it.
+    static CUR_FADE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
 
 // Common controls messages/notifications (numeric: stable Win32 ABI).
 const LVM_SETIMAGELIST: u32 = 0x1003;
@@ -155,26 +162,168 @@ const WM_MOUSELEAVE: u32 = 0x2A3;
 const fn rgb(c: u32) -> u32 {
     ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
 }
-// Windows 7 Aero-like palette (own values).
-/// Windows 7 "Sky" glass: the title bar gets this color too, so the address band
-/// looks like part of the frame.
-const FRAME: u32 = rgb(0xCCDDF1);
-const NAV_TOP: u32 = FRAME;
-const NAV_BOT: u32 = rgb(0xBDD1EA);
-const FRAME_EDGE: u32 = rgb(0x8EA7C7);
-const CMD_TOP: u32 = rgb(0xF6F9FD);
-const CMD_BOT: u32 = rgb(0xDFE8F4);
-const LINE: u32 = rgb(0xA0B4CC);
-const TEXT: u32 = rgb(0x1E395B);
-const TEXT_DIM: u32 = rgb(0x5A6E86);
-const HOT_FILL: u32 = rgb(0xE6F0FB);
-const HOT_LINE: u32 = rgb(0x8EB3DC);
-const BTN_ON: u32 = rgb(0x3874B5);
-const BTN_HOT: u32 = rgb(0x4C90D8);
-const BTN_OFF: u32 = rgb(0xB9C6D6);
-const DET_TOP: u32 = rgb(0xF3F7FB);
-const DET_BOT: u32 = rgb(0xE2EAF4);
-const WHITE: u32 = rgb(0xFFFFFF);
+/// Window colours. Light = Windows 7 "Sky" (own values), dark = the same layout in
+/// slate. With Aero the frame bands are translucent (see pal).
+#[derive(Clone, Copy)]
+struct Pal {
+    dark: bool,
+    aero: bool,
+    frame: u32,
+    nav_top: u32,
+    nav_bot: u32,
+    frame_edge: u32,
+    cmd_top: u32,
+    cmd_bot: u32,
+    line: u32,
+    text: u32,
+    text_dim: u32,
+    hot_fill: u32,
+    hot_line: u32,
+    btn_on: u32,
+    btn_hot: u32,
+    btn_off: u32,
+    det_top: u32,
+    det_bot: u32,
+    white: u32,
+    sel_top: u32,
+    sel_bot: u32,
+    sel_line: u32,
+    hov_top: u32,
+    hov_bot: u32,
+    hov_line: u32,
+    bar_top: u32,
+    bar_bot: u32,
+    bar_line: u32,
+    sep: u32,
+    det_line: u32,
+    err: u32,
+}
+
+const LIGHT: Pal = Pal {
+    dark: false,
+    aero: false,
+    frame: rgb(0xCCDDF1),
+    nav_top: rgb(0xCCDDF1),
+    nav_bot: rgb(0xBDD1EA),
+    frame_edge: rgb(0x8EA7C7),
+    cmd_top: rgb(0xF6F9FD),
+    cmd_bot: rgb(0xDFE8F4),
+    line: rgb(0xA0B4CC),
+    text: rgb(0x1E395B),
+    text_dim: rgb(0x5A6E86),
+    hot_fill: rgb(0xE6F0FB),
+    hot_line: rgb(0x8EB3DC),
+    btn_on: rgb(0x3874B5),
+    btn_hot: rgb(0x4C90D8),
+    btn_off: rgb(0xB9C6D6),
+    det_top: rgb(0xF3F7FB),
+    det_bot: rgb(0xE2EAF4),
+    white: rgb(0xFFFFFF),
+    sel_top: rgb(0xDCEBFC),
+    sel_bot: rgb(0xC1DBFC),
+    sel_line: rgb(0x7DA2CE),
+    hov_top: rgb(0xFAFBFD),
+    hov_bot: rgb(0xEBF3FD),
+    hov_line: rgb(0xB8D6FB),
+    bar_top: rgb(0xE6E6E6),
+    bar_bot: rgb(0xF5F5F5),
+    bar_line: rgb(0xBCBCBC),
+    sep: rgb(0xD5DFE5),
+    det_line: rgb(0xC5D3E3),
+    err: rgb(0xC42B1C),
+};
+
+const DARK: Pal = Pal {
+    dark: true,
+    aero: false,
+    frame: rgb(0x1F2631),
+    nav_top: rgb(0x1F2631),
+    nav_bot: rgb(0x1A2029),
+    frame_edge: rgb(0x3A4656),
+    cmd_top: rgb(0x2A313B),
+    cmd_bot: rgb(0x232A33),
+    line: rgb(0x3E4A5A),
+    text: rgb(0xE6EEF8),
+    text_dim: rgb(0xA3B1C2),
+    hot_fill: rgb(0x2F3B4B),
+    hot_line: rgb(0x4F6F96),
+    btn_on: rgb(0x4C90D8),
+    btn_hot: rgb(0x6AA8EA),
+    btn_off: rgb(0x4A5563),
+    det_top: rgb(0x262D36),
+    det_bot: rgb(0x20262E),
+    white: rgb(0x191C21),
+    sel_top: rgb(0x2E4A6E),
+    sel_bot: rgb(0x27405F),
+    sel_line: rgb(0x4D79AD),
+    hov_top: rgb(0x283444),
+    hov_bot: rgb(0x243040),
+    hov_line: rgb(0x3F5A7C),
+    bar_top: rgb(0x3A3F46),
+    bar_bot: rgb(0x33383F),
+    bar_line: rgb(0x555B63),
+    sep: rgb(0x2E3640),
+    det_line: rgb(0x36414E),
+    err: rgb(0xFF99A4),
+};
+
+static PAL: std::sync::RwLock<Pal> = std::sync::RwLock::new(LIGHT);
+static OPACITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(50);
+/// Aero paints twice (over black = 0, over white = 1); alpha comes from the difference.
+static PASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Re-read the look (light/dark/aero) for all Files windows.
+fn reload_pal() -> Pal {
+    let mut p = if common::look::dark() { DARK } else { LIGHT };
+    p.aero = common::look::aero();
+    OPACITY.store(common::look::opacity(), std::sync::atomic::Ordering::Relaxed);
+    common::look::menus(p.dark);
+    if let Ok(mut g) = PAL.write() {
+        *g = p;
+    }
+    p
+}
+
+/// Colours without glass (native controls, edits).
+fn solid_aero() -> bool {
+    PAL.read().map(|p| p.aero).unwrap_or(false)
+}
+
+fn solid() -> Pal {
+    let mut p = PAL.read().map(|p| *p).unwrap_or(LIGHT);
+    p.aero = false;
+    p
+}
+
+/// Current colours. With Aero, the frame bands are their colour at a given opacity over
+/// the pass backdrop (Win7: the glass frame flows into the address and command bars).
+fn pal() -> Pal {
+    let p = PAL.read().map(|p| *p).unwrap_or(LIGHT);
+    if !p.aero {
+        return p;
+    }
+    let behind = if PASS.load(std::sync::atomic::Ordering::Relaxed) == 1 { 255.0 } else { 0.0 };
+    let v = OPACITY.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+    let glass = |c: u32, a: f32| {
+        // Slider: 0 clear, 50 designed, 100 solid.
+        let a = if v <= 0.5 { a * v * 2.0 } else { a + (1.0 - a) * (v - 0.5) * 2.0 };
+        let one = |s: u32| ((((c >> s) & 0xFF) as f32 * a + behind * (1.0 - a)).round() as u32) << s;
+        one(0) | one(8) | one(16)
+    };
+    let f = CUR_FADE.with(|c| c.get());
+    let glass = |c: u32, a: f32| common::look::lerp(glass(c, a), c, f);
+    let mut g = p;
+    g.frame = glass(p.frame, 0.25);
+    g.nav_top = glass(p.nav_top, 0.25);
+    g.nav_bot = glass(p.nav_bot, 0.35);
+    g.cmd_top = glass(p.cmd_top, 0.55);
+    g.cmd_bot = glass(p.cmd_bot, 0.65);
+    g.det_top = glass(p.det_top, 0.55);
+    g.det_bot = glass(p.det_bot, 0.65);
+    g.det_line = glass(p.det_line, 0.8);
+    g.frame_edge = glass(p.frame_edge, 0.6);
+    g
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hot {
@@ -192,6 +341,8 @@ enum Hot {
 
 pub struct Win {
     h: HWND,
+    /// Focus fade of the glass: 0 = glass, 1 = solid.
+    fade: f32,
     list: HWND,
     tree: HWND,
     addr: HWND,
@@ -392,6 +543,48 @@ impl Win {
     }
 
     // ---- layout ----
+    /// Light/dark/glass for this window: frame, native controls, menus.
+    unsafe fn apply_look(&mut self) {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        let p = reload_pal();
+        let h = self.h;
+        common::look::title_bar(h, p.dark);
+        // W7 frame: title bar in the band colour, no title text (the address bar says
+        // where you are), a matching border. On glass DWM draws the frame itself.
+        let d = 0xFFFF_FFFFu32; // DWMWA_COLOR_DEFAULT
+        let (cap, txt, edge) = if p.aero { (d, d, d) } else { (p.frame, p.frame, p.frame_edge) };
+        for (attr, c) in [(35u32, cap), (36, txt), (34, edge)] {
+            DwmSetWindowAttribute(h, attr, &c as *const u32 as _, 4);
+        }
+        common::look::glass(h, p.aero, p.dark);
+        let th = wide(if p.dark { "DarkMode_Explorer" } else { "Explorer" });
+        SetWindowTheme(self.list, th.as_ptr(), null());
+        SetWindowTheme(self.tree, th.as_ptr(), null());
+        let hdr = send(self.list, 0x101F /* LVM_GETHEADER */, 0, 0) as HWND;
+        if !hdr.is_null() {
+            let ht = wide("DarkMode_ItemsView");
+            SetWindowTheme(hdr, if p.dark { ht.as_ptr() } else { null() }, null());
+        }
+        let (bk, fg) = if p.dark { (p.white as isize, p.text as isize) } else { (p.white as isize, 0) };
+        send(self.list, 0x1001 /* LVM_SETBKCOLOR */, 0, bk);
+        send(self.list, 0x1026 /* LVM_SETTEXTBKCOLOR */, 0, bk);
+        send(self.list, 0x1024 /* LVM_SETTEXTCOLOR */, 0, fg);
+        send(self.tree, 0x111D /* TVM_SETBKCOLOR */, 0, if p.dark { bk } else { -1 });
+        send(self.tree, 0x111E /* TVM_SETTEXTCOLOR */, 0, if p.dark { fg } else { -1 });
+        // GDI-drawn children have no alpha: on glass each becomes its own opaque layer.
+        for c in [self.list, self.tree, self.search, self.addr] {
+            let ex = GetWindowLongPtrW(c, GWL_EXSTYLE) as u32;
+            let ex = if p.aero { ex | WS_EX_LAYERED } else { ex & !WS_EX_LAYERED };
+            SetWindowLongPtrW(c, GWL_EXSTYLE, ex as isize);
+            if p.aero {
+                SetLayeredWindowAttributes(c, 0, 255, LWA_ALPHA);
+            }
+        }
+        let inactive = GetForegroundWindow() != h;
+        self.fade = if inactive && common::look::inactive_solid() { 1.0 } else { 0.0 };
+        windows_sys::Win32::Graphics::Gdi::RedrawWindow(h, null(), null_mut(), 0x1 | 0x4 | 0x80 | 0x400 /* INVALIDATE|ERASE|ALLCHILDREN|FRAME */);
+    }
+
     fn nav_h(&self) -> i32 {
         self.s(40)
     }
@@ -964,13 +1157,13 @@ impl Win {
         let st = send(self.list, LVM_GETITEMSTATE, i, 0x3) as u32; // focused | selected
         let hot = send(self.list, LVM_GETHOTITEM, 0, 0) == i as isize;
         let b = RECT { left: r.left + self.s(2), top: r.top + self.s(2), right: r.right - self.s(2), bottom: r.bottom - self.s(2) };
-        fill(dc, r, WHITE);
+        fill(dc, r, pal().white);
         if st & 0x2 != 0 {
-            vgrad(dc, b, rgb(0xDCEBFC), rgb(0xC1DBFC));
-            frame(dc, b, rgb(0x7DA2CE));
+            vgrad(dc, b, pal().sel_top, pal().sel_bot);
+            frame(dc, b, pal().sel_line);
         } else if hot {
-            vgrad(dc, b, rgb(0xFAFBFD), rgb(0xEBF3FD));
-            frame(dc, b, rgb(0xB8D6FB));
+            vgrad(dc, b, pal().hov_top, pal().hov_bot);
+            frame(dc, b, pal().hov_line);
         }
         let path = self.path.clone();
         let icon = self.icons.get(&path, &mut self.all[k]);
@@ -983,20 +1176,20 @@ impl Win {
         let name = self.all[k].name.clone();
         let lh = self.s(17);
         let y0 = b.top + self.s(4);
-        text(dc, self.font, TEXT, &name, RECT { left: tx, top: y0, right, bottom: y0 + lh }, f);
+        text(dc, self.font, pal().text, &name, RECT { left: tx, top: y0, right, bottom: y0 + lh }, f);
         if total > 0 {
             // Usage bar: blue, red when over 90 % full (W7).
             let bar = RECT { left: tx, top: y0 + lh + self.s(2), right, bottom: y0 + lh + self.s(2) + self.s(13) };
-            vgrad(dc, bar, rgb(0xE6E6E6), rgb(0xF5F5F5));
+            vgrad(dc, bar, pal().bar_top, pal().bar_bot);
             let used = total.saturating_sub(free) as f64 / total as f64;
             let w = ((bar.right - bar.left - 2) as f64 * used) as i32;
             let full = used > 0.9;
             let (c1, c2) = if full { (rgb(0xE5505A), rgb(0xC6131E)) } else { (rgb(0x37B0EB), rgb(0x1C87C9)) };
             vgrad(dc, RECT { left: bar.left + 1, top: bar.top + 1, right: bar.left + 1 + w, bottom: bar.bottom - 1 }, c1, c2);
-            frame(dc, bar, rgb(0xBCBCBC));
+            frame(dc, bar, pal().bar_line);
             let s = format!("{} free of {}", model::fmt_bytes(free), model::fmt_bytes(total));
             let ty = bar.bottom + self.s(2);
-            text(dc, self.font, TEXT_DIM, &s, RECT { left: tx, top: ty, right, bottom: ty + lh }, f);
+            text(dc, self.font, pal().text_dim, &s, RECT { left: tx, top: ty, right, bottom: ty + lh }, f);
         }
     }
 
@@ -1619,25 +1812,25 @@ impl Win {
     // ---- painting ----
     fn paint(&mut self, dc: HDC, cw: i32, ch: i32) {
         unsafe {
-            fill(dc, RECT { left: 0, top: 0, right: cw, bottom: ch }, WHITE);
+            fill(dc, RECT { left: 0, top: 0, right: cw, bottom: ch }, pal().white);
             let nav = RECT { left: 0, top: 0, right: cw, bottom: self.nav_h() };
-            vgrad(dc, nav, NAV_TOP, NAV_BOT);
+            vgrad(dc, nav, pal().nav_top, pal().nav_bot);
             let cmd = RECT { left: 0, top: nav.bottom, right: cw, bottom: nav.bottom + self.cmd_h() };
-            vgrad(dc, cmd, CMD_TOP, CMD_BOT);
-            fill(dc, RECT { top: cmd.bottom - 1, ..cmd }, LINE);
+            vgrad(dc, cmd, pal().cmd_top, pal().cmd_bot);
+            fill(dc, RECT { top: cmd.bottom - 1, ..cmd }, pal().line);
             SetBkMode(dc, TRANSPARENT as _);
 
             // Back / forward: round blue buttons.
             for (hot, r, on, g) in [(Hot::Back, self.back_rect(), self.hi > 0, "\u{E72B}"), (Hot::Fwd, self.fwd_rect(), self.hi + 1 < self.hist.len(), "\u{E72A}")] {
-                let c = if !on { BTN_OFF } else if self.hot == hot { BTN_HOT } else { BTN_ON };
+                let c = if !on { pal().btn_off } else if self.hot == hot { pal().btn_hot } else { pal().btn_on };
                 circle(dc, r, c);
-                text(dc, self.glyph, WHITE, g, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                text(dc, self.glyph, pal().white, g, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
             // Address box with breadcrumbs.
             let a = self.addr_rect();
-            fill(dc, a, WHITE);
-            frame(dc, a, if self.hot == Hot::Address { HOT_LINE } else { LINE });
+            fill(dc, a, pal().white);
+            frame(dc, a, if self.hot == Hot::Address { pal().hot_line } else { pal().line });
             self.crumb_rects.clear();
             if IsWindowVisible(self.addr) == 0 {
                 // W7: small icon of the place, then '>', then the crumbs.
@@ -1645,7 +1838,7 @@ impl Win {
                 let icon = self.place_icon();
                 ImageList_Draw(self.il[0], icon, dc, a.left + self.s(5), a.top + (a.bottom - a.top - isz) / 2, ILD_TRANSPARENT);
                 let lead = RECT { left: a.left + self.s(23), top: a.top, right: a.left + self.s(37), bottom: a.bottom };
-                text(dc, self.glyph, TEXT_DIM, "\u{E76C}", lead, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                text(dc, self.glyph, pal().text_dim, "\u{E76C}", lead, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 let mut x = lead.right;
                 let limit = self.refresh_rect().left - self.s(20);
                 // Drop leading crumbs that do not fit (W7 shows the tail).
@@ -1659,15 +1852,15 @@ impl Win {
                     let w = widths[i] - self.s(14);
                     let r = RECT { left: x, top: a.top + 2, right: (x + w).min(limit), bottom: a.bottom - 2 };
                     if self.hot == Hot::Crumb(i) {
-                        fill(dc, r, HOT_FILL);
-                        frame(dc, r, HOT_LINE);
+                        fill(dc, r, pal().hot_fill);
+                        frame(dc, r, pal().hot_line);
                     }
-                    text(dc, self.font, TEXT, &c.0, RECT { left: r.left + self.s(4), ..r }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    text(dc, self.font, pal().text, &c.0, RECT { left: r.left + self.s(4), ..r }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                     self.crumb_rects.push(r);
                     x = r.right;
                     if i + 1 < self.crumbs.len() {
                         let sr = RECT { left: x, top: a.top, right: x + self.s(14), bottom: a.bottom };
-                        text(dc, self.glyph, TEXT_DIM, "\u{E76C}", sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        text(dc, self.glyph, pal().text_dim, "\u{E76C}", sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                         x = sr.right;
                     }
                 }
@@ -1675,17 +1868,17 @@ impl Win {
             // History drop-down arrow left of refresh (W7).
             let rr = self.refresh_rect();
             let dd = RECT { left: rr.left - self.s(18), right: rr.left, ..rr };
-            text(dc, self.glyph, TEXT_DIM, "\u{E70D}", RECT { top: dd.top + self.s(1), ..dd }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            text(dc, self.glyph, pal().text_dim, "\u{E70D}", RECT { top: dd.top + self.s(1), ..dd }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             if self.hot == Hot::Refresh {
-                fill(dc, RECT { left: rr.left + 1, top: rr.top + 1, right: rr.right - 1, bottom: rr.bottom - 1 }, HOT_FILL);
+                fill(dc, RECT { left: rr.left + 1, top: rr.top + 1, right: rr.right - 1, bottom: rr.bottom - 1 }, pal().hot_fill);
             }
-            fill(dc, RECT { left: rr.left, top: rr.top + self.s(4), right: rr.left + 1, bottom: rr.bottom - self.s(4) }, LINE);
-            text(dc, self.glyph, TEXT, "\u{E72C}", rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            fill(dc, RECT { left: rr.left, top: rr.top + self.s(4), right: rr.left + 1, bottom: rr.bottom - self.s(4) }, pal().line);
+            text(dc, self.glyph, pal().text, "\u{E72C}", rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             // Search box frame (edit control sits inside).
             let sr = self.search_rect();
-            fill(dc, sr, WHITE);
-            frame(dc, sr, LINE);
+            fill(dc, sr, pal().white);
+            frame(dc, sr, pal().line);
 
             // Command bar.
             for (b, label) in [(Hot::Organize, "Organize \u{25BE}"), (Hot::Open, "Open"), (Hot::NewFolder, "New folder"), (Hot::Views, "")] {
@@ -1694,19 +1887,19 @@ impl Win {
                     continue;
                 }
                 if self.hot == b {
-                    round(dc, r, self.s(3), HOT_FILL, HOT_LINE);
+                    round(dc, r, self.s(3), pal().hot_fill, pal().hot_line);
                 }
                 if b == Hot::Views {
-                    text(dc, self.glyph, TEXT, "\u{E8FD}  \u{E70D}", r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(dc, self.glyph, pal().text, "\u{E8FD}  \u{E70D}", r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 } else {
-                    text(dc, self.font, TEXT, label, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(dc, self.font, pal().text, label, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
             }
 
             // Separator between tree and list.
             let top = cmd.bottom;
             let bot = ch - self.det_h();
-            fill(dc, RECT { left: self.tree_w(), top, right: self.tree_w() + 1, bottom: bot }, rgb(0xD5DFE5));
+            fill(dc, RECT { left: self.tree_w(), top, right: self.tree_w() + 1, bottom: bot }, pal().sep);
 
             self.paint_details(dc, RECT { left: 0, top: bot, right: cw, bottom: ch });
         }
@@ -1714,8 +1907,8 @@ impl Win {
 
     fn paint_details(&mut self, dc: HDC, r: RECT) {
         unsafe {
-            vgrad(dc, r, DET_TOP, DET_BOT);
-            fill(dc, RECT { bottom: r.top + 1, ..r }, rgb(0xC5D3E3));
+            vgrad(dc, r, pal().det_top, pal().det_bot);
+            fill(dc, RECT { bottom: r.top + 1, ..r }, pal().det_line);
             let sel = self.selected();
             let ic = self.s(48);
             let ix = r.left + self.s(16);
@@ -1725,26 +1918,26 @@ impl Win {
             let line = move |i: i32| RECT { left: tx, top: r.top + p8 + i * p17, right: r.right - p16, bottom: r.top + p8 + (i + 1) * p17 };
             let f = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
             if let Some(e) = &self.error {
-                text(dc, self.font, rgb(0xC42B1C), e, line(1), f);
+                text(dc, self.font, pal().err, e, line(1), f);
                 return;
             }
             match sel.len() {
                 0 if !self.in_folder() && self.error.is_none() => {
                     let info = self.pc_info.get_or_insert_with(pc_info).clone();
                     ImageList_Draw(self.il[2], self.comp_icon, dc, ix, iy, ILD_TRANSPARENT);
-                    text(dc, self.bold, TEXT, &info[0], line(0), f);
+                    text(dc, self.bold, pal().text, &info[0], line(0), f);
                     let mut os = line(0);
                     os.left += self.s(200);
-                    text(dc, self.font, TEXT_DIM, &info[1], os, f);
-                    text(dc, self.font, TEXT, &info[2], line(1), f);
-                    text(dc, self.font, TEXT, &info[3], line(2), f);
+                    text(dc, self.font, pal().text_dim, &info[1], os, f);
+                    text(dc, self.font, pal().text, &info[2], line(1), f);
+                    text(dc, self.font, pal().text, &info[3], line(2), f);
                 }
                 0 => {
                     let icon = self.place_icon();
                     ImageList_Draw(self.il[2], icon, dc, ix, iy, ILD_TRANSPARENT);
                     let n = self.view.len();
                     let what = if self.loading && n == 0 { "Working on it...".to_string() } else { format!("{} item{}", model::group(n as u64), if n == 1 { "" } else { "s" }) };
-                    text(dc, self.big, TEXT, &what, RECT { top: line(0).top, bottom: line(1).bottom, ..line(0) }, f);
+                    text(dc, self.big, pal().text, &what, RECT { top: line(0).top, bottom: line(1).bottom, ..line(0) }, f);
                 }
                 1 => {
                     let k = sel[0];
@@ -1753,25 +1946,25 @@ impl Win {
                     ImageList_Draw(self.il[2], icon, dc, ix, iy, ILD_TRANSPARENT);
                     let e = &self.all[k];
                     let (name, dir, mtime, size, drive) = (e.name.clone(), e.dir, e.mtime, e.size, e.drive);
-                    text(dc, self.bold, TEXT, &name, line(0), f);
+                    text(dc, self.bold, pal().text, &name, line(0), f);
                     let ty = self.types.get(&self.all[k]).to_string();
-                    text(dc, self.font, TEXT_DIM, &ty, line(1), f);
+                    text(dc, self.font, pal().text_dim, &ty, line(1), f);
                     if let Some((total, free, _)) = drive {
-                        text(dc, self.font, TEXT, &format!("Space free: {}     Total size: {}", model::fmt_bytes(free), model::fmt_bytes(total)), line(2), f);
+                        text(dc, self.font, pal().text, &format!("Space free: {}     Total size: {}", model::fmt_bytes(free), model::fmt_bytes(total)), line(2), f);
                     } else {
-                        text(dc, self.font, TEXT, &format!("Date modified: {}", model::fmt_time(mtime)), line(2), f);
+                        text(dc, self.font, pal().text, &format!("Date modified: {}", model::fmt_time(mtime)), line(2), f);
                         if !dir {
                             let mut r3 = line(2);
                             r3.left += self.s(260);
-                            text(dc, self.font, TEXT, &format!("Size: {}", model::fmt_bytes(size)), r3, f);
+                            text(dc, self.font, pal().text, &format!("Size: {}", model::fmt_bytes(size)), r3, f);
                         }
                     }
                 }
                 n => {
                     let total: u64 = sel.iter().filter(|&&k| !self.all[k].dir).map(|&k| self.all[k].size).sum();
                     ImageList_Draw(self.il[2], model::sys_icon(Path::new("x"), 0x80, true), dc, ix, iy, ILD_TRANSPARENT);
-                    text(dc, self.bold, TEXT, &format!("{} items selected", model::group(n as u64)), line(0), f);
-                    text(dc, self.font, TEXT, &format!("Size: {}", model::fmt_bytes(total)), line(1), f);
+                    text(dc, self.bold, pal().text, &format!("{} items selected", model::group(n as u64)), line(0), f);
+                    text(dc, self.font, pal().text, &format!("Size: {}", model::fmt_bytes(total)), line(1), f);
                 }
             }
         }
@@ -2152,11 +2345,7 @@ pub fn open_window(path: PathBuf) {
         }
         let dpi = GetDpiForWindow(h).max(96);
         SetWindowPos(h, null_mut(), 0, 0, s(dpi, 980), s(dpi, 640), SWP_NOMOVE | SWP_NOZORDER);
-        // W7 frame: title bar in the glass color, no title text (the address bar says
-        // where you are), a matching border.
-        for (attr, c) in [(35u32, FRAME), (36, FRAME), (34, FRAME_EDGE)] {
-            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, attr, &c as *const u32 as _, 4);
-        }
+
         let (font, bold, big, glyph) = fonts(dpi);
         let mk = |cls: &str, style: u32, ex: u32, id: i32| {
             let c = wide(cls);
@@ -2192,6 +2381,7 @@ pub fn open_window(path: PathBuf) {
         }
         let w = Box::new(Win {
             h,
+            fade: 0.0,
             list,
             tree,
             addr,
@@ -2242,6 +2432,8 @@ pub fn open_window(path: PathBuf) {
         COUNT.with(|c| c.set(c.get() + 1));
         let w = &mut *wp;
         windows_sys::Win32::UI::Shell::DragAcceptFiles(h, 1);
+        w.apply_look();
+        w.fade = 0.0;
         w.build_tree();
         w.layout();
         w.navigate(path, true);
@@ -2269,9 +2461,47 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             let dc = BeginPaint(h, &mut ps);
             let (cw, ch) = w.client();
             let mem = CreateCompatibleDC(dc);
-            let bmp = CreateCompatibleBitmap(dc, cw.max(1), ch.max(1));
+            let (bw, bh) = (cw.max(1), ch.max(1));
+            let mut bi: windows_sys::Win32::Graphics::Gdi::BITMAPINFO = zeroed();
+            bi.bmiHeader.biSize = size_of::<windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = bw;
+            bi.bmiHeader.biHeight = -bh;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            let mut bits = null_mut();
+            let bmp = windows_sys::Win32::Graphics::Gdi::CreateDIBSection(dc, &bi, 0, &mut bits, null_mut(), 0);
             let ob = SelectObject(mem, bmp);
-            w.paint(mem, cw, ch);
+            CUR_FADE.with(|c| c.set(w.fade));
+            if solid_aero() && !bits.is_null() {
+                // Glass: paint over black, then over white; alpha = 1 - (white - black),
+                // the over-black colour is already premultiplied.
+                let mut bits2 = null_mut();
+                let bmp2 = windows_sys::Win32::Graphics::Gdi::CreateDIBSection(dc, &bi, 0, &mut bits2, null_mut(), 0);
+                PASS.store(0, std::sync::atomic::Ordering::Relaxed);
+                w.paint(mem, cw, ch);
+                if !bits2.is_null() {
+                    let o2 = SelectObject(mem, bmp2);
+                    windows_sys::Win32::Graphics::Gdi::SelectClipRgn(mem, null_mut());
+                    PASS.store(1, std::sync::atomic::Ordering::Relaxed);
+                    w.paint(mem, cw, ch);
+                    PASS.store(0, std::sync::atomic::Ordering::Relaxed);
+                    SelectObject(mem, o2);
+                    windows_sys::Win32::Graphics::Gdi::GdiFlush();
+                    let n = (bw * bh) as usize;
+                    let p0 = std::slice::from_raw_parts_mut(bits as *mut u32, n);
+                    let p1 = std::slice::from_raw_parts(bits2 as *const u32, n);
+                    for (b, &wt) in p0.iter_mut().zip(p1) {
+                        let ch = |v: u32, s: u32| ((v >> s) & 0xFF) as i32;
+                        let d = (0..3).map(|k| (ch(wt, k * 8) - ch(*b, k * 8)).clamp(0, 255)).sum::<i32>() / 3;
+                        let al = (255 - d) as u32;
+                        let c = |s: u32| (ch(*b, s) as u32).min(al) << s;
+                        *b = al << 24 | c(0) | c(8) | c(16);
+                    }
+                }
+                DeleteObject(bmp2);
+            } else {
+                w.paint(mem, cw, ch);
+            }
             BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
             SelectObject(mem, ob);
             DeleteObject(bmp);
@@ -2346,8 +2576,30 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_CTLCOLOREDIT => {
             let dc = wp as HDC;
-            SetTextColor(dc, rgb(0x000000));
-            GetStockObject(0 /* WHITE_BRUSH */) as LRESULT
+            let p = solid();
+            SetTextColor(dc, if p.dark { p.text } else { rgb(0x000000) });
+            windows_sys::Win32::Graphics::Gdi::SetBkColor(dc, p.white);
+            windows_sys::Win32::Graphics::Gdi::SetDCBrushColor(dc, p.white);
+            GetStockObject(18 /* DC_BRUSH */) as LRESULT
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE if common::look::is_change(lp) => {
+            w.apply_look();
+            DefWindowProcW(h, m, wp, lp)
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_ACTIVATE => {
+            if solid_aero() {
+                SetTimer(h, TIMER_FADE, 16, None);
+            }
+            DefWindowProcW(h, m, wp, lp)
+        }
+        WM_TIMER if wp == TIMER_FADE => {
+            let target = if GetForegroundWindow() == h || !common::look::inactive_solid() { 0.0 } else { 1.0 };
+            w.fade = common::look::fade_step(w.fade, target);
+            if w.fade == target {
+                KillTimer(h, TIMER_FADE);
+            }
+            InvalidateRect(h, null(), 0);
+            0
         }
         WM_LOADED => {
             let r = Box::from_raw(lp as *mut Result<Vec<Entry>, String>);

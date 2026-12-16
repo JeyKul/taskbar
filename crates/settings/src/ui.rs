@@ -97,19 +97,18 @@ pub fn th() -> Theme {
     }
     let behind = if PASS.load(std::sync::atomic::Ordering::Relaxed) == 1 { 255.0 } else { 0.0 };
     // Opacity slider: 0 -> clear glass, 50 -> the designed layer, 100 -> the solid theme colour.
-    let v = OPACITY.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+    // Focus fade: everything moves toward the solid theme while the window is inactive.
+    use common::look::{lerp, over, scale_alpha};
+    let op = OPACITY.load(std::sync::atomic::Ordering::Relaxed);
+    let f = fade();
     let comp = |tint: u32, a: f32, solid: u32| {
-        let lo = (v * 2.0).min(1.0);
-        let hi = ((v - 0.5) * 2.0).max(0.0);
-        let ch = |x: u32, s: u32| ((x >> s) & 0xFF) as f32;
-        let one = |s: u32| {
-            let glass = ch(tint, s) * a * lo + behind * (1.0 - a * lo);
-            ((glass + (ch(solid, s) - glass) * hi).round().clamp(0.0, 255.0) as u32) << s
-        };
-        one(0) | one(8) | one(16)
+        let hi = ((op as f32 / 100.0 - 0.5) * 2.0).max(0.0);
+        let g = over(tint, scale_alpha(a, op.min(50)), behind);
+        lerp(lerp(g, solid, hi), solid, f)
     };
     let mut g = t;
-    g.bg = (behind as u32) * 0x010101; // background stays clear glass
+    let ta = TINT.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+    g.bg = lerp(over(t.bg, ta, behind), t.bg, f);
     let (w, b) = (rgb(0xFFFFFF), rgb(0x000000));
     if t.dark {
         g.card = comp(w, 0.06, t.card);
@@ -130,29 +129,47 @@ pub fn th() -> Theme {
 }
 
 /// look.ini: `theme=0|1|2` (same as Windows, light, dark), `aero=0|1`. Shared by our apps.
-fn look_path() -> std::path::PathBuf {
-    common::data_dir().join("look.ini")
-}
-
-fn look_val(k: &str) -> Option<u32> {
-    let s = std::fs::read_to_string(look_path()).unwrap_or_default();
-    s.lines().find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().parse::<u32>().ok())
-}
-
 pub fn look() -> (u32, bool) {
-    (look_val("theme").unwrap_or(0).min(2), look_val("aero").unwrap_or(0) != 0)
+    (common::look::mode(), common::look::aero())
 }
 
 /// Glass layer opacity 0..=100 (0 = clear glass, 50 = default, 100 = solid cards).
 pub fn look_opacity() -> u32 {
-    look_val("opacity").unwrap_or(50).min(100)
+    common::look::opacity()
 }
 
 fn write_look(theme: u32, aero: bool, opacity: u32) {
-    let _ = std::fs::create_dir_all(common::data_dir());
-    let _ = std::fs::write(look_path(), format!("theme={theme}\r\naero={}\r\nopacity={opacity}\r\n", aero as u32));
+    common::look::set("theme", theme);
+    common::look::set("aero", aero as u32);
+    common::look::set("opacity", opacity);
+    common::look::notify();
 }
 
+/// Glass tint, live while dragging; save stores it and tells the other apps.
+pub fn set_tint(v: u32, save: bool) {
+    TINT.store(v.min(100), std::sync::atomic::Ordering::Relaxed);
+    if save {
+        common::look::set("tint", v.min(100));
+        common::look::notify();
+    }
+}
+
+pub fn set_inactive_solid(on: bool) {
+    common::look::set("inactive", (!on) as u32);
+    common::look::notify();
+}
+
+static TINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(50);
+/// Focus fade of the window, f32 bits (0 = glass, 1 = solid).
+static FADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn fade() -> f32 {
+    f32::from_bits(FADE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn set_fade(f: f32) {
+    FADE.store(f.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
 pub fn set_look(theme: u32, aero: bool) {
     write_look(theme, aero, look_opacity());
 }
@@ -170,21 +187,17 @@ static OPACITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new
 
 /// Re-read Windows' app mode, accent palette and look.ini; returns the new theme.
 pub fn reload_theme() -> Theme {
-    use common::reg;
-    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER as HKCU;
     let (mode, aero) = look();
     OPACITY.store(look_opacity(), std::sync::atomic::Ordering::Relaxed);
-    let dark = match mode {
-        1 => false,
-        2 => true,
-        _ => reg::dw(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").unwrap_or(1) == 0,
-    };
+    TINT.store(common::look::tint(), std::sync::atomic::Ordering::Relaxed);
+    let _ = mode;
+    let dark = common::look::dark();
+    common::look::menus(dark);
     let mut t = if dark { DARK } else { LIGHT };
     t.aero = aero;
     // Windows 11 uses a darker accent shade on light, a lighter one on dark.
-    if let Some(p) = reg::bin(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent", "AccentPalette").filter(|p| p.len() >= 32) {
-        let i = if dark { 1 } else { 4 } * 4;
-        t.accent = p[i] as u32 | (p[i + 1] as u32) << 8 | (p[i + 2] as u32) << 16;
+    if let Some(a) = common::look::accent(dark) {
+        t.accent = a;
     }
     if let Ok(mut g) = THEME.write() {
         *g = t;

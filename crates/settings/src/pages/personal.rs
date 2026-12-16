@@ -40,11 +40,15 @@ impl Page for Colors {
         r.push(card(6, '\u{E790}', "Accent color", "Opens Windows Settings to pick another", Ctl::Value(accent)));
         let (look, aero) = crate::ui::look();
         r.push(head("Taskbar apps"));
-        r.push(card(9, '\u{E771}', "App theme", "For Settings (Files follows later)", Ctl::Choice(vec!["Same as Windows".into(), "Light".into(), "Dark".into()], look as usize)));
+        r.push(card(9, '\u{E771}', "App theme", "Settings, Files and the copy window", Ctl::Choice(vec!["Same as Windows".into(), "Light".into(), "Dark".into()], look as usize)));
         r.push(card(10, '\u{E81E}', "Aero glass", "Blurred see-through background behind the cards", Ctl::Toggle(aero)));
         if aero {
             let o = crate::ui::look_opacity();
-            r.push(card(11, '\u{E793}', "Card opacity", "How much of the glass shows through", Ctl::Slider(o as f32 / 100.0, format!("{o}%"))));
+            r.push(card(11, '\u{E793}', "Card opacity", "How much of the glass shows through the cards", Ctl::Slider(o as f32 / 100.0, format!("{o}%"))));
+            let t = common::look::tint();
+            r.push(card(12, '\u{E790}', "Glass tint", "Theme colour over the blur behind everything", Ctl::Slider(t as f32 / 100.0, format!("{t}%"))));
+            let solid = common::look::inactive_solid();
+            r.push(card(13, '\u{E737}', "When not focused", "Fade to the solid theme or stay glass", Ctl::Choice(vec!["Fade to solid".into(), "Keep glass".into()], (!solid) as usize)));
         }
         r.push(head("Related"));
         r.push(card(7, '\u{E771}', "Themes", "Opens Windows Settings", Ctl::Ext));
@@ -93,6 +97,14 @@ impl Page for Colors {
             (9, Act::Choose(i)) => {
                 crate::ui::set_look(i.min(2) as u32, crate::ui::look().1);
                 crate::retheme_later();
+                return Go::Refresh;
+            }
+            (12, Act::Slide(v, done)) => {
+                crate::ui::set_tint((v * 100.0).round() as u32, done);
+                return Go::Refresh;
+            }
+            (13, Act::Choose(i)) => {
+                crate::ui::set_inactive_solid(i == 0);
                 return Go::Refresh;
             }
             (11, Act::Slide(v, done)) => {

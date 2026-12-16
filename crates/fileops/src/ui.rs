@@ -25,7 +25,6 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, OpenThemeDataForDpi, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -71,20 +70,18 @@ struct Theme {
     accent: u32,
 }
 
-fn apps_dark() -> bool {
-    let (k, v) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("AppsUseLightTheme"));
-    let mut d: u32 = 1;
-    let mut n = size_of::<u32>() as u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut d as *mut u32 as _, &mut n) };
-    r == 0 && d == 0
-}
 
 fn theme() -> Theme {
-    if apps_dark() {
+    let dark = common::look::dark();
+    let mut t = if dark {
         Theme { dark: true, bg: rgb(0x202020), text: rgb(0xFFFFFF), sub: rgb(0xC5C5C5), line: rgb(0x3A3A3A), hover: rgb(0x2D2D2D), accent: rgb(0x60CDFF) }
     } else {
         Theme { dark: false, bg: rgb(0xF3F3F3), text: rgb(0x1A1A1A), sub: rgb(0x5F5F5F), line: rgb(0xE0E0E0), hover: rgb(0xE6E6E6), accent: rgb(0x005FB8) }
+    };
+    if let Some(a) = common::look::accent(dark) {
+        t.accent = a;
     }
+    t
 }
 
 const PAUSED: u32 = rgb(0xE8B000);
@@ -649,6 +646,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             let cls = wide("PROGRESS");
             st.ptheme = OpenThemeDataForDpi(h, cls.as_ptr(), st.dpi);
             SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE if common::look::is_change(lp) => {
+            st.theme = theme();
+            common::look::title_bar(h, st.theme.dark);
+            InvalidateRect(h, null(), 0);
             0
         }
         WM_THEMECHANGED => {

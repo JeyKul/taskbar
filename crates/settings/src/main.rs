@@ -34,6 +34,8 @@ const EM_SETCUEBANNER: u32 = 0x1501;
 const WM_MOUSELEAVE: u32 = 0x2A3;
 const WM_POKE: u32 = WM_APP + 1;
 const TIMER_TICK: usize = 1;
+/// Focus fade animation (runs only while fading).
+const TIMER_FADE: usize = 2;
 const CLASS: &str = "TbSettings";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -97,14 +99,12 @@ fn solid_aero() -> bool {
 }
 
 unsafe fn retheme(h: HWND, search: HWND) {
-    use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     let t = reload_theme();
-    let dark: i32 = t.dark as i32;
-    DwmSetWindowAttribute(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark as *const i32 as _, 4);
-    let m = windows_sys::Win32::UI::Controls::MARGINS { cxLeftWidth: if t.aero { -1 } else { 0 }, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
-    DwmExtendFrameIntoClientArea(h, &m);
-    let backdrop: i32 = if t.aero { 3 /* DWMSBT_TRANSIENTWINDOW: acrylic */ } else { 0 /* auto */ };
-    DwmSetWindowAttribute(h, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop as *const i32 as _, 4);
+    common::look::title_bar(h, t.dark);
+    common::look::glass(h, t.aero, t.dark);
+    // Inactive look after a change: start where focus says.
+    let inactive = GetForegroundWindow() != h;
+    set_fade(if inactive && common::look::inactive_solid() { 1.0 } else { 0.0 });
     // The search box draws itself with GDI (no alpha): on glass it becomes its own opaque layer.
     if !search.is_null() {
         let ex = GetWindowLongPtrW(search, GWL_EXSTYLE) as u32;
@@ -790,7 +790,20 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             0
         }
+        WM_TIMER if wp == TIMER_FADE => {
+            let target = if GetForegroundWindow() == h || !common::look::inactive_solid() { 0.0 } else { 1.0 };
+            let f = common::look::fade_step(fade(), target);
+            set_fade(f);
+            if f == target {
+                KillTimer(h, TIMER_FADE);
+            }
+            InvalidateRect(h, null(), 0);
+            0
+        }
         WM_ACTIVATE => {
+            if th().aero {
+                SetTimer(h, TIMER_FADE, 16, None);
+            }
             // Back in front: pick up changes made elsewhere (volume keys, other apps).
             if wp & 0xFFFF != 0 && !a.home() && a.drag.is_none() {
                 a.refresh();
@@ -837,7 +850,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         // Windows switched light/dark or the accent colour: follow it.
-        WM_SETTINGCHANGE if lp != 0 && common::pwstr(lp as *const u16) == "ImmersiveColorSet" => {
+        WM_SETTINGCHANGE if common::look::is_change(lp) => {
             retheme(h, a.search);
             0
         }
