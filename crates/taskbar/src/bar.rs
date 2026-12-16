@@ -94,6 +94,7 @@ enum Hit {
     Tray(usize),
     Chevron,
     ShowDesk,
+    Bt,
     Net,
     Vol,
     Clock,
@@ -119,6 +120,8 @@ struct State {
     /// NL_NETWORK_CONNECTIVITY_LEVEL_HINT
     net: i32,
     link: sys::Link,
+    /// A Bluetooth radio is on: show its icon left of network.
+    bt: bool,
     pins: Vec<pins::Pin>,
     pin_stamp: pins::Stamp,
     /// Keys of tray icons the user moved to the overflow popup.
@@ -175,11 +178,11 @@ impl State {
         self.px(self.theme.tray_cell + 6)
     }
     fn sys_left(&self) -> i32 {
-        self.clock_rect().left - 2 * self.sys_cell()
+        self.clock_rect().left - (2 + self.bt as i32) * self.sys_cell()
     }
     fn sys_rect(&self, k: i32) -> RECT {
         let c = self.sys_cell();
-        let l = self.sys_left() + k * c;
+        let l = self.clock_rect().left - 2 * c + k * c; // k = -1: Bluetooth
         RECT { left: l, top: 0, right: l + c, bottom: self.height }
     }
     fn tray_left(&self) -> i32 {
@@ -259,7 +262,7 @@ impl State {
             return Hit::Clock;
         }
         if x >= self.sys_left() {
-            return if x < self.sys_rect(1).left { Hit::Net } else { Hit::Vol };
+            return if x < self.sys_rect(0).left { Hit::Bt } else if x < self.sys_rect(1).left { Hit::Net } else { Hit::Vol };
         }
         if x >= self.tray_left() {
             let mut off = x - self.tray_left() - self.px(self.theme.gap * 3);
@@ -359,6 +362,7 @@ pub fn create() -> Option<HWND> {
             pin_stamp: Vec::new(),
             tray_hidden: tray::load_hidden(),
             link: sys::link(),
+            bt: sys::bt_radio(),
             drag: None,
         };
         ST.with(|c| *c.borrow_mut() = Some(st));
@@ -610,13 +614,18 @@ fn paint(s: &State, hdc: HDC) {
 
         // System icons: network, volume.
         let gs = s.px(t.tray_icon);
-        for (k, hit) in [(0, Hit::Net), (1, Hit::Vol)] {
+        for (k, hit) in [(-1, Hit::Bt), (0, Hit::Net), (1, Hit::Vol)] {
+            if k < 0 && !s.bt {
+                continue;
+            }
             let r = s.sys_rect(k);
             let gl = s.g(hit);
             if gl > 0.0 {
                 fill(mem, &inset(r, s.px(2)), mix(t.bg, t.hover, gl));
             }
-            if k == 0 {
+            if k < 0 {
+                sys::draw_bt(mem, &r, gs, t.text);
+            } else if k == 0 {
                 sys::draw_link(mem, &r, gs, s.link, s.net, t.text, t.top_line);
             } else {
                 let (l, m) = volume::get().unwrap_or((0.0, true));
@@ -840,6 +849,12 @@ fn sys_click(h: HWND, hit: Hit) {
             let (x, y, above) = anchor(h, &r);
             crate::flyout::show(Box::new(crate::panels::Mixer::new(h)), x, y, above, dpi);
         }
+        Hit::Bt => {
+            let Some((r, dpi)) = with(|s| (s.sys_rect(-1), s.dpi)) else { return };
+            tip::hide();
+            let (x, y, above) = anchor(h, &r);
+            crate::flyout::show(Box::new(crate::panels::Bluetooth::new()), x, y, above, dpi);
+        }
         Hit::Clock => {
             let Some((r, dpi)) = with(|s| (s.clock_rect(), s.dpi)) else { return };
             tip::hide();
@@ -875,6 +890,7 @@ fn tip_text(s: &State) -> (String, RECT) {
             (if k.is_empty() { n.into() } else { format!("{k}\n{n}") }, s.sys_rect(0))
         }
         Hit::Vol => (volume::text(), s.sys_rect(1)),
+        Hit::Bt => ("Bluetooth devices".into(), s.sys_rect(-1)),
         Hit::Clock => (long_date(), s.clock_rect()),
         Hit::ShowDesk => ("Show desktop".into(), s.showdesk_rect()),
         Hit::Chevron => ("Show hidden icons".into(), s.chevron_rect()),
@@ -999,7 +1015,7 @@ fn show_desktop() {
 fn click(h: HWND, hit: Hit) {
     match hit {
         Hit::ShowDesk => show_desktop(),
-        Hit::Net | Hit::Vol | Hit::Clock => sys_click(h, hit),
+        Hit::Net | Hit::Vol | Hit::Clock | Hit::Bt => sys_click(h, hit),
         Hit::Start => start_menu(h),
         Hit::Chevron => {
             let Some((shell, dpi, cr)) = with(|s| (s.shell, s.dpi, s.chevron_rect())) else { return };
@@ -1043,6 +1059,14 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
             1 => shell_open("sndvol.exe"),
             2 => shell_open("ms-settings:sound"),
             3 => volume::toggle_mute(),
+            _ => {}
+        }
+        return;
+    }
+    if hit == Hit::Bt {
+        match popup(h, &[(1, "Add a Bluetooth device"), (2, "Send or receive files"), (0, ""), (3, "Bluetooth settings")], x) {
+            1 | 3 => shell_open("ms-settings:bluetooth"),
+            2 => shell_open("fsquirt.exe"),
             _ => {}
         }
         return;
@@ -1536,6 +1560,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_TIMER if wp == TIMER_CLOCK => {
             KillTimer(h, TIMER_CLOCK);
             let l = sys::link(); // Wi-Fi signal
+            let bt = sys::bt_radio();
+            if with(|s| std::mem::replace(&mut s.bt, bt) != bt).unwrap_or(false) {
+                InvalidateRect(h, null(), 0);
+            }
             with(|s| s.link = l);
             refresh_pins(h);
             InvalidateRect(h, null(), 0);

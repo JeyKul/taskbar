@@ -266,6 +266,8 @@ pub struct Network {
     ifs: Vec<WifiIf>,
     wifi: Vec<Wlan>,
     allowed: bool,
+    /// Last WlanScan: results trickle in for a few seconds.
+    scanned: Option<std::time::Instant>,
 }
 
 fn pwstr(p: *const u16) -> String {
@@ -505,21 +507,31 @@ fn wlan_radio(on: bool) {
 
 impl Network {
     pub fn new(net: i32) -> Self {
-        let mut n = Network { net, adapters: Vec::new(), ifs: Vec::new(), wifi: Vec::new(), allowed: location_allowed() };
+        let mut n = Network { net, adapters: Vec::new(), ifs: Vec::new(), wifi: Vec::new(), allowed: location_allowed(), scanned: None };
         if let Some(h) = WlanH::open() {
             n.ifs = wifi_ifs(&h);
             if n.allowed {
                 wlan_scan(&h, &n.ifs);
+                n.scanned = Some(std::time::Instant::now());
             }
         }
         n.refresh();
         n
     }
 
+    fn scanning(&self) -> bool {
+        self.scanned.is_some_and(|t| t.elapsed().as_secs() < 5)
+    }
+
     fn refresh(&mut self) {
         self.adapters = adapters();
         if let Some(h) = WlanH::open() {
             self.ifs = wifi_ifs(&h);
+            // Rescan every 15 s while the flyout is open.
+            if self.allowed && self.scanned.is_none_or(|t| t.elapsed().as_secs() >= 15) {
+                wlan_scan(&h, &self.ifs);
+                self.scanned = Some(std::time::Instant::now());
+            }
             self.wifi = if self.allowed { wlan_networks(&h, &self.ifs) } else { Vec::new() };
         }
     }
@@ -542,7 +554,7 @@ impl Panel for Network {
         }
         if !self.ifs.is_empty() {
             let on = self.ifs.iter().any(|i| i.radio_on);
-            r.push(Row::Head("Wi-Fi".into()));
+            r.push(Row::Head(if on && self.scanning() { "Wi-Fi  -  scanning for networks...".into() } else { "Wi-Fi".into() }));
             let state = if !on {
                 "Off - click to turn on"
             } else if self.ifs.iter().any(|i| i.connected) {
@@ -567,7 +579,7 @@ impl Panel for Network {
                 r.push(Row::Item { id: 100 + i as u32, text: w.ssid.clone(), sub: format!("{state}  ·  {}%", w.signal), on: w.connected, sig: Some(w.signal) });
             }
             if on && self.allowed && self.wifi.is_empty() {
-                r.push(Row::Text("Searching for networks...".into()));
+                r.push(Row::Text(if self.scanning() { "Searching for networks...".into() } else { "No networks found".into() }));
             }
         }
         r.push(Row::Sep);
@@ -591,6 +603,7 @@ impl Panel for Network {
                 // The user asked: Windows may show its location prompt now.
                 if let Some(h) = WlanH::open() {
                     wlan_scan(&h, &self.ifs);
+                    self.scanned = Some(std::time::Instant::now());
                     self.wifi = wlan_networks(&h, &self.ifs);
                 }
                 self.allowed = true;
@@ -710,4 +723,56 @@ impl Panel for Clock {
 
 fn size_of_icc() -> u32 {
     std::mem::size_of::<windows_sys::Win32::UI::Controls::INITCOMMONCONTROLSEX>() as u32
+}
+
+// ---------------------------------------------------------------- bluetooth
+
+pub struct Bluetooth {
+    on: bool,
+    devs: Vec<(String, bool)>,
+}
+
+impl Bluetooth {
+    pub fn new() -> Self {
+        Bluetooth { on: crate::sys::bt_radio(), devs: crate::sys::bt_devices() }
+    }
+}
+
+impl Panel for Bluetooth {
+    fn kind(&self) -> u32 {
+        4
+    }
+    fn width(&self, dpi: u32) -> i32 {
+        300 * dpi as i32 / 96
+    }
+    fn rows(&mut self) -> Vec<Row> {
+        let mut r = vec![Row::Big("Bluetooth".into()), Row::Text(if self.on { "On".into() } else { "Off".into() }), Row::Head("Devices".into())];
+        if self.devs.is_empty() {
+            r.push(Row::Text("No paired devices".into()));
+        }
+        for (i, (n, c)) in self.devs.iter().enumerate() {
+            r.push(Row::Item { id: 10 + i as u32, text: n.clone(), sub: if *c { "Connected".into() } else { "Paired".into() }, on: *c, sig: None });
+        }
+        r.push(Row::Sep);
+        r.push(Row::Link { id: 1, text: "Add a device".into() });
+        r.push(Row::Link { id: 2, text: "Send or receive files".into() });
+        r.push(Row::Link { id: 3, text: "Bluetooth settings".into() });
+        r
+    }
+    fn click(&mut self, id: u32) -> Act {
+        match id {
+            1 => open("ms-settings:bluetooth"),
+            2 => open("fsquirt.exe"),
+            _ => open("ms-settings:bluetooth"),
+        }
+        Act::Close
+    }
+    fn interval(&self) -> u32 {
+        3
+    }
+    fn tick(&mut self) -> bool {
+        self.on = crate::sys::bt_radio();
+        self.devs = crate::sys::bt_devices();
+        true
+    }
 }

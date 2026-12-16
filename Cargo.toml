@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 common = { package = "tb-common", path = "crates/common" }
 windows-sys = { version = "0.59", features = [
+  "Win32_Devices_Bluetooth",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Dwm",

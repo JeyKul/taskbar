@@ -264,3 +264,56 @@ pub fn draw_link(dc: HDC, r: &RECT, s: i32, link: Link, level: i32, color: u32, 
         cross(dc, mark.x, mark.y, s / 6, 0x0000_33E0, (s / 8).max(2));
     }
 }
+
+/// Bluetooth glyph from the icon font.
+pub fn draw_bt(dc: HDC, r: &RECT, s: i32, color: u32) {
+    glyph(dc, r, s, 0xE702, color);
+}
+
+/// A Bluetooth radio is present and on (Windows hides off radios from this API).
+pub fn bt_radio() -> bool {
+    use windows_sys::Win32::Devices::Bluetooth::{BluetoothFindFirstRadio, BluetoothFindRadioClose, BLUETOOTH_FIND_RADIO_PARAMS};
+    let p = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
+    let mut radio: HANDLE = null_mut();
+    let f = unsafe { BluetoothFindFirstRadio(&p, &mut radio) };
+    if f.is_null() {
+        return false;
+    }
+    unsafe {
+        windows_sys::Win32::Foundation::CloseHandle(radio);
+        BluetoothFindRadioClose(f);
+    }
+    true
+}
+
+/// Paired (remembered) devices: (name, connected). No inquiry, so no radio scan.
+pub fn bt_devices() -> Vec<(String, bool)> {
+    use windows_sys::Win32::Devices::Bluetooth::*;
+    let mut out = Vec::new();
+    unsafe {
+        let mut q: BLUETOOTH_DEVICE_SEARCH_PARAMS = std::mem::zeroed();
+        q.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32;
+        q.fReturnAuthenticated = 1;
+        q.fReturnRemembered = 1;
+        q.fReturnConnected = 1;
+        let mut d: BLUETOOTH_DEVICE_INFO = std::mem::zeroed();
+        d.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
+        let f = BluetoothFindFirstDevice(&q, &mut d);
+        if f.is_null() {
+            return out;
+        }
+        loop {
+            let n = d.szName.iter().position(|&c| c == 0).unwrap_or(d.szName.len());
+            let name = String::from_utf16_lossy(&d.szName[..n]);
+            if !name.is_empty() && !out.iter().any(|(o, _)| *o == name) {
+                out.push((name, d.fConnected != 0));
+            }
+            if BluetoothFindNextDevice(f, &mut d) == 0 {
+                break;
+            }
+        }
+        BluetoothFindDeviceClose(f);
+    }
+    out.sort_by_key(|(n, c)| (!*c, n.to_lowercase()));
+    out
+}
