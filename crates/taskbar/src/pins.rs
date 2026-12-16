@@ -74,10 +74,52 @@ pub fn free(pins: &mut Vec<Pin>) {
 
 /// `verb`: None = default (honors the link's own run-as flag), Some("runas") = elevate.
 pub fn launch(p: &Pin, verb: Option<&str>) {
+    // The "File Explorer" pin opens our file manager (explorer.exe started while we
+    // are the shell would make itself the shell).
+    let explorer = p.exe.ends_with("\\explorer.exe") || p.exe.starts_with("::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
+    if explorer && verb.is_none() && common::shell::sibling("tb-files.exe").is_some() {
+        common::shell::open_folder(std::path::Path::new(""));
+        return;
+    }
     common::shell::exec(&p.path.to_string_lossy(), "", verb, None);
 }
 
-/// Unpin = remove the shortcut from the pinned folder (only that .lnk).
-pub fn unpin(p: &Pin) {
-    let _ = std::fs::remove_file(&p.path);
+/// First run: pin a handful of basic programs (once; the user may unpin them).
+/// Skips anything already pinned, so existing pins are never duplicated.
+pub fn seed() {
+    let marker = common::data_dir().join("pins-seeded");
+    if marker.exists() {
+        return;
+    }
+    let Some(dir) = folder() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let have: Vec<String> = stamp().iter().filter_map(|(p, _)| common::shell::link_target(p)).map(|t| t.to_string_lossy().to_lowercase()).collect();
+    let has = |needle: &str| have.iter().any(|t| t.ends_with(needle));
+    let win = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let sys = format!(r"{win}\System32");
+    let wt = std::env::var("LOCALAPPDATA").map(|l| format!(r"{l}\Microsoft\WindowsApps\wt.exe")).unwrap_or_default();
+    let term = if std::path::Path::new(&wt).exists() { wt } else { format!(r"{sys}\cmd.exe") };
+    let files = common::shell::sibling("tb-files.exe").map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let explorer = has("explorer.exe") || has("tb-files.exe") || have.iter().any(|t| t.starts_with("::{52205fd8"));
+    let mut list: Vec<(&str, String)> = Vec::new();
+    if !explorer && !files.is_empty() {
+        list.push(("Files", files));
+    }
+    list.push(("Notepad", format!(r"{win}\notepad.exe")));
+    list.push(("Terminal", term));
+    list.push(("Task Manager", format!(r"{sys}\Taskmgr.exe")));
+    list.push(("Calculator", format!(r"{sys}\calc.exe")));
+    if let Some(p) = common::shell::sibling("tb-settings.exe") {
+        list.push(("Control Panel", p.to_string_lossy().into_owned()));
+    }
+    for (name, target) in list {
+        let t = std::path::Path::new(&target);
+        let exe = t.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !t.exists() || has(&format!("\\{exe}")) {
+            continue;
+        }
+        common::shell::make_link(t, &dir.join(format!("{name}.lnk")));
+    }
+    let _ = std::fs::create_dir_all(common::data_dir());
+    let _ = std::fs::write(marker, "1");
 }

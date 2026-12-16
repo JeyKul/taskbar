@@ -29,8 +29,11 @@ pub enum Action {
     Paste,
     Delete,
     Rename,
+    /// "Open" / "Open in new window" on folders: handled by Files itself, so the shell
+    /// never starts Windows Explorer for them.
+    Open,
+    OpenNew,
     /// One of the caller's extra items (its id).
-    #[allow(dead_code)] // tb-files uses no extra items
     Extra(u32),
 }
 
@@ -71,6 +74,7 @@ impl Drop for Pidls {
 }
 
 /// Shows the menu for `paths` (all in one folder) at screen x, y.
+#[allow(dead_code)]
 pub fn show(owner: isize, paths: &[PathBuf], x: i32, y: i32, extended: bool) -> Action {
     show_with(owner, paths, x, y, extended, &[])
 }
@@ -153,6 +157,8 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
             "paste" => Action::Paste,
             "delete" => Action::Delete,
             "rename" => Action::Rename,
+            "open" | "explore" | "opennewprocess" if paths.iter().all(|p| p.is_dir()) => Action::Open,
+            "opennewwindow" | "opennewtab" if paths.iter().all(|p| p.is_dir()) => Action::OpenNew,
             _ => {
                 let ci = CMINVOKECOMMANDINFO {
                     cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,

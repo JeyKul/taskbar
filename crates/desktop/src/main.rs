@@ -248,6 +248,34 @@ impl St {
         RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }
     }
 
+    /// Snap a list-client point to the icon grid of the monitor it is on (nearest
+    /// monitor when it is in a gap between screens), fully inside that work area.
+    /// `at`: the point that picks the monitor (the cursor when dropping; else the icon's center).
+    fn snap(&self, x: i32, y: i32, at: Option<POINT>) -> (i32, i32) {
+        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        let (sx, sy) = self.spacing();
+        let mut pt = at.unwrap_or(POINT { x: x + sx / 2, y: y + sy / 2 });
+        unsafe { ClientToScreen(self.list, &mut pt) };
+        let mut mi: MONITORINFO = unsafe { zeroed() };
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        let wa = unsafe {
+            let m = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(m, &mut mi) == 0 {
+                return (x, y);
+            }
+            let mut tl = POINT { x: mi.rcWork.left, y: mi.rcWork.top };
+            let mut br = POINT { x: mi.rcWork.right, y: mi.rcWork.bottom };
+            ScreenToClient(self.list, &mut tl);
+            ScreenToClient(self.list, &mut br);
+            RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }
+        };
+        let cols = ((wa.right - wa.left) / sx).max(1);
+        let rows = ((wa.bottom - wa.top) / sy).max(1);
+        let cx = ((x - wa.left + sx / 2).div_euclid(sx)).clamp(0, cols - 1);
+        let cy = ((y - wa.top + sy / 2).div_euclid(sy)).clamp(0, rows - 1);
+        (wa.left + cx * sx, wa.top + cy * sy)
+    }
+
     fn item_pos(&self, i: usize) -> (i32, i32) {
         let mut p = POINT { x: 0, y: 0 };
         send(self.list, LVM_GETITEMPOSITION, i, &mut p as *mut _ as isize);
@@ -298,7 +326,7 @@ impl St {
             lv.stateMask = LVIS_OVERLAYMASK;
             send(self.list, LVM_INSERTITEMW, 0, &lv as *const _ as isize);
             let (x, y) = match self.pos.get(&it.name) {
-                Some(&p) if !self.auto => p,
+                Some(&(x, y)) if !self.auto => self.snap(x, y, None),
                 _ => loop {
                     // Next free grid cell: top to bottom, then the next column.
                     let c = (next / rows, next % rows);
@@ -489,6 +517,11 @@ fn item_menu(h: HWND, x: i32, y: i32) {
     let ext = unsafe { GetKeyState(0x10) } < 0;
     match ctx::show_with(h as isize, &paths, x, y, ext, &[(1, name_item)]) {
         ctx::Action::Extra(1) => toggle_names(&sel, hidden),
+        ctx::Action::Open | ctx::Action::OpenNew => {
+            for p in paths.iter().filter(|p| p.is_dir()) {
+                shell::open_folder(p);
+            }
+        }
         ctx::Action::Cut => ops::set_clipboard(h, &paths, true),
         ctx::Action::Copy => ops::set_clipboard(h, &paths, false),
         ctx::Action::Paste => {
@@ -688,11 +721,8 @@ fn finish_move(x: i32, y: i32) {
         if (x - start.x).abs() < 3 && (y - start.y).abs() < 3 {
             return;
         }
-        let (sx, sy) = s.spacing();
-        let wa = s.work_area();
         for (i, off) in items {
-            let nx = wa.left + ((x + off.x - wa.left + sx / 2) / sx).max(0) * sx;
-            let ny = wa.top + ((y + off.y - wa.top + sy / 2) / sy).max(0) * sy;
+            let (nx, ny) = s.snap(x + off.x, y + off.y, Some(POINT { x, y }));
             let p = POINT { x: nx, y: ny };
             send(s.list, LVM_SETITEMPOSITION32, i, &p as *const _ as isize);
         }

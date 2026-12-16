@@ -15,6 +15,14 @@ use windows_sys::Win32::UI::Shell::{
     SHGetFileInfoW, StrCmpLogicalW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
 };
 
+/// Prefix of an error text that means "log on first" (network paths).
+pub const AUTH: &str = "\u{1}auth\u{1}";
+
+/// Access denied, bad password, not authenticated, guest access blocked.
+pub fn is_auth(code: u32) -> bool {
+    matches!(code, 5 | 86 | 1326 | 1244 | 1272 | 2202)
+}
+
 pub struct Entry {
     pub name: String,
     /// NUL-terminated wide name (display, StrCmpLogicalW).
@@ -34,6 +42,24 @@ impl Entry {
         let w = wide(&name);
         Entry { name, w, dir, size, mtime, attrs, icon: -1, drive: None }
     }
+    /// A share of a server (`\\host`).
+    pub fn share(name: String) -> Entry {
+        Entry::new(name, true, 0, 0, FILE_ATTRIBUTE_DIRECTORY)
+    }
+    /// An item of a remote (FTP) folder.
+    pub fn remote(name: String, dir: bool, size: u64, mtime: u64) -> Entry {
+        Entry::new(name, dir, size, mtime, if dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL })
+    }
+    /// Name as shown: without the extension when extensions are hidden (files only).
+    pub fn display(&self, ext: bool) -> &str {
+        if ext || self.dir || self.drive.is_some() {
+            return &self.name;
+        }
+        match self.name.rfind('.') {
+            Some(i) if i > 0 => &self.name[..i],
+            _ => &self.name,
+        }
+    }
     pub fn hidden(&self) -> bool {
         self.attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
     }
@@ -41,6 +67,9 @@ impl Entry {
 
 /// Full path of an entry in folder `dir` (empty = Computer: entry names are drive roots).
 pub fn join(dir: &Path, e: &Entry) -> PathBuf {
+    if crate::net::is_ftp(dir) {
+        return crate::net::ftp_join(dir, &e.name);
+    }
     if dir.as_os_str().is_empty() {
         PathBuf::from(format!("{}\\", &e.name[e.name.len().saturating_sub(3)..e.name.len().saturating_sub(1)]))
     } else {
@@ -53,7 +82,19 @@ pub fn list(dir: &Path, show_hidden: bool) -> Result<Vec<Entry>, String> {
     if dir.as_os_str().is_empty() {
         return Ok(drives());
     }
-    let rd = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    if crate::net::is_ftp(dir) {
+        return crate::net::ftp_list(dir);
+    }
+    if let Some(host) = crate::net::server_of(dir) {
+        return crate::net::shares(&host);
+    }
+    let rd = std::fs::read_dir(dir).map_err(|e| {
+        let unc = dir.to_string_lossy().starts_with(r"\\");
+        match e.raw_os_error() {
+            Some(c) if unc && is_auth(c as u32) => format!("{AUTH}{e}"),
+            _ => e.to_string(),
+        }
+    })?;
     let mut v = Vec::with_capacity(256);
     for e in rd.flatten() {
         let Ok(m) = e.metadata() else { continue }; // from the find data: no extra I/O

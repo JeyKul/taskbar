@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DrawIconEx, LoadCursorW,
     PostMessageW, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW,
     TrackPopupMenu, DI_NORMAL, HICON, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MF_STRING, SPIF_SENDCHANGE, SPI_SETWORKAREA,
-    SWP_NOACTIVATE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WM_CLOSE, WM_DPICHANGED,
+    SWP_NOACTIVATE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, MF_SEPARATOR, WM_DPICHANGED,
     WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW,
     WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -384,9 +384,15 @@ fn right_click(h: HWND, x: i32) {
     }) else {
         return;
     };
-    unsafe {
+    crate::bar::task_menu(w, |items| unsafe {
         let m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, 1, wide("Close window").as_ptr());
+        for &(id, t) in items {
+            if id == 0 {
+                AppendMenuW(m, MF_SEPARATOR, 0, null());
+            } else {
+                AppendMenuW(m, MF_STRING, id, wide(t).as_ptr());
+            }
+        }
         common::menuicon::apply(m);
         let mut pt = POINT { x, y: 0 };
         ClientToScreen(h, &mut pt);
@@ -394,12 +400,9 @@ fn right_click(h: HWND, x: i32) {
         let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, h, null());
         PostMessageW(h, WM_NULL, 0, 0);
         DestroyMenu(m);
-        if c == 1 {
-            PostMessageW(w, WM_CLOSE, 0, 0);
-        }
-    }
+        c.max(0) as usize
+    });
 }
-
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
         WM_PAINT => {

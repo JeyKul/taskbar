@@ -885,11 +885,31 @@ fn row_menu(h: HWND, row: Row) {
         items.push(if on_tb { (5, "Unpin from taskbar") } else { (4, "Pin to taskbar") });
         items.push(if on_sm { (7, "Unpin from Start menu") } else { (6, "Pin to Start menu") });
     }
+    items.push((0, ""));
+    items.push((9, "Copy"));
+    items.push((10, "Create shortcut on desktop"));
     if row.frequent {
-        items.push((0, ""));
         items.push((8, "Remove from this list"));
     }
+    items.push((0, ""));
+    items.push((11, "Properties"));
     match popup(h, &items) {
+        9 => copy_path(h, &p),
+        10 => {
+            if let Some(d) = desktop_dir() {
+                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Shortcut".into());
+                let dst = d.join(format!("{stem}.lnk"));
+                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                    let _ = std::fs::copy(&p, dst);
+                } else {
+                    shell::make_link(&p, &dst);
+                }
+            }
+        }
+        11 => {
+            hide();
+            shell_exec(&p.to_string_lossy(), "", Some("properties"));
+        }
         1 => activate(Act::File(p)),
         2 => {
             hide();
@@ -1393,4 +1413,34 @@ fn short_dir(p: &std::path::Path) -> String {
         .take(2)
         .collect();
     parts.iter().rev().map(|s| format!("{s}\\")).collect()
+}
+
+fn desktop_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE").map(|u| std::path::PathBuf::from(u).join("Desktop")).filter(|d| d.is_dir())
+}
+
+/// Puts `p` on the clipboard as a file (CF_HDROP), like Explorer's Copy.
+fn copy_path(h: HWND, p: &Path) {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::UI::Shell::DROPFILES;
+    let mut list: Vec<u16> = p.to_string_lossy().encode_utf16().collect();
+    list.extend([0, 0]);
+    let head = std::mem::size_of::<DROPFILES>();
+    unsafe {
+        let g = GlobalAlloc(GMEM_MOVEABLE, head + list.len() * 2);
+        if g.is_null() {
+            return;
+        }
+        let m = GlobalLock(g) as *mut u8;
+        let df = DROPFILES { pFiles: head as u32, pt: POINT { x: 0, y: 0 }, fNC: 0, fWide: 1 };
+        std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, m, head);
+        std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, m.add(head), list.len() * 2);
+        GlobalUnlock(g);
+        if OpenClipboard(h) != 0 {
+            EmptyClipboard();
+            SetClipboardData(15 /* CF_HDROP */, g);
+            CloseClipboard();
+        }
+    }
 }

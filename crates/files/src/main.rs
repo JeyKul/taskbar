@@ -5,7 +5,10 @@
 
 mod ctx;
 mod model;
+mod net;
+mod netdlg;
 mod ops;
+mod prefs;
 mod view;
 
 use common::{wide, Msg, Role};
@@ -111,7 +114,7 @@ fn register(name: &str, proc_: WNDPROC, cursor: bool) {
             hInstance: instance(),
             lpszClassName: n.as_ptr(),
             hCursor: if cursor { LoadCursorW(null_mut(), IDC_ARROW) } else { null_mut() },
-            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hIcon: LoadIconW(instance(), 1 as _), // our icon (resource 1)
             style: CS_HREDRAW | CS_VREDRAW,
             ..std::mem::zeroed()
         };

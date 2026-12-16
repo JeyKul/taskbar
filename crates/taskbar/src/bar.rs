@@ -7,6 +7,7 @@
 use crate::tasks::{self, Task};
 use crate::theme::{Theme, W7_FLAT};
 use common::{slog, wide};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CascadeWindows, IsZoomed, TileWindows, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -361,6 +362,7 @@ pub fn create() -> Option<HWND> {
             drag: None,
         };
         ST.with(|c| *c.borrow_mut() = Some(st));
+        pins::seed();
         refresh_pins(h);
         slog!("bar created shell={shell} dpi={dpi}");
 
@@ -1042,62 +1044,139 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
     }
     if let Hit::Pin(i) = hit {
         let ws: Vec<HWND> = with(|s| s.pin_windows(i).iter().map(|&k| s.tasks[k].hwnd).collect()).unwrap_or_default();
-        let mut items = vec![(1, "Open"), (2, "Run as administrator"), (0, ""), (3, "Unpin this program from taskbar")];
-        match ws.len() {
-            0 => {}
-            1 => items.extend([(0, ""), (4, "Close window")]),
-            _ => items.extend([(0, ""), (4, "Close all windows")]),
+        let Some((lnk, target, name)) = with(|s| s.pins.get(i).map(|p| (p.path.clone(), p.exe.clone(), p.name.clone()))).flatten() else { return };
+        let target = PathBuf::from(target);
+        let file = target.is_file();
+        let sm = shell::start_pins();
+        let on_sm = sm.as_deref().is_some_and(|d| shell::is_pinned(d, &lnk));
+        let open = if ws.is_empty() { name.clone() } else { format!("{name} (new window)") };
+        let mut items = vec![(1, open.as_str()), (2, "Run as administrator")];
+        if file {
+            items.push((5, "Open file location"));
         }
+        items.push((6, "Properties"));
+        items.push((0, ""));
+        items.push(if on_sm { (8, "Unpin from Start menu") } else { (7, "Pin to Start menu") });
+        items.push((3, "Unpin this program from taskbar"));
+        window_items(&ws, &mut items);
         let c = popup(h, &items, x);
-        if c == 4 {
-            for w in ws {
-                unsafe { PostMessageW(w, WM_CLOSE, 0, 0) };
-            }
+        if window_action(c, &ws) {
             return;
         }
-        with(|s| {
-            if let Some(p) = s.pins.get(i) {
-                match c {
-                    1 => pins::launch(p, None),
-                    2 => pins::launch(p, Some("runas")),
-                    3 => pins::unpin(p),
-                    _ => {}
+        match c {
+            1 => {
+                with(|s| s.pins.get(i).map(|p| pins::launch(p, None)));
+            }
+            2 => {
+                shell::exec(&lnk.to_string_lossy(), "", Some("runas"), None);
+            }
+            3 => {
+                let _ = std::fs::remove_file(&lnk);
+                shell::notify_pins_changed();
+            }
+            5 => open_location(&target),
+            6 => {
+                shell::exec(&lnk.to_string_lossy(), "", Some("properties"), None);
+            }
+            7 | 8 => {
+                if let Some(d) = sm {
+                    if on_sm {
+                        shell::unpin(&d, &lnk);
+                    } else {
+                        shell::pin(&d, &lnk);
+                    }
                 }
             }
-        });
+            _ => {}
+        };
         refresh_pins(h);
         return;
     }
     if hit == Hit::Start {
-        match popup(h, &[(1, "Open Files"), (2, "Programs (classic menu)")], x) {
+        match popup(h, &[(1, "Open Files"), (2, "Programs (classic menu)"), (0, ""), (3, "Task Manager"), (4, "Settings"), (5, "Run...")], x) {
             1 => shell::open_folder(std::path::Path::new("")),
             2 => classic_menu(h),
+            3 => shell_open("taskmgr.exe"),
+            4 => shell_open("ms-settings:"),
+            5 => run_dialog(),
+            _ => {}
+        }
+        return;
+    }
+    if hit == Hit::Clock {
+        match popup(h, &[(1, "Adjust date/time"), (2, "Notifications"), (0, ""), (3, "Task Manager")], x) {
+            1 => shell_open("ms-settings:dateandtime"),
+            2 => shell_open("ms-settings:notifications"),
+            3 => shell_open("taskmgr.exe"),
             _ => {}
         }
         return;
     }
     if let Hit::Task(i) = hit {
         if let Some(Some(t)) = with(|s| s.tasks.get(i).map(|t| t.hwnd)) {
+            task_menu(t, |items| popup(h, items, x));
+        }
+        return;
+    }
+    if hit == Hit::None || hit == Hit::ShowDesk {
+        bar_menu(h, x);
+    }
+}
+
+/// Menu of one window's taskbar button; `show` displays it and returns the choice.
+pub(crate) fn task_menu(t: HWND, show: impl FnOnce(&[(usize, &str)]) -> usize) {
+    {
+        {
             let exe = exe_of(t);
             let dir = shell::taskbar_pins();
+            let sm = shell::start_pins();
             let pinned = matches!((&exe, &dir), (Some(e), Some(d)) if shell::is_pinned(d, e));
-            let mut items = vec![(1, "Close window")];
-            if exe.is_some() && dir.is_some() {
-                items.insert(0, (0, ""));
-                items.insert(0, if pinned { (3, "Unpin this program from taskbar") } else { (2, "Pin this program to taskbar") });
+            let on_sm = matches!((&exe, &sm), (Some(e), Some(d)) if shell::is_pinned(d, e));
+            let mut items: Vec<(usize, &str)> = Vec::new();
+            if exe.is_some() {
+                items.extend([(10, "New window"), (11, "Run as administrator"), (5, "Open file location"), (6, "Properties"), (0, "")]);
+                if dir.is_some() {
+                    items.push(if pinned { (3, "Unpin this program from taskbar") } else { (2, "Pin this program to taskbar") });
+                }
+                if sm.is_some() {
+                    items.push(if on_sm { (8, "Unpin from Start menu") } else { (7, "Pin to Start menu") });
+                }
             }
-            match popup(h, &items, x) {
-                1 => unsafe {
-                    PostMessageW(t, WM_CLOSE, 0, 0);
-                },
+            window_items(&[t], &mut items);
+            let c = show(&items);
+            if window_action(c, &[t]) {
+                return;
+            }
+            let Some(e) = exe else { return };
+            let es = e.to_string_lossy().into_owned();
+            match c {
+                10 => {
+                    shell::exec(&es, "", None, e.parent().map(|d| d.to_string_lossy().into_owned()).as_deref());
+                }
+                11 => {
+                    shell::exec(&es, "", Some("runas"), None);
+                }
+                5 => open_location(&e),
+                6 => {
+                    shell::exec(&es, "", Some("properties"), None);
+                }
                 2 => {
-                    if let (Some(e), Some(d)) = (&exe, &dir) {
-                        shell::pin(d, e);
+                    if let Some(d) = &dir {
+                        shell::pin(d, &e);
                     }
                 }
                 3 => {
-                    if let (Some(e), Some(d)) = (&exe, &dir) {
-                        shell::unpin(d, e);
+                    if let Some(d) = &dir {
+                        shell::unpin(d, &e);
+                    }
+                }
+                7 | 8 => {
+                    if let Some(d) = &sm {
+                        if on_sm {
+                            shell::unpin(d, &e);
+                        } else {
+                            shell::pin(d, &e);
+                        }
                     }
                 }
                 _ => {}
@@ -1106,6 +1185,103 @@ fn right_click(h: HWND, hit: Hit, x: i32) {
     }
 }
 
+/// Window commands at the end of a task/pin menu (W7 jump list footer).
+fn window_items(ws: &[HWND], items: &mut Vec<(usize, &str)>) {
+    if ws.is_empty() {
+        return;
+    }
+    items.push((0, ""));
+    if ws.len() == 1 {
+        let (iconic, zoomed) = unsafe { (IsIconic(ws[0]) != 0, IsZoomed(ws[0]) != 0) };
+        if iconic || zoomed {
+            items.push((100, "Restore"));
+        }
+        if !iconic {
+            items.push((101, "Minimize"));
+        }
+        if !zoomed {
+            items.push((102, "Maximize"));
+        }
+        items.push((103, "Close window"));
+    } else {
+        items.push((101, "Minimize all windows"));
+        items.push((100, "Restore all windows"));
+        items.push((103, "Close all windows"));
+    }
+}
+
+fn window_action(c: usize, ws: &[HWND]) -> bool {
+    let sc = match c {
+        100 => SC_RESTORE,
+        101 => SC_MINIMIZE,
+        102 => SC_MAXIMIZE,
+        103 => SC_CLOSE,
+        _ => return false,
+    };
+    for &w in ws {
+        unsafe { PostMessageW(w, WM_SYSCOMMAND, sc as usize, 0) };
+    }
+    true
+}
+
+/// Opens the folder that holds `p` in Files.
+fn open_location(p: &std::path::Path) {
+    if let Some(d) = p.parent() {
+        shell::open_folder(d);
+    }
+}
+
+/// The Run dialog (shell32 #61, RunFileDlg), on its own thread: it is modal.
+fn run_dialog() {
+    std::thread::spawn(|| unsafe {
+        type RunFileDlg = unsafe extern "system" fn(HWND, *mut core::ffi::c_void, *const u16, *const u16, *const u16, u32);
+        let m = windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide("shell32.dll").as_ptr());
+        if m.is_null() {
+            return;
+        }
+        if let Some(f) = windows_sys::Win32::System::LibraryLoader::GetProcAddress(m, 61 as *const u8) {
+            let f: RunFileDlg = std::mem::transmute(f);
+            f(null_mut(), null_mut(), null(), null(), null(), 0);
+        }
+    });
+}
+
+/// Right-click on an empty part of the bar.
+fn bar_menu(h: HWND, x: i32) {
+    let items = [
+        (1, "Cascade windows"),
+        (2, "Show windows stacked"),
+        (3, "Show windows side by side"),
+        (4, "Show the desktop"),
+        (0, ""),
+        (5, "Task Manager"),
+        (0, ""),
+        (6, "Taskbar settings"),
+        (7, "Personalize"),
+    ];
+    match popup(h, &items, x) {
+        1 => unsafe {
+            CascadeWindows(null_mut(), 0, null(), 0, null());
+        },
+        2 => unsafe {
+            TileWindows(null_mut(), 1 /* MDITILE_HORIZONTAL */, null(), 0, null());
+        },
+        3 => unsafe {
+            TileWindows(null_mut(), 0 /* MDITILE_VERTICAL */, null(), 0, null());
+        },
+        4 => show_desktop(),
+        5 => shell_open("taskmgr.exe"),
+        6 => {
+            if let Some(p) = shell::sibling("tb-settings.exe") {
+                shell::exec(&p.to_string_lossy(), "", None, None);
+            } else {
+                shell_open("ms-settings:taskbar");
+            }
+        }
+        7 => shell_open("ms-settings:personalization"),
+        _ => {}
+    }
+}
 /// Reload pins if the pinned folder changed.
 fn refresh_pins(h: HWND) {
     let st = pins::stamp();

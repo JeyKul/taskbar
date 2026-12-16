@@ -691,7 +691,7 @@ pub fn spawn(title: String, sub: String, ctl: Arc<Ctl>) -> std::thread::JoinHand
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinst,
-                hIcon: null_mut(),
+                hIcon: windows_sys::Win32::UI::WindowsAndMessaging::LoadIconW(hinst, 1 as _),
                 hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                 hbrBackground: null_mut(),
                 lpszMenuName: null(),

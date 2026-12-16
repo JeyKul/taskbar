@@ -143,3 +143,18 @@ Deploy loop: `powershell -ExecutionPolicy Bypass -File tools\dev-deploy.ps1` (bu
 | 2026-12-16 | (this) | RAM private: host 1.8, taskbar 6.4 (4 bars), desktop 6.0, settings 2.8 MB; ShellAppRuntime 45 MB | pass (<10 MB for ours) |
 
 Still to test by the user: Store apps from Start (Calculator, Store), an MSI install end to end, hot-plugging a monitor (bars rebuilt on WM_DISPLAYCHANGE), sign-out/sign-in (ShellAppRuntime started at logon before our desktop).
+
+### Real PC 2026-12-16, second batch
+| date | commit | test | result |
+|---|---|---|---|
+| 2026-12-16 | (this) | default pins | Notepad, Terminal, Task Manager, Calculator, Control Panel added once; existing pins kept |
+| 2026-12-16 | (this) | right-click pin / task / empty bar / clock / Start row | new menus shown; Properties opens the sheet via `tb-host --exec properties` |
+| 2026-12-16 | (this) | Files: Computer | monitor icon, PC info (name, OS, workgroup, RAM, CPU) when nothing is selected; Views menu works there (remembered) |
+| 2026-12-16 | (this) | Files: Organize > hidden files / extensions | both on by default; extensions off hides them, rename keeps them |
+| 2026-12-16 | (this) | drag a folder onto Favorites; right-click > Remove | added at top / removed, kept in files.ini |
+| 2026-12-16 | (this) | `\\192.168.1.183` (needs login) | "access denied" opens the Connect dialog pre-filled |
+| 2026-12-16 | (this) | `ftp://ftp.gnu.org/gnu` | 387 items, subfolder, Download to Downloads ok |
+| 2026-12-16 | (this) | Organize > Open folders in Files on / off | HKCU keys written, folder from shell opens Files; off removes them |
+| 2026-12-16 | (this) | desktop icon dropped on the taskbar | lands inside a work area; monitor = where the cursor is |
+
+To test by the user: Ctrl+mouse wheel in Files (the test tool can't hold Ctrl while scrolling), SMB with your user/password (with and without drive letter), an FTP server with login, WebDAV.

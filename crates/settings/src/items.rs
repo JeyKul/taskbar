@@ -95,6 +95,7 @@ pub static ITEMS: &[Item] = &[
     m("Programs", "Installed apps", "ms-settings:appsfeatures", "uninstall apps"),
     m("Programs", "Default apps", "ms-settings:defaultapps", "file association open with browser"),
     m("Programs", "Optional features", "ms-settings:optionalfeatures", "capabilities"),
+    x("Programs", "Default file manager (Files or Windows Explorer)", "tb:files-default", "explorer file manager default folders open replace"),
     x("Programs", "Turn Windows features on or off", "optionalfeatures.exe", "hyper-v wsl features"),
     m("Programs", "Startup apps", "ms-settings:startupapps", "autostart login"),
     // User Accounts

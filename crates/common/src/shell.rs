@@ -76,11 +76,59 @@ pub fn exec_main(a: &[String]) -> i32 {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
+    let props = get(0) == "properties";
+    if props {
+        return if properties_now(get(1)) { 0 } else { 1 };
+    }
     if exec_now(get(1), get(2), Some(get(0)), Some(get(3))) {
         0
     } else {
         1
     }
+}
+
+/// Shows the Properties sheet of `file` and returns once it is closed. The sheet is
+/// modeless and lives in this process, so the helper must stay until it goes away.
+fn properties_now(file: &str) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let (f, v) = (wide(file), wide("properties"));
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_INVOKEIDLIST | 0x100; // | SEE_MASK_NOASYNC
+    sei.lpVerb = v.as_ptr();
+    sei.lpFile = f.as_ptr();
+    sei.nShow = 1;
+    if unsafe { ShellExecuteExW(&mut sei) } == 0 {
+        return false;
+    }
+    unsafe extern "system" fn mine(h: HWND, lp: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() && IsWindowVisible(h) != 0 {
+            *(lp as *mut bool) = true;
+            return 0;
+        }
+        1
+    }
+    let any = || {
+        let mut found = false;
+        unsafe { EnumWindows(Some(mine), &mut found as *mut bool as LPARAM) };
+        found
+    };
+    // The sheet runs on its own thread; this transient helper only checks twice a
+    // second whether it is still open (gives up if it never appears).
+    let mut seen = false;
+    for i in 0.. {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let open = any();
+        seen |= open;
+        if (seen && !open) || (!seen && i > 20) {
+            break;
+        }
+    }
+    true
 }
 
 /// Opens a folder in tb-files (empty path = Computer); Explorer if tb-files is missing.

@@ -4,7 +4,7 @@
 //! Own drawing for the bars (no system artwork), system controls for tree and list.
 
 use crate::model::{self, Col, Entry, Icons, Types, COLS};
-use crate::{ctx, ops};
+use crate::{ctx, net, netdlg, ops, prefs};
 use common::wide;
 use std::collections::HashSet;
 use std::mem::{size_of, zeroed};
@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::{
-    SHGetImageList, SHGetKnownFolderPath, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    SHGetImageList, SHGetKnownFolderPath, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
     FOLDERID_Videos,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -228,6 +228,101 @@ pub struct Win {
     /// View chosen for folders (Computer always shows drive tiles).
     mode: (usize, bool),
     scroll: std::collections::HashMap<PathBuf, i32>,
+    show_ext: bool,
+    /// Computer view (the Views menu and Ctrl+wheel work there too).
+    cmode: (usize, bool),
+    fav_root: isize,
+    net_root: isize,
+    comp_icon: i32,
+    net_icon: i32,
+    /// Folders being dragged with the mouse (to Favorites or onto a tree folder).
+    drag: Option<Vec<PathBuf>>,
+    drop_hi: isize,
+    pc_info: Option<[String; 4]>,
+}
+
+const TVM_DELETEITEM: u32 = 0x1101;
+const TVM_GETNEXTITEM: u32 = 0x110A;
+const TVM_SELECTITEM: u32 = 0x110B;
+const TVM_HITTEST: u32 = 0x1111;
+const TVM_GETITEMW: u32 = 0x113E;
+const TVGN_PARENT: usize = 3;
+const TVGN_DROPHILITE: usize = 8;
+const TVI_ROOT: isize = -0x10000;
+const LVN_BEGINDRAG: i32 = -109;
+const TVN_BEGINDRAGW: i32 = -456;
+const NAV_ZOOM_IN: usize = 11;
+const NAV_ZOOM_OUT: usize = 12;
+const WM_AUTH: u32 = WM_APP + 6;
+/// View steps for Ctrl+mouse wheel, smallest to largest.
+const ZOOM: [(usize, bool); 6] = [(LV_VIEW_DETAILS, false), (LV_VIEW_LIST, false), (LV_VIEW_SMALLICON, false), (LV_VIEW_TILE, true), (LV_VIEW_ICON, false), (LV_VIEW_ICON, true)];
+
+/// System image list index of a shell folder (Computer, Network).
+fn folder_icon(id: &windows_sys::core::GUID) -> i32 {
+    use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHGetKnownFolderIDList, SHFILEINFOW, SHGFI_PIDL, SHGFI_SYSICONINDEX};
+    unsafe {
+        let mut pidl = null_mut();
+        if SHGetKnownFolderIDList(id, 0, null_mut(), &mut pidl) != 0 || pidl.is_null() {
+            return model::sys_icon(Path::new("C:\\"), 0, false);
+        }
+        let mut fi: windows_sys::Win32::UI::Shell::SHFILEINFOW = zeroed();
+        SHGetFileInfoW(pidl as *const u16, 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_PIDL | SHGFI_SYSICONINDEX);
+        CoTaskMemFree(pidl as _);
+        fi.iIcon
+    }
+}
+
+/// Computer facts for the details pane (Computer, nothing selected), like Windows 7:
+/// name, OS, workgroup/domain + memory, processor.
+fn pc_info() -> [String; 4] {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    use windows_sys::Win32::System::SystemInformation::{GetComputerNameExW, GlobalMemoryStatusEx, ComputerNameDnsHostname, MEMORYSTATUSEX};
+    let reg = |key: &str, name: &str| -> String {
+        let (k, n) = (wide(key), wide(name));
+        let mut buf = vec![0u16; 512];
+        let mut len = (buf.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut len) };
+        if r != 0 {
+            return String::new();
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&buf[..n]).trim().to_string()
+    };
+    let mut name = [0u16; 256];
+    let mut n = name.len() as u32;
+    unsafe { GetComputerNameExW(ComputerNameDnsHostname, name.as_mut_ptr(), &mut n) };
+    let host = String::from_utf16_lossy(&name[..n as usize]).to_uppercase();
+    let nt = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let build: u32 = reg(nt, "CurrentBuild").parse().unwrap_or(0);
+    let mut product = reg(nt, "ProductName");
+    if build >= 22000 {
+        product = product.replace("Windows 10", "Windows 11");
+    }
+    let ver = reg(nt, "DisplayVersion");
+    let os = format!("{product} {ver} (build {build})").replace("  ", " ");
+    let mut ms: MEMORYSTATUSEX = unsafe { zeroed() };
+    ms.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    unsafe { GlobalMemoryStatusEx(&mut ms) };
+    let mut kb = 0u64;
+    unsafe { windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kb) };
+    let mem = if kb > 0 { model::fmt_bytes(kb * 1024) } else { model::fmt_bytes(ms.ullTotalPhys) };
+    let group = unsafe {
+        use windows_sys::Win32::NetworkManagement::NetManagement::{NetApiBufferFree, NetGetJoinInformation, NETSETUP_JOIN_STATUS};
+        let mut p: *mut u16 = null_mut();
+        let mut st: NETSETUP_JOIN_STATUS = 0;
+        if NetGetJoinInformation(null(), &mut p, &mut st) == 0 && !p.is_null() {
+            let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            NetApiBufferFree(p as _);
+            let kind = if st == 3 { "Domain" } else { "Workgroup" };
+            format!("{kind}: {s}")
+        } else {
+            String::new()
+        }
+    };
+    let cpu = reg(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+    [host, os, format!("{group}        Memory: {mem}"), format!("Processor: {cpu}  ({cores} threads)")]
 }
 
 pub fn s(dpi: u32, v: i32) -> i32 {
@@ -418,6 +513,20 @@ impl Win {
     }
 
     fn build_crumbs(&mut self) {
+        if let Some(f) = net::parse_ftp(&self.path.to_string_lossy()).filter(|_| self.remote()) {
+            let mut c = vec![(f.host.clone(), PathBuf::from(f.url("/")))];
+            let mut acc = String::new();
+            for seg in f.path.split('/').filter(|s| !s.is_empty()) {
+                acc = format!("{acc}/{seg}");
+                c.push((seg.to_string(), PathBuf::from(f.url(&acc))));
+            }
+            self.crumbs = c;
+            return;
+        }
+        if let Some(host) = net::server_of(&self.path) {
+            self.crumbs = vec![("Network".to_string(), PathBuf::new()), (host, self.path.clone())];
+            return;
+        }
         let mut c = vec![("Computer".to_string(), PathBuf::new())];
         let mut acc = PathBuf::new();
         for comp in self.path.components() {
@@ -426,7 +535,14 @@ impl Win {
                 Component::Prefix(p) => {
                     let s = p.as_os_str().to_string_lossy().into_owned();
                     acc.push(format!("{s}\\"));
-                    c.push((s, acc.clone()));
+                    if let Some(host) = s.strip_prefix(r"\\").and_then(|r| r.split('\\').next()).filter(|h| !h.is_empty()) {
+                        // \\host\share: the server first, then the share.
+                        c.push((host.to_string(), PathBuf::from(format!(r"\\{host}"))));
+                        let share = s.rsplit('\\').next().unwrap_or(&s).to_string();
+                        c.push((share, acc.clone()));
+                    } else {
+                        c.push((s, acc.clone()));
+                    }
                 }
                 Component::RootDir => {}
                 Component::Normal(n) => {
@@ -444,7 +560,8 @@ impl Win {
     }
 
     pub fn navigate(&mut self, p: PathBuf, push: bool) {
-        if !p.as_os_str().is_empty() && !p.is_dir() {
+        let unc = p.to_string_lossy().starts_with(r"\\");
+        if !p.as_os_str().is_empty() && !net::is_ftp(&p) && !unc && !p.is_dir() {
             if p.exists() {
                 ops::open(self.h, &p);
             } else {
@@ -589,7 +706,12 @@ impl Win {
             }
             Err(e) => {
                 self.all.clear();
-                self.error = Some(e);
+                if let Some(msg) = e.strip_prefix(model::AUTH) {
+                    self.error = Some(msg.to_string());
+                    unsafe { PostMessageW(self.h, WM_AUTH, 0, 0) };
+                } else {
+                    self.error = Some(e);
+                }
             }
         }
         self.apply_view();
@@ -623,7 +745,7 @@ impl Win {
     fn cell(&mut self, k: usize, col: i32) -> String {
         let e = &self.all[k];
         match COLS.get(col as usize) {
-            Some(Col::Name) => e.name.clone(),
+            Some(Col::Name) => e.display(self.show_ext).to_string(),
             Some(Col::Date) => model::fmt_time(e.mtime),
             Some(Col::Type) => {
                 let e = &self.all[k];
@@ -649,7 +771,14 @@ impl Win {
         }
         for k in sel {
             if !self.all[k].dir {
-                ops::open(self.h, &model::join(&self.path, &self.all[k]));
+                let p = model::join(&self.path, &self.all[k]);
+                if self.remote() {
+                    // FTP: download to a temp folder, then open.
+                    let tmp = std::env::temp_dir().join("Taskbar-FTP");
+                    self.ftp_download(p, tmp, true);
+                } else {
+                    ops::open(self.h, &p);
+                }
             }
         }
     }
@@ -672,7 +801,23 @@ impl Win {
         if !self.in_folder() {
             return;
         }
-        let up = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let up = if self.remote() {
+            net::ftp_parent(&self.path).unwrap_or_default()
+        } else {
+            match self.path.parent() {
+                Some(p) => p.to_path_buf(),
+                // \\host\share -> \\host (its shares)
+                None => {
+                    let s = self.path.to_string_lossy();
+                    let host = net::host_of(&s);
+                    if s.starts_with(r"\\") && net::server_of(&self.path).is_none() && !host.is_empty() {
+                        PathBuf::from(format!(r"\\{host}"))
+                    } else {
+                        PathBuf::new()
+                    }
+                }
+            }
+        };
         let from = self.path.file_name().map(|n| n.to_string_lossy().into_owned());
         self.navigate(up, true);
         if let Some(n) = from {
@@ -681,7 +826,14 @@ impl Win {
     }
 
     fn paste(&self) {
-        if !self.in_folder() {
+        if self.read_only() {
+            return;
+        }
+        if self.remote() {
+            if let Some((paths, _)) = ops::get_clipboard(self.h) {
+                let dir = self.path.clone();
+                self.ftp_job(move || net::ftp_put(&dir, &paths));
+            }
             return;
         }
         if let Some((paths, cut)) = ops::get_clipboard(self.h) {
@@ -690,7 +842,15 @@ impl Win {
     }
 
     fn new_folder(&mut self) {
-        if !self.in_folder() {
+        if self.read_only() {
+            return;
+        }
+        if self.remote() {
+            let taken: Vec<String> = self.all.iter().map(|e| e.name.to_lowercase()).collect();
+            let name = (1..1000).map(|i| if i == 1 { "New folder".to_string() } else { format!("New folder ({i})") }).find(|n| !taken.contains(&n.to_lowercase())).unwrap_or_default();
+            let url = net::ftp_join(&self.path, &name);
+            self.rename_after = Some(name);
+            self.ftp_job(move || net::ftp_mkdir(&url));
             return;
         }
         if let Some(n) = ops::new_folder(&self.path) {
@@ -708,19 +868,70 @@ impl Win {
     }
 
     fn delete(&self, permanent: bool) {
-        if self.in_folder() {
+        if self.remote() {
+            let items: Vec<(PathBuf, bool)> = self.selected().into_iter().map(|k| (model::join(&self.path, &self.all[k]), self.all[k].dir)).collect();
+            if items.is_empty() {
+                return;
+            }
+            let msg = wide(&format!("Delete {} item(s) on the FTP server? This can't be undone.", items.len()));
+            if unsafe { MessageBoxW(self.h, msg.as_ptr(), wide("Delete").as_ptr(), MB_YESNO | MB_ICONWARNING) } == IDYES {
+                self.ftp_job(move || net::ftp_delete(&items));
+            }
+            return;
+        }
+        if !self.read_only() {
             ops::delete(self.h, &self.sel_paths(), permanent);
         }
     }
 
     fn set_view_mode(&mut self, mode: usize, xl: bool) {
-        self.mode = (mode, xl);
+        if self.in_folder() {
+            self.mode = (mode, xl);
+        } else {
+            self.cmode = (mode, xl);
+        }
+        let (m, c) = (self.mode, self.cmode);
+        prefs::update(|p| {
+            p.mode = m;
+            p.cmode = c;
+        });
         self.apply_mode();
+        unsafe { InvalidateRect(self.list, null(), 1) };
+    }
+
+    /// Ctrl+wheel: next smaller/larger view.
+    fn zoom(&mut self, bigger: bool) {
+        let cur = if self.in_folder() { self.mode } else { self.cmode };
+        let i = ZOOM.iter().position(|&z| z == cur).unwrap_or(0);
+        let j = if bigger { (i + 1).min(ZOOM.len() - 1) } else { i.saturating_sub(1) };
+        if i != j {
+            self.set_view_mode(ZOOM[j].0, ZOOM[j].1);
+        }
+    }
+
+    /// Icon of the current place (address bar, details pane).
+    fn place_icon(&self) -> i32 {
+        if !self.in_folder() {
+            self.comp_icon
+        } else if self.remote() || net::server_of(&self.path).is_some() {
+            self.net_icon
+        } else {
+            model::sys_icon(&self.path, 0, false)
+        }
+    }
+
+    fn remote(&self) -> bool {
+        net::is_ftp(&self.path)
+    }
+
+    /// Places where files can't be created (Computer, a server's share list).
+    fn read_only(&self) -> bool {
+        !self.in_folder() || net::server_of(&self.path).is_some()
     }
 
     /// Folder view, or drive tiles with usage bars on Computer (W7).
     fn apply_mode(&self) {
-        let (mode, xl) = if self.in_folder() { self.mode } else { (LV_VIEW_TILE, true) };
+        let (mode, xl) = if self.in_folder() { self.mode } else { self.cmode };
         send(self.list, LVM_SETIMAGELIST, LVSIL_NORMAL, if xl { self.il[2] } else { self.il[1] });
         if mode == LV_VIEW_TILE {
             #[repr(C)]
@@ -804,6 +1015,12 @@ impl Win {
             return;
         }
         let expanded = expand_env(&t);
+        let low = expanded.to_lowercase();
+        if expanded.starts_with(r"\\") || low.starts_with("ftp://") || low.starts_with("smb://") {
+            let p = if low.starts_with("smb://") { PathBuf::from(netdlg::norm_unc(&expanded)) } else { PathBuf::from(expanded.trim_end_matches('\\')) };
+            self.navigate(p, true);
+            return;
+        }
         let p = if Path::new(&expanded).is_absolute() { PathBuf::from(&expanded) } else { self.path.join(&expanded) };
         if p.exists() || p.as_os_str().is_empty() {
             self.navigate(p, true);
@@ -815,6 +1032,10 @@ impl Win {
 
     // ---- menus ----
     fn popup(&self, items: &[(usize, &str)], x: i32, y: i32) -> usize {
+        self.popup_checked(items, &[], x, y)
+    }
+
+    fn popup_checked(&self, items: &[(usize, &str)], checked: &[usize], x: i32, y: i32) -> usize {
         unsafe {
             let m = CreatePopupMenu();
             for &(id, t) in items {
@@ -822,7 +1043,7 @@ impl Win {
                     AppendMenuW(m, MF_SEPARATOR, 0, null());
                 } else {
                     let w = wide(t);
-                    AppendMenuW(m, MF_STRING, id, w.as_ptr());
+                    AppendMenuW(m, MF_STRING | if checked.contains(&id) { MF_CHECKED } else { 0 }, id, w.as_ptr());
                 }
             }
             let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, self.h, null());
@@ -835,8 +1056,38 @@ impl Win {
         let r = self.cmd_rect(Hot::Organize);
         let mut pt = POINT { x: r.left, y: r.bottom };
         unsafe { ClientToScreen(self.h, &mut pt) };
-        let c = self.popup(
-            &[(1, "Cut"), (2, "Copy"), (3, "Paste"), (0, ""), (4, "Select all"), (0, ""), (5, "Delete"), (6, "Rename"), (7, "Properties"), (0, ""), (8, "Close")],
+        let p = prefs::get();
+        let mut on = Vec::new();
+        if p.show_hidden {
+            on.push(20);
+        }
+        if p.show_ext {
+            on.push(21);
+        }
+        if common::assoc::is_default() {
+            on.push(23);
+        }
+        let c = self.popup_checked(
+            &[
+                (1, "Cut"),
+                (2, "Copy"),
+                (3, "Paste"),
+                (0, ""),
+                (4, "Select all"),
+                (0, ""),
+                (5, "Delete"),
+                (6, "Rename"),
+                (7, "Properties"),
+                (0, ""),
+                (20, "Show hidden files and folders"),
+                (21, "Show file name extensions"),
+                (0, ""),
+                (22, "Connect to a network location..."),
+                (23, "Open folders in Files instead of Windows Explorer"),
+                (0, ""),
+                (8, "Close"),
+            ],
+            &on,
             pt.x,
             pt.y,
         );
@@ -861,15 +1112,76 @@ impl Win {
             8 => unsafe {
                 DestroyWindow(self.h);
             },
+            20 => {
+                self.show_hidden = !self.show_hidden;
+                let v = self.show_hidden;
+                prefs::update(|p| p.show_hidden = v);
+                self.refresh();
+            }
+            21 => {
+                self.show_ext = !self.show_ext;
+                let v = self.show_ext;
+                prefs::update(|p| p.show_ext = v);
+                unsafe { InvalidateRect(self.list, null(), 1) };
+            }
+            22 => self.connect_dialog(None),
+            23 => {
+                let on = !common::assoc::is_default();
+                let ok = std::env::current_exe().map(|e| common::assoc::set_default(on, &e)).unwrap_or(false);
+                if !ok {
+                    let m = wide("Could not change the default folder handler.");
+                    let t = wide("Files");
+                    unsafe { MessageBoxW(self.h, m.as_ptr(), t.as_ptr(), MB_ICONERROR) };
+                }
+            }
             _ => {}
         }
+    }
+
+    fn connect_dialog(&mut self, addr: Option<&str>) {
+        if let Some(p) = netdlg::show(self.h, addr) {
+            self.build_tree();
+            self.navigate(p, true);
+        }
+    }
+
+    /// Adds folders to Favorites before favorite `at` (None = at the end).
+    fn add_favorites(&mut self, dirs: &[PathBuf], at: Option<usize>) {
+        prefs::update(|p| {
+            p.favs.retain(|f| !dirs.contains(f));
+            let i = at.unwrap_or(p.favs.len()).min(p.favs.len());
+            for (k, d) in dirs.iter().enumerate() {
+                p.favs.insert(i + k, d.clone());
+            }
+        });
+        self.build_tree();
+    }
+
+    fn remove_favorite(&mut self, p: &Path) {
+        prefs::update(|x| x.favs.retain(|f| f != p));
+        self.build_tree();
+    }
+
+    fn remove_place(&mut self, url: &Path) {
+        let u = url.to_string_lossy().into_owned();
+        prefs::update(|x| x.places.retain(|pl| pl.url != u));
+        self.build_tree();
     }
 
     fn views_menu(&mut self) {
         let r = self.cmd_rect(Hot::Views);
         let mut pt = POINT { x: r.left, y: r.bottom };
         unsafe { ClientToScreen(self.h, &mut pt) };
-        let c = self.popup(&[(1, "Large icons"), (2, "Medium icons"), (3, "Small icons"), (4, "List"), (5, "Details"), (6, "Tiles")], pt.x, pt.y);
+        let cur = if self.in_folder() { self.mode } else { self.cmode };
+        let on = match cur {
+            (LV_VIEW_ICON, true) => 1,
+            (LV_VIEW_ICON, false) => 2,
+            (LV_VIEW_SMALLICON, _) => 3,
+            (LV_VIEW_LIST, _) => 4,
+            (LV_VIEW_DETAILS, _) => 5,
+            _ => 6,
+        };
+        let c = self.popup_checked(&[(1, "Large icons"), (2, "Medium icons"), (3, "Small icons"), (4, "List"), (5, "Details"), (6, "Tiles")], &[on], pt.x, pt.y);
         match c {
             1 => self.set_view_mode(LV_VIEW_ICON, true),
             2 => self.set_view_mode(LV_VIEW_ICON, false),
@@ -888,13 +1200,24 @@ impl Win {
             items.push((3, paste));
             items.push((0, ""));
         }
-        if self.in_folder() {
+        if !self.read_only() {
             items.push((11, "New folder"));
             items.push((0, ""));
         }
+        if self.in_folder() && !self.remote() {
+            items.push((12, "Add to Favorites"));
+        } else {
+            items.push((13, "Connect to a network location..."));
+        }
+        items.push((0, ""));
         items.push((7, "Properties"));
         match self.popup(&items, x, y) {
             10 => self.refresh(),
+            12 => {
+                let p = self.path.clone();
+                self.add_favorites(&[p], None);
+            }
+            13 => self.connect_dialog(None),
             11 => self.new_folder(),
             3 => self.paste(),
             7 => {
@@ -917,8 +1240,38 @@ impl Win {
         if paths.is_empty() {
             return;
         }
+        if self.remote() {
+            self.ftp_menu(&paths, pt.x, pt.y);
+            return;
+        }
         let ext = unsafe { GetKeyState(0x10) } < 0;
-        match ctx::show(self.h as isize, &paths, pt.x, pt.y, ext) {
+        let sel = self.selected();
+        let dirs = sel.iter().all(|&k| self.all[k].dir);
+        let net_drive = sel.len() == 1 && self.all[sel[0]].drive.is_some_and(|d| d.2 == "Network Drive");
+        let mut extra: Vec<(u32, &str)> = Vec::new();
+        if dirs {
+            extra.push((1, "Add to Favorites"));
+        }
+        if net_drive {
+            extra.push((2, "Disconnect"));
+        }
+        match ctx::show_with(self.h as isize, &paths, pt.x, pt.y, ext, &extra) {
+            ctx::Action::Open => self.open_selected(),
+            ctx::Action::OpenNew => {
+                for p in paths.iter().filter(|p| p.is_dir()) {
+                    open_window(p.clone());
+                }
+            }
+            ctx::Action::Extra(1) => self.add_favorites(&paths, None),
+            ctx::Action::Extra(2) => {
+                let name = paths[0].to_string_lossy().trim_end_matches('\\').to_string();
+                if let Err(e) = net::disconnect(&name) {
+                    let m = wide(&e);
+                    let t = wide("Disconnect");
+                    unsafe { MessageBoxW(self.h, m.as_ptr(), t.as_ptr(), MB_ICONERROR) };
+                }
+                self.refresh();
+            }
             ctx::Action::Cut => ops::set_clipboard(self.h, &paths, true),
             ctx::Action::Copy => ops::set_clipboard(self.h, &paths, false),
             ctx::Action::Paste => {
@@ -930,6 +1283,192 @@ impl Win {
             ctx::Action::Delete => self.delete(ext),
             ctx::Action::Rename => self.rename_focused(),
             ctx::Action::None | ctx::Action::Extra(_) => {}
+        }
+    }
+
+    /// Context menu for FTP items (no shell menu exists for them).
+    fn ftp_menu(&mut self, paths: &[PathBuf], x: i32, y: i32) {
+        let sel = self.selected();
+        let one_file = sel.len() == 1 && !self.all[sel[0]].dir;
+        let mut items = vec![(1, "Open")];
+        if one_file {
+            items.push((2, "Download to Downloads"));
+        }
+        items.extend([(0, ""), (3, "Rename"), (4, "Delete"), (0, ""), (5, "Copy address")]);
+        match self.popup(&items, x, y) {
+            1 => self.open_selected(),
+            2 => {
+                let dl = known(&FOLDERID_Downloads).unwrap_or_else(std::env::temp_dir);
+                self.ftp_download(paths[0].clone(), dl, false);
+            }
+            3 => self.rename_focused(),
+            4 => self.delete(false),
+            5 => {
+                let t = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\r\n");
+                set_clipboard_text(self.h, &t);
+            }
+            _ => {}
+        }
+    }
+
+    /// Downloads an FTP file into `dir` on a worker thread; opens it when `open`.
+    fn ftp_download(&self, url: PathBuf, dir: PathBuf, open: bool) {
+        let name = url.to_string_lossy().rsplit('/').next().unwrap_or("download").to_string();
+        let h = self.h as usize;
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            let local = dir.join(&name);
+            match net::ftp_get(&url, &local) {
+                Ok(()) if open => {
+                    common::shell::exec(&local.to_string_lossy(), "", None, Some(&dir.to_string_lossy()));
+                }
+                Ok(()) => common::shell::open_folder(&dir),
+                Err(e) => unsafe {
+                    MessageBoxW(h as HWND, wide(&e).as_ptr(), wide("FTP").as_ptr(), MB_ICONERROR);
+                },
+            }
+        });
+    }
+
+    /// Runs an FTP change on a worker thread, then refreshes (or shows the error).
+    fn ftp_job(&self, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        let h = self.h as usize;
+        std::thread::spawn(move || {
+            if let Err(e) = job() {
+                unsafe { MessageBoxW(h as HWND, wide(&e).as_ptr(), wide("FTP").as_ptr(), MB_ICONERROR) };
+            }
+            unsafe { PostMessageW(h as HWND, WM_CHANGED, 0, 0) };
+        });
+    }
+
+    fn tree_item_param(&self, item: isize) -> Option<PathBuf> {
+        let mut it: TVITEMW = unsafe { zeroed() };
+        it.mask = TVIF_PARAM;
+        it.hItem = item;
+        if send(self.tree, TVM_GETITEMW, 0, &mut it as *mut _ as isize) == 0 {
+            return None;
+        }
+        self.tree_paths.get(it.lParam as usize).cloned().flatten()
+    }
+
+    fn tree_at_cursor(&self) -> isize {
+        #[repr(C)]
+        struct HitTest {
+            pt: POINT,
+            flags: u32,
+            item: isize,
+        }
+        let mut ht = HitTest { pt: POINT { x: 0, y: 0 }, flags: 0, item: 0 };
+        unsafe {
+            GetCursorPos(&mut ht.pt);
+            windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.tree, &mut ht.pt);
+        }
+        send(self.tree, TVM_HITTEST, 0, &mut ht as *mut _ as isize);
+        ht.item
+    }
+
+    fn tree_parent(&self, item: isize) -> isize {
+        send(self.tree, TVM_GETNEXTITEM, TVGN_PARENT, item)
+    }
+
+    /// Index of a favorite among Favorites' children.
+    fn fav_index(&self, item: isize) -> Option<usize> {
+        let p = self.tree_item_param(item)?;
+        prefs::get().favs.iter().position(|f| *f == p)
+    }
+
+    fn tree_menu(&mut self) {
+        let item = self.tree_at_cursor();
+        if item == 0 {
+            return;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut pt) };
+        let parent = self.tree_parent(item);
+        let path = self.tree_item_param(item);
+        if item == self.fav_root {
+            if self.in_folder() && !self.remote() && self.popup(&[(1, "Add current folder to Favorites")], pt.x, pt.y) == 1 {
+                let p = self.path.clone();
+                self.add_favorites(&[p], None);
+            }
+            return;
+        }
+        if item == self.net_root {
+            if self.popup(&[(1, "Connect to a network location...")], pt.x, pt.y) == 1 {
+                self.connect_dialog(None);
+            }
+            return;
+        }
+        let Some(p) = path else { return };
+        let mut items = vec![(1, "Open"), (2, "Open in new window")];
+        if parent == self.fav_root {
+            items.extend([(0, ""), (3, "Remove from Favorites")]);
+        } else if parent == self.net_root {
+            items.extend([(0, ""), (4, "Remove from Network")]);
+        } else if !p.as_os_str().is_empty() {
+            items.extend([(0, ""), (5, "Add to Favorites")]);
+        }
+        match self.popup(&items, pt.x, pt.y) {
+            1 => self.navigate(p, true),
+            2 => open_window(p),
+            3 => self.remove_favorite(&p),
+            4 => self.remove_place(&p),
+            5 => self.add_favorites(&[p], None),
+            _ => {}
+        }
+    }
+
+    // ---- mouse drag of folders: onto Favorites (add/reorder) or onto a tree folder ----
+    fn begin_drag(&mut self, paths: Vec<PathBuf>) {
+        let dirs: Vec<PathBuf> = paths.into_iter().filter(|p| !p.as_os_str().is_empty() && !net::is_ftp(p)).collect();
+        if dirs.is_empty() {
+            return;
+        }
+        self.drag = Some(dirs);
+        unsafe {
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(self.h);
+            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+        }
+    }
+
+    fn drag_move(&mut self) {
+        let item = self.tree_at_cursor();
+        if item != self.drop_hi {
+            send(self.tree, TVM_SELECTITEM, TVGN_DROPHILITE, item);
+            self.drop_hi = item;
+        }
+        unsafe { SetCursor(LoadCursorW(null_mut(), if item != 0 { IDC_HAND } else { IDC_NO })) };
+    }
+
+    fn end_drag(&mut self, drop: bool) {
+        let Some(paths) = self.drag.take() else { return };
+        send(self.tree, TVM_SELECTITEM, TVGN_DROPHILITE, 0);
+        self.drop_hi = 0;
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
+        if !drop {
+            return;
+        }
+        let item = self.tree_at_cursor();
+        if item == 0 {
+            return;
+        }
+        if item == self.fav_root {
+            let dirs: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_dir()).collect();
+            self.add_favorites(&dirs, Some(0));
+        } else if self.tree_parent(item) == self.fav_root {
+            let at = self.fav_index(item);
+            let dirs: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_dir()).collect();
+            self.add_favorites(&dirs, at);
+        } else if let Some(dest) = self.tree_item_param(item).filter(|d| d.is_dir()) {
+            // Onto a folder: move on the same drive, copy across drives (W7); Ctrl copies.
+            let srcs: Vec<PathBuf> = paths.into_iter().filter(|p| p.parent() != Some(dest.as_path()) && *p != dest).collect();
+            if srcs.is_empty() {
+                return;
+            }
+            let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+            let ctrl = unsafe { GetKeyState(0x11) } < 0;
+            let mv = !ctrl && root(&srcs[0]) == root(&dest);
+            ops::transfer(&srcs, &dest, mv);
         }
     }
 
@@ -956,14 +1495,17 @@ impl Win {
     }
 
     fn build_tree(&mut self) {
+        send(self.tree, TVM_DELETEITEM, 0, TVI_ROOT);
+        self.tree_paths.clear();
+        self.tree_filled.clear();
         let folder_icon = model::sys_icon(Path::new("x"), 0x10, true);
-        let fav = self.tree_add(0, "Favorites", None, folder_icon, true, true);
-        for (name, id) in [("Desktop", &FOLDERID_Desktop), ("Downloads", &FOLDERID_Downloads)] {
-            if let Some(p) = known(id) {
-                let ic = model::sys_icon(&p, 0, false);
-                let h = self.tree_add(fav, name, Some(p), ic, true, false);
-                let _ = h;
-            }
+        let p = prefs::get();
+        let fav = self.tree_add(0, "Favorites", None, folder_icon, !p.favs.is_empty(), true);
+        self.fav_root = fav;
+        for f in &p.favs {
+            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.to_string_lossy().into_owned());
+            let ic = if f.exists() { model::sys_icon(f, 0, false) } else { folder_icon };
+            self.tree_add(fav, &name, Some(f.clone()), ic, f.is_dir(), false);
         }
         let lib = self.tree_add(0, "Libraries", None, folder_icon, true, true);
         for (name, id) in [("Documents", &FOLDERID_Documents), ("Music", &FOLDERID_Music), ("Pictures", &FOLDERID_Pictures), ("Videos", &FOLDERID_Videos)] {
@@ -972,15 +1514,19 @@ impl Win {
                 self.tree_add(lib, name, Some(p), ic, true, false);
             }
         }
-        let comp_icon = model::sys_icon(Path::new("C:\\"), 0, false);
-        let comp = self.tree_add(0, "Computer", Some(PathBuf::new()), comp_icon, true, true);
+        let comp = self.tree_add(0, "Computer", Some(PathBuf::new()), self.comp_icon, true, true);
         for d in model::list(Path::new(""), false).unwrap_or_default() {
             let p = model::join(Path::new(""), &d);
             let ic = model::sys_icon(&p, 0, false);
             self.tree_add(comp, &d.name, Some(p), ic, true, false);
         }
         self.tree_filled.insert(comp);
-        for h in [fav, lib, comp] {
+        let net = self.tree_add(0, "Network", None, self.net_icon, !p.places.is_empty(), true);
+        self.net_root = net;
+        for pl in &p.places {
+            self.tree_add(net, &pl.name, Some(PathBuf::from(&pl.url)), self.net_icon, false, false);
+        }
+        for h in [fav, lib, comp, net] {
             self.tree_filled.insert(h);
             send(self.tree, TVM_EXPAND, TVE_EXPAND, h);
         }
@@ -1033,7 +1579,7 @@ impl Win {
             if IsWindowVisible(self.addr) == 0 {
                 // W7: small icon of the place, then '>', then the crumbs.
                 let isz = self.s(16);
-                let icon = model::sys_icon(if self.in_folder() { &self.path } else { Path::new("C:\\") }, 0, false);
+                let icon = self.place_icon();
                 ImageList_Draw(self.il[0], icon, dc, a.left + self.s(5), a.top + (a.bottom - a.top - isz) / 2, ILD_TRANSPARENT);
                 let lead = RECT { left: a.left + self.s(23), top: a.top, right: a.left + self.s(37), bottom: a.bottom };
                 text(dc, self.glyph, TEXT_DIM, "\u{E76C}", lead, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1120,8 +1666,18 @@ impl Win {
                 return;
             }
             match sel.len() {
+                0 if !self.in_folder() && self.error.is_none() => {
+                    let info = self.pc_info.get_or_insert_with(pc_info).clone();
+                    ImageList_Draw(self.il[2], self.comp_icon, dc, ix, iy, ILD_TRANSPARENT);
+                    text(dc, self.bold, TEXT, &info[0], line(0), f);
+                    let mut os = line(0);
+                    os.left += self.s(200);
+                    text(dc, self.font, TEXT_DIM, &info[1], os, f);
+                    text(dc, self.font, TEXT, &info[2], line(1), f);
+                    text(dc, self.font, TEXT, &info[3], line(2), f);
+                }
                 0 => {
-                    let icon = model::sys_icon(if self.in_folder() { &self.path } else { Path::new("C:\\") }, 0, false);
+                    let icon = self.place_icon();
                     ImageList_Draw(self.il[2], icon, dc, ix, iy, ILD_TRANSPARENT);
                     let n = self.view.len();
                     let what = if self.loading && n == 0 { "Working on it...".to_string() } else { format!("{} item{}", model::group(n as u64), if n == 1 { "" } else { "s" }) };
@@ -1165,6 +1721,15 @@ impl Win {
             let tv = unsafe { &*(lp as *const NMTREEVIEWW) };
             match code {
                 TVN_ITEMEXPANDINGW => self.tree_expand(tv.itemNew.hItem, tv.itemNew.lParam),
+                NM_RCLICK => {
+                    self.tree_menu();
+                    return Some(1);
+                }
+                TVN_BEGINDRAGW => {
+                    if let Some(Some(p)) = self.tree_paths.get(tv.itemNew.lParam as usize).cloned() {
+                        self.begin_drag(vec![p]);
+                    }
+                }
                 TVN_SELCHANGEDW if tv.action != 0 => {
                     if let Some(Some(p)) = self.tree_paths.get(tv.itemNew.lParam as usize).cloned() {
                         self.navigate(p, true);
@@ -1177,7 +1742,7 @@ impl Win {
         if nm.idFrom != ID_LIST as usize {
             return None;
         }
-        if code == -12 && !self.in_folder() {
+        if code == -12 && !self.in_folder() && self.cmode.0 == LV_VIEW_TILE {
             // NM_CUSTOMDRAW: Computer tiles are drawn by us.
             let cd = unsafe { &*(lp as *const NMCUSTOMDRAW) };
             return Some(match cd.dwDrawStage {
@@ -1250,6 +1815,14 @@ impl Win {
                 self.select_names(&keep, false);
                 Some(0)
             }
+            LVN_BEGINDRAG => {
+                let sel = self.selected();
+                if !self.remote() && !sel.is_empty() && sel.iter().all(|&k| self.all[k].dir) {
+                    let p = self.sel_paths();
+                    self.begin_drag(p);
+                }
+                Some(0)
+            }
             NM_RCLICK => {
                 let ia = unsafe { &*(lp as *const NMITEMACTIVATE) };
                 self.context_menu(ia.iItem);
@@ -1277,14 +1850,14 @@ impl Win {
                 Some(0)
             }
             LVN_BEGINLABELEDITW => {
-                if !self.in_folder() {
+                if self.read_only() {
                     return Some(1);
                 }
                 // Select the name without the extension, like Explorer.
                 let di = unsafe { &*(lp as *const NMLVDISPINFOW) };
                 if let Some(&k) = self.view.get(di.item.iItem as usize) {
                     let e = &self.all[k];
-                    if !e.dir {
+                    if !e.dir && self.show_ext {
                         if let Some(dot) = e.name.rfind('.') {
                             let n = e.name[..dot].encode_utf16().count();
                             let ed = send(self.list, LVM_GETEDITCONTROL, 0, 0) as HWND;
@@ -1301,8 +1874,20 @@ impl Win {
                 }
                 let Some(&k) = self.view.get(di.item.iItem as usize) else { return Some(0) };
                 let n = (0..).take_while(|&i| unsafe { *di.item.pszText.add(i) } != 0).count();
-                let new = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(di.item.pszText, n) });
+                let mut new = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(di.item.pszText, n) });
+                let e = &self.all[k];
+                if !self.show_ext && !e.dir {
+                    // The extension was hidden while editing: keep it.
+                    if let Some(x) = Path::new(&e.name).extension() {
+                        new = format!("{}.{}", new.trim(), x.to_string_lossy());
+                    }
+                }
                 let from = model::join(&self.path, &self.all[k]);
+                if self.remote() {
+                    let n2 = new.trim().to_string();
+                    self.ftp_job(move || net::ftp_rename(&from, &n2).map(|_| ()));
+                    return Some(0);
+                }
                 match ops::rename(&from, &new) {
                     Ok(to) => {
                         self.keep_sel = vec![to.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()];
@@ -1344,6 +1929,8 @@ impl Win {
                 SetFocus(self.list);
                 InvalidateRect(self.h, null(), 0);
             },
+            NAV_ZOOM_IN => self.zoom(true),
+            NAV_ZOOM_OUT => self.zoom(false),
             NAV_SEARCH_CLEAR => {
                 set_text(self.search, "");
                 unsafe { SetFocus(self.list) };
@@ -1549,10 +2136,19 @@ pub fn open_window(path: PathBuf) {
             rename_after: None,
             tree_paths: Vec::new(),
             tree_filled: HashSet::new(),
-            show_hidden: false,
+            show_hidden: prefs::get().show_hidden,
             il,
-            mode: (LV_VIEW_DETAILS, false),
+            mode: prefs::get().mode,
             scroll: Default::default(),
+            show_ext: prefs::get().show_ext,
+            cmode: prefs::get().cmode,
+            fav_root: 0,
+            net_root: 0,
+            comp_icon: folder_icon(&windows_sys::Win32::UI::Shell::FOLDERID_ComputerFolder),
+            net_icon: folder_icon(&windows_sys::Win32::UI::Shell::FOLDERID_NetworkFolder),
+            drag: None,
+            drop_hi: 0,
+            pc_info: None,
         });
         let wp = Box::into_raw(w);
         SetWindowLongPtrW(h, GWLP_USERDATA, wp as isize);
@@ -1596,6 +2192,10 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         WM_ERASEBKGND => 1,
+        WM_MOUSEMOVE if w.drag.is_some() => {
+            w.drag_move();
+            0
+        }
         WM_MOUSEMOVE => {
             if !w.tracking {
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -1613,6 +2213,19 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             w.tracking = false;
             w.hot = Hot::None;
             InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_LBUTTONUP if w.drag.is_some() => {
+            w.end_drag(true);
+            0
+        }
+        WM_CAPTURECHANGED if w.drag.is_some() => {
+            w.end_drag(false);
+            0
+        }
+        WM_AUTH => {
+            let a = w.path.to_string_lossy().into_owned();
+            w.connect_dialog(Some(&a));
             0
         }
         WM_LBUTTONUP => {
@@ -1737,6 +2350,7 @@ pub fn pre_translate(msg: &MSG) -> bool {
                 (0x57, true, _) => Some(NAV_CLOSE),      // Ctrl+W
                 _ => None,
             },
+            WM_MOUSEWHEEL if ctrl || msg.wParam & 0x8 != 0 => Some(if ((msg.wParam >> 16) & 0xFFFF) as i16 > 0 { NAV_ZOOM_IN } else { NAV_ZOOM_OUT }),
             WM_XBUTTONUP => match (msg.wParam >> 16) & 0xFFFF {
                 1 => Some(NAV_BACK),
                 2 => Some(NAV_FWD),
@@ -1750,6 +2364,26 @@ pub fn pre_translate(msg: &MSG) -> bool {
                 true
             }
             None => false,
+        }
+    }
+}
+
+/// Plain text on the clipboard.
+fn set_clipboard_text(h: HWND, t: &str) {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    let w = wide(t);
+    unsafe {
+        let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        if g.is_null() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(w.as_ptr(), GlobalLock(g) as *mut u16, w.len());
+        GlobalUnlock(g);
+        if OpenClipboard(h) != 0 {
+            EmptyClipboard();
+            SetClipboardData(13 /* CF_UNICODETEXT */, g);
+            CloseClipboard();
         }
     }
 }

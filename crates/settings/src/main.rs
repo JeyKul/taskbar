@@ -429,7 +429,24 @@ fn kind_label(k: Kind) -> &'static str {
     }
 }
 
+/// Our own switch: open folders in tb-files instead of Windows Explorer.
+fn toggle_files_default(h: HWND) {
+    let on = !common::assoc::is_default();
+    let ok = common::shell::sibling("tb-files.exe").is_some_and(|f| common::assoc::set_default(on, &f));
+    let msg = match (ok, on) {
+        (false, _) => "Could not change the default folder handler (tb-files.exe missing?).",
+        (true, true) => "Folders, drives and \"File Explorer\" now open in Files.\n\nRun this item again to go back to Windows Explorer.",
+        (true, false) => "Folders open in Windows Explorer again.",
+    };
+    let (m, t) = (wide(msg), wide("Default file manager"));
+    unsafe { MessageBoxW(h, m.as_ptr(), t.as_ptr(), if ok { MB_ICONINFORMATION } else { MB_ICONERROR }) };
+}
+
 fn launch(h: HWND, it: &Item) {
+    if it.target == "tb:files-default" {
+        toggle_files_default(h);
+        return;
+    }
     let (file, args) = match it.kind {
         Kind::Modern => (it.target.to_string(), String::new()),
         Kind::Classic => ("control.exe".to_string(), it.target.to_string()),
@@ -610,9 +627,13 @@ fn main() {
         let specs = specs::read();
         let inst = GetModuleHandleW(null());
         let cls = wide("TbSettings");
-        let (mut big, mut small) = (null_mut(), null_mut());
         let shell32 = wide("shell32.dll");
-        ExtractIconExW(shell32.as_ptr(), 21, &mut big, &mut small, 1);
+        // Our own icon (resource 1); shell32's as a fallback.
+        let mut big = LoadIconW(inst, 1 as _);
+        let mut small = big;
+        if big.is_null() {
+            ExtractIconExW(shell32.as_ptr(), 21, &mut big, &mut small, 1);
+        }
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),
