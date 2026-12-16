@@ -16,7 +16,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Row {
     Head(String),
-    Item { id: u32, text: String, sub: String, on: bool },
+    /// `sig`: Wi-Fi signal 0..=100, drawn as bars on the right.
+    Item { id: u32, text: String, sub: String, on: bool, sig: Option<u32> },
     Slider { id: u32, text: String, level: f32, muted: bool },
     Link { id: u32, text: String },
     Sep,
@@ -198,7 +199,13 @@ fn paint(f: &Fly, dc: HDC, rc: &RECT) {
         let inner = RECT { left: r.left + pad, right: r.right - pad, ..*r };
         match row {
             Row::Head(s) => text(dc, s, &RECT { top: r.top + sc(d, 6), ..inner }, GRAY, bold, DT_LEFT | DT_TOP),
-            Row::Item { text: s, sub, on, .. } => {
+            Row::Item { text: s, sub, on, sig, .. } => {
+                let mut inner = inner;
+                if let Some(q) = sig {
+                    let g = RECT { left: inner.right - sc(d, 24), right: inner.right, ..*r };
+                    crate::sys::draw_link(dc, &g, sc(d, 16), crate::sys::Link::Wifi(*q), crate::sys::NET_INTERNET, TEXT, 0x00C8_C8C8);
+                    inner.right -= sc(d, 30);
+                }
                 let hl = RECT { left: r.left + sc(d, 4), right: r.right - sc(d, 4), top: r.top + 1, bottom: r.bottom - 1 };
                 if hot {
                     fill(dc, &hl, HOT);

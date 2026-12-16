@@ -184,7 +184,7 @@ impl Panel for Mixer {
     fn rows(&mut self) -> Vec<Row> {
         let mut r = vec![Row::Head("Output device".into())];
         for (i, d) in self.devs.iter().enumerate() {
-            r.push(Row::Item { id: 1000 + i as u32, text: d.name.clone(), sub: String::new(), on: d.id == self.def });
+            r.push(Row::Item { id: 1000 + i as u32, text: d.name.clone(), sub: String::new(), on: d.id == self.def, sig: None });
         }
         if self.devs.is_empty() {
             r.push(Row::Text("No audio device".into()));
@@ -538,7 +538,7 @@ impl Panel for Network {
             r.push(Row::Text("Not connected".into()));
         }
         for (i, a) in self.adapters.iter().enumerate() {
-            r.push(Row::Item { id: 10 + i as u32, text: a.name.clone(), sub: a.sub.clone(), on: a.main });
+            r.push(Row::Item { id: 10 + i as u32, text: a.name.clone(), sub: a.sub.clone(), on: a.main, sig: None });
         }
         if !self.ifs.is_empty() {
             let on = self.ifs.iter().any(|i| i.radio_on);
@@ -550,7 +550,7 @@ impl Panel for Network {
             } else {
                 "On, not connected - click to turn off"
             };
-            r.push(Row::Item { id: 5, text: if on { "Wi-Fi: On".into() } else { "Wi-Fi: Off".into() }, sub: state.into(), on: false });
+            r.push(Row::Item { id: 5, text: if on { "Wi-Fi: On".into() } else { "Wi-Fi: Off".into() }, sub: state.into(), on: false, sig: None });
             if on && !self.allowed {
                 r.push(Row::Link { id: 6, text: "Show networks (Windows asks for location access)".into() });
             }
@@ -564,7 +564,7 @@ impl Panel for Network {
                 } else {
                     "Open"
                 };
-                r.push(Row::Item { id: 100 + i as u32, text: w.ssid.clone(), sub: format!("{state}  ·  signal {}%", w.signal), on: w.connected });
+                r.push(Row::Item { id: 100 + i as u32, text: w.ssid.clone(), sub: format!("{state}  ·  {}%", w.signal), on: w.connected, sig: Some(w.signal) });
             }
             if on && self.allowed && self.wifi.is_empty() {
                 r.push(Row::Text("Searching for networks...".into()));
