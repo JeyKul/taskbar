@@ -502,6 +502,12 @@ impl Win {
         }
         v
     }
+    /// Ctrl+C / Ctrl+X: clipboard, then repaint so cut items dim (or undim).
+    fn clip(&mut self, cut: bool) {
+        ops::set_clipboard(self.h, &self.sel_paths(), cut);
+        unsafe { InvalidateRect(self.list, null(), 0) };
+    }
+
     fn sel_paths(&self) -> Vec<PathBuf> {
         self.selected().into_iter().map(|k| model::join(&self.path, &self.all[k])).collect()
     }
@@ -1096,8 +1102,8 @@ impl Win {
 
     fn command(&mut self, c: usize) {
         match c {
-            1 => ops::set_clipboard(self.h, &self.sel_paths(), true),
-            2 => ops::set_clipboard(self.h, &self.sel_paths(), false),
+            1 => self.clip(true),
+            2 => self.clip(false),
             3 => self.paste(),
             4 => self.set_state(-1, LVIS_SELECTED, LVIS_SELECTED),
             5 => self.delete(false),
@@ -1272,8 +1278,14 @@ impl Win {
                 }
                 self.refresh();
             }
-            ctx::Action::Cut => ops::set_clipboard(self.h, &paths, true),
-            ctx::Action::Copy => ops::set_clipboard(self.h, &paths, false),
+            ctx::Action::Cut => {
+                ops::set_clipboard(self.h, &paths, true);
+                unsafe { InvalidateRect(self.list, null(), 0) };
+            }
+            ctx::Action::Copy => {
+                ops::set_clipboard(self.h, &paths, false);
+                unsafe { InvalidateRect(self.list, null(), 0) };
+            }
             ctx::Action::Paste => {
                 // Paste onto a folder pastes into it.
                 if let (Some((src, cut)), true) = (ops::get_clipboard(self.h), paths.len() == 1 && paths[0].is_dir()) {
@@ -1806,10 +1818,34 @@ impl Win {
                 _ => 0,
             });
         }
+        if code == -12 && self.in_folder() && ops::cut_pending() {
+            // NM_CUSTOMDRAW while something is cut: grey text for cut items (Explorer look).
+            let cd = unsafe { &mut *(lp as *mut windows_sys::Win32::UI::Controls::NMLVCUSTOMDRAW) };
+            return Some(match cd.nmcd.dwDrawStage {
+                0x1 => 0x20, // CDDS_PREPAINT -> CDRF_NOTIFYITEMDRAW
+                0x10001 => {
+                    let cut = self.view.get(cd.nmcd.dwItemSpec).is_some_and(|&k| ops::is_cut(&model::join(&self.path, &self.all[k])));
+                    if cut {
+                        cd.clrText = unsafe { windows_sys::Win32::Graphics::Gdi::GetSysColor(17 /* COLOR_GRAYTEXT */) };
+                        0x2 // CDRF_NEWFONT
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            });
+        }
         match code {
             LVN_GETDISPINFOW => unsafe {
                 let di = &mut *(lp as *mut NMLVDISPINFOW);
                 let Some(&k) = self.view.get(di.item.iItem as usize) else { return Some(0) };
+                // LVIS_CUT is a callback state: dim items that were cut, like Explorer.
+                if di.item.mask & 0x8 /* LVIF_STATE */ != 0 {
+                    di.item.stateMask |= 4;
+                    if ops::cut_pending() && ops::is_cut(&model::join(&self.path, &self.all[k])) {
+                        di.item.state |= 4;
+                    }
+                }
                 if di.item.mask & LVIF_IMAGE != 0 {
                     let path = self.path.clone();
                     di.item.iImage = self.icons.get(&path, &mut self.all[k]);
@@ -1887,8 +1923,8 @@ impl Win {
                     (0x71, _, _) => self.rename_focused(), // F2
                     (0x08, _, _) => self.back(),           // Backspace (W7: back)
                     (0x41, true, _) => self.set_state(-1, LVIS_SELECTED, LVIS_SELECTED),
-                    (0x43, true, _) => ops::set_clipboard(self.h, &self.sel_paths(), false),
-                    (0x58, true, _) => ops::set_clipboard(self.h, &self.sel_paths(), true),
+                    (0x43, true, _) => self.clip(false),
+                    (0x58, true, _) => self.clip(true),
                     (0x56, true, _) => self.paste(),
                     (0x4E, true, true) => self.new_folder(),
                     (0x48, true, _) => {
@@ -2137,6 +2173,7 @@ pub fn open_window(path: PathBuf) {
         for c in [list, tree, search, addr] {
             SendMessageW(c, WM_SETFONT, font as usize, 1);
         }
+        send(list, 0x100B /* LVM_SETCALLBACKMASK */, 4 /* LVIS_CUT */, 0);
         send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP | LVS_EX_DOUBLEBUFFER) as isize);
         send(tree, TVM_SETEXTENDEDSTYLE, 0, (TVS_EX_DOUBLEBUFFER | TVS_EX_AUTOHSCROLL | TVS_EX_FADEINOUTEXPANDOS) as isize);
         send(tree, TVM_SETITEMHEIGHT, s(dpi, 22) as usize, 0);

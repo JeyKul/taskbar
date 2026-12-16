@@ -186,3 +186,5 @@ To test by the user: drag files from Explorer into Files (folder, tree folder, e
 
 To test by the user: drop a file into a chat/mail; drag folders onto Favorites and tree folders; drag from Files into Explorer (move on same drive).
 | 2026-12-16 | (this) | System32 walk | 19559 items, 3 unreadable folders: now skipped instead of aborting. To test by the user: Ctrl+C System32, Ctrl+V into D:\ (progress window, speed graph). |
+| 2026-12-16 | (this) | taskbar icons at 125 % | crisp; Windows Settings (UWP) and Windows Security show their icons; taskbar 7.2 MB after trim |
+| 2026-12-16 | (this) | Ctrl+X in Files | cut file shown grey until pasted / clipboard changes |

@@ -549,6 +549,7 @@ fn paint(s: &State, hdc: HDC) {
 
         let limit = s.tray_left();
         let ic = s.px(t.icon);
+        tasks::ICON_PX.store(ic, std::sync::atomic::Ordering::Relaxed);
         // Running programs always get a button and a line under it, so they are easy
         // to tell from pinned-only icons (which have neither). Several windows of one
         // program: a second edge behind the button (W7 stack).
@@ -1374,7 +1375,7 @@ fn on_shell(h: HWND, code: u32, target: HWND) {
         // REDRAW / FLASH: title or icon changed
         6 => {
             if let Some(t) = s.tasks.iter_mut().find(|t| t.hwnd == target) {
-                t.icon = tasks::icon_of(target);
+                t.reload_icon();
             }
             true
         }

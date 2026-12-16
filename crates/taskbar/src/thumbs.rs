@@ -277,7 +277,7 @@ fn paint(h: HWND) {
                 }
                 // Title row: small icon + title.
                 let isz = s.s(16);
-                let ic = tasks::icon_of(c.win);
+                let ic = tasks::plain_icon(c.win);
                 let iy = r.top + (s.title_h() - isz) / 2 + s.s(2);
                 if !ic.is_null() {
                     DrawIconEx(mem, r.left + s.s(8), iy, ic, isz, isz, 0, null_mut(), DI_NORMAL);

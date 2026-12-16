@@ -53,6 +53,28 @@ fn drop_effect_format() -> u32 {
     unsafe { RegisterClipboardFormatW(n.as_ptr()) }
 }
 
+/// Paths we cut, with the clipboard sequence number of that cut: shown dimmed until the
+/// clipboard changes (paste, or anything else copied anywhere).
+static CUT: std::sync::Mutex<(u32, Vec<PathBuf>)> = std::sync::Mutex::new((0, Vec::new()));
+
+/// True when `p` is one of the cut items still on the clipboard.
+pub fn is_cut(p: &Path) -> bool {
+    let Ok(mut g) = CUT.lock() else { return false };
+    if g.1.is_empty() {
+        return false;
+    }
+    if g.0 != unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() } {
+        g.1.clear();
+        return false;
+    }
+    g.1.iter().any(|c| c == p)
+}
+
+/// Any cut items pending (cheap check before building paths).
+pub fn cut_pending() -> bool {
+    CUT.lock().map(|g| !g.1.is_empty()).unwrap_or(false)
+}
+
 /// Put paths on the clipboard; `cut` marks them for move on paste.
 pub fn set_clipboard(h: HWND, paths: &[PathBuf], cut: bool) {
     if paths.is_empty() {
@@ -87,6 +109,9 @@ pub fn set_clipboard(h: HWND, paths: &[PathBuf], cut: bool) {
                 SetClipboardData(drop_effect_format(), ge);
             }
             CloseClipboard();
+            if let Ok(mut g) = CUT.lock() {
+                *g = (windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber(), if cut { paths.to_vec() } else { Vec::new() });
+            }
         }
     }
 }
