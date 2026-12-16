@@ -11,6 +11,8 @@ mod sys;
 mod tip;
 mod tray;
 mod volume;
+mod flyout;
+mod panels;
 mod keyhook;
 mod search;
 mod start7;

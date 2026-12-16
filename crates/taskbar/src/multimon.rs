@@ -361,12 +361,16 @@ fn client_to_screen(h: HWND, r: RECT) -> RECT {
 fn click(h: HWND, x: i32) {
     let Some((hit, item, sr, dpi)) = with(h, |s| {
         let k = s.hit(x);
-        (k, if k >= 0 { s.items.get(k as usize).copied() } else { None }, s.start_rect(), s.dpi)
+        (k, if k >= 0 { s.items.get(k as usize).copied() } else { None }, if k == -3 { s.clock_rect() } else { s.start_rect() }, s.dpi)
     }) else {
         return;
     };
     match hit {
         -2 => crate::start7::toggle(client_to_screen(h, sr), true, dpi),
+        -3 => {
+            let r = client_to_screen(h, sr);
+            crate::flyout::show(Box::new(crate::panels::Clock::new()), (r.left + r.right) / 2, r.top, true, dpi);
+        }
         k if k >= 0 => {
             if let Some(w) = item {
                 let active = crate::bar::task_snapshot().map(|x| x.1).unwrap_or(null_mut());

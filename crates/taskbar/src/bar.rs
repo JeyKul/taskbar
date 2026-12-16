@@ -827,13 +827,24 @@ fn anchor(h: HWND, r: &RECT) -> (i32, i32, bool) {
 
 fn sys_click(h: HWND, hit: Hit) {
     match hit {
-        Hit::Net => shell_open("ms-settings:network"),
+        Hit::Net => {
+            let Some((r, dpi, net)) = with(|s| (s.sys_rect(0), s.dpi, s.net)) else { return };
+            tip::hide();
+            let (x, y, above) = anchor(h, &r);
+            crate::flyout::show(Box::new(crate::panels::Network::new(net)), x, y, above, dpi);
+        }
         Hit::Vol => {
             let Some((r, dpi)) = with(|s| (s.sys_rect(1), s.dpi)) else { return };
             volume::open(h); // rebind: default device may have changed
             tip::hide();
             let (x, y, above) = anchor(h, &r);
-            volume::flyout(x, y, above, dpi);
+            crate::flyout::show(Box::new(crate::panels::Mixer::new(h)), x, y, above, dpi);
+        }
+        Hit::Clock => {
+            let Some((r, dpi)) = with(|s| (s.clock_rect(), s.dpi)) else { return };
+            tip::hide();
+            let (x, y, above) = anchor(h, &r);
+            crate::flyout::show(Box::new(crate::panels::Clock::new()), x, y, above, dpi);
         }
         _ => {}
     }
@@ -988,7 +999,7 @@ fn show_desktop() {
 fn click(h: HWND, hit: Hit) {
     match hit {
         Hit::ShowDesk => show_desktop(),
-        Hit::Net | Hit::Vol => sys_click(h, hit),
+        Hit::Net | Hit::Vol | Hit::Clock => sys_click(h, hit),
         Hit::Start => start_menu(h),
         Hit::Chevron => {
             let Some((shell, dpi, cr)) = with(|s| (s.shell, s.dpi, s.chevron_rect())) else { return };
@@ -1491,6 +1502,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 s.link = l;
             });
             InvalidateRect(h, null(), 0);
+            crate::flyout::poke();
             return 0;
         }
         WM_MOUSEWHEEL => {

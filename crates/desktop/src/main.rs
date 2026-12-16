@@ -73,7 +73,6 @@ const LVS_ALIGNLEFT: u32 = 0x800;
 const LVS_SHAREIMAGELISTS: u32 = 0x40;
 const LVS_NOSCROLL: u32 = 0x2000;
 const LVS_EX_DOUBLEBUFFER: usize = 0x10000;
-const LVS_EX_SNAPTOGRID: usize = 0x80000;
 const LVS_EX_TRANSPARENTBKGND: usize = 0x400000;
 const LVS_EX_TRANSPARENTSHADOWTEXT: usize = 0x800000;
 const LVIF_TEXT: u32 = 1;
@@ -271,9 +270,18 @@ impl St {
         };
         let cols = ((wa.right - wa.left) / sx).max(1);
         let rows = ((wa.bottom - wa.top) / sy).max(1);
-        let cx = ((x - wa.left + sx / 2).div_euclid(sx)).clamp(0, cols - 1);
+        // The position is the icon's; a wide label sticks out left of it. Keep it on screen.
+        let pad = if self.items.is_empty() {
+            0
+        } else {
+            let (px, _) = self.item_pos(0);
+            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 }; // LVIR_BOUNDS
+            send(self.list, 0x100E, 0, &mut rc as *mut _ as isize); // LVM_GETITEMRECT
+            (px - rc.left).clamp(0, sx / 2)
+        };
+        let cx = ((x - pad - wa.left + sx / 2).div_euclid(sx)).clamp(0, cols - 1);
         let cy = ((y - wa.top + sy / 2).div_euclid(sy)).clamp(0, rows - 1);
-        (wa.left + cx * sx, wa.top + cy * sy)
+        (wa.left + pad + cx * sx, wa.top + cy * sy)
     }
 
     fn item_pos(&self, i: usize) -> (i32, i32) {
@@ -969,7 +977,7 @@ fn main() {
             inst,
             null(),
         );
-        send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_DOUBLEBUFFER | LVS_EX_SNAPTOGRID | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT) as isize);
+        send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_DOUBLEBUFFER | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT) as isize);
         // Explorer's desktop font: the icon title font, smoothed (ClearType).
         let mut lf: windows_sys::Win32::Graphics::Gdi::LOGFONTW = zeroed();
         SystemParametersInfoW(SPI_GETICONTITLELOGFONT, size_of::<windows_sys::Win32::Graphics::Gdi::LOGFONTW>() as u32, &mut lf as *mut _ as _, 0);

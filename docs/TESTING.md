@@ -158,3 +158,13 @@ Still to test by the user: Store apps from Start (Calculator, Store), an MSI ins
 | 2026-12-16 | (this) | desktop icon dropped on the taskbar | lands inside a work area; monitor = where the cursor is |
 
 To test by the user: Ctrl+mouse wheel in Files (the test tool can't hold Ctrl while scrolling), SMB with your user/password (with and without drive letter), an FTP server with login, WebDAV.
+
+### Real PC 2026-12-16, tray flyouts
+| date | commit | test | result |
+|---|---|---|---|
+| 2026-12-16 | (this) | lower display: drag icon to the far left | stays fully visible (label too); was 64 px past the edge |
+| 2026-12-16 | (this) | click speaker | flyout: output devices, device volume, per-app sliders (Firefox, System sounds), links; switching device both ways works |
+| 2026-12-16 | (this) | click network icon | Ethernet, IP, link speed, settings links; no location prompt |
+| 2026-12-16 | (this) | click clock (primary and secondary bar) | time with seconds, long date, month calendar (navigates), date/time settings link |
+
+To test by the user: app sliders while music plays, mute buttons, mouse wheel over a slider, a PC with Wi-Fi.
