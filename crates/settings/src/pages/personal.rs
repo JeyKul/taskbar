@@ -42,6 +42,10 @@ impl Page for Colors {
         r.push(head("Taskbar apps"));
         r.push(card(9, '\u{E771}', "App theme", "For Settings (Files follows later)", Ctl::Choice(vec!["Same as Windows".into(), "Light".into(), "Dark".into()], look as usize)));
         r.push(card(10, '\u{E81E}', "Aero glass", "Blurred see-through background behind the cards", Ctl::Toggle(aero)));
+        if aero {
+            let o = crate::ui::look_opacity();
+            r.push(card(11, '\u{E793}', "Card opacity", "How much of the glass shows through", Ctl::Slider(o as f32 / 100.0, format!("{o}%"))));
+        }
         r.push(head("Related"));
         r.push(card(7, '\u{E771}', "Themes", "Opens Windows Settings", Ctl::Ext));
         r.push(card(8, '\u{E7F4}', "Contrast themes", "Opens Windows Settings", Ctl::Ext));
@@ -89,6 +93,10 @@ impl Page for Colors {
             (9, Act::Choose(i)) => {
                 crate::ui::set_look(i.min(2) as u32, crate::ui::look().1);
                 crate::retheme_later();
+                return Go::Refresh;
+            }
+            (11, Act::Slide(v, done)) => {
+                crate::ui::set_opacity((v * 100.0).round() as u32, done);
                 return Go::Refresh;
             }
             (10, Act::Toggle(on)) => {

@@ -96,26 +96,35 @@ pub fn th() -> Theme {
         return t;
     }
     let behind = if PASS.load(std::sync::atomic::Ordering::Relaxed) == 1 { 255.0 } else { 0.0 };
-    let comp = |tint: u32, a: f32| {
-        let ch = |s: u32| ((((tint >> s) & 0xFF) as f32 * a + behind * (1.0 - a)).round() as u32) << s;
-        ch(0) | ch(8) | ch(16)
+    // Opacity slider: 0 -> clear glass, 50 -> the designed layer, 100 -> the solid theme colour.
+    let v = OPACITY.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
+    let comp = |tint: u32, a: f32, solid: u32| {
+        let lo = (v * 2.0).min(1.0);
+        let hi = ((v - 0.5) * 2.0).max(0.0);
+        let ch = |x: u32, s: u32| ((x >> s) & 0xFF) as f32;
+        let one = |s: u32| {
+            let glass = ch(tint, s) * a * lo + behind * (1.0 - a * lo);
+            ((glass + (ch(solid, s) - glass) * hi).round().clamp(0.0, 255.0) as u32) << s
+        };
+        one(0) | one(8) | one(16)
     };
     let mut g = t;
-    g.bg = comp(0, 0.0);
+    g.bg = (behind as u32) * 0x010101; // background stays clear glass
+    let (w, b) = (rgb(0xFFFFFF), rgb(0x000000));
     if t.dark {
-        g.card = comp(rgb(0xFFFFFF), 0.06);
-        g.card_hot = comp(rgb(0xFFFFFF), 0.10);
-        g.ctl = comp(rgb(0xFFFFFF), 0.08);
-        g.border = comp(rgb(0x000000), 0.22);
-        g.nav_hot = comp(rgb(0xFFFFFF), 0.06);
-        g.nav_sel = comp(rgb(0xFFFFFF), 0.09);
+        g.card = comp(w, 0.06, t.card);
+        g.card_hot = comp(w, 0.10, t.card_hot);
+        g.ctl = comp(w, 0.08, t.ctl);
+        g.border = comp(b, 0.22, t.border);
+        g.nav_hot = comp(w, 0.06, t.nav_hot);
+        g.nav_sel = comp(w, 0.09, t.nav_sel);
     } else {
-        g.card = comp(rgb(0xFFFFFF), 0.55);
-        g.card_hot = comp(rgb(0xFFFFFF), 0.75);
-        g.ctl = comp(rgb(0xFFFFFF), 0.80);
-        g.border = comp(rgb(0x000000), 0.07);
-        g.nav_hot = comp(rgb(0x000000), 0.05);
-        g.nav_sel = comp(rgb(0x000000), 0.07);
+        g.card = comp(w, 0.55, t.card);
+        g.card_hot = comp(w, 0.75, t.card_hot);
+        g.ctl = comp(w, 0.80, t.ctl);
+        g.border = comp(b, 0.07, t.border);
+        g.nav_hot = comp(b, 0.05, t.nav_hot);
+        g.nav_sel = comp(b, 0.07, t.nav_sel);
     }
     g
 }
@@ -125,22 +134,46 @@ fn look_path() -> std::path::PathBuf {
     common::data_dir().join("look.ini")
 }
 
-pub fn look() -> (u32, bool) {
+fn look_val(k: &str) -> Option<u32> {
     let s = std::fs::read_to_string(look_path()).unwrap_or_default();
-    let get = |k: &str| s.lines().find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().parse::<u32>().ok());
-    (get("theme").unwrap_or(0).min(2), get("aero").unwrap_or(0) != 0)
+    s.lines().find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().parse::<u32>().ok())
+}
+
+pub fn look() -> (u32, bool) {
+    (look_val("theme").unwrap_or(0).min(2), look_val("aero").unwrap_or(0) != 0)
+}
+
+/// Glass layer opacity 0..=100 (0 = clear glass, 50 = default, 100 = solid cards).
+pub fn look_opacity() -> u32 {
+    look_val("opacity").unwrap_or(50).min(100)
+}
+
+fn write_look(theme: u32, aero: bool, opacity: u32) {
+    let _ = std::fs::create_dir_all(common::data_dir());
+    let _ = std::fs::write(look_path(), format!("theme={theme}\r\naero={}\r\nopacity={opacity}\r\n", aero as u32));
 }
 
 pub fn set_look(theme: u32, aero: bool) {
-    let _ = std::fs::create_dir_all(common::data_dir());
-    let _ = std::fs::write(look_path(), format!("theme={theme}\r\naero={}\r\n", aero as u32));
+    write_look(theme, aero, look_opacity());
 }
+
+/// Live while dragging (no file write); save stores it.
+pub fn set_opacity(v: u32, save: bool) {
+    OPACITY.store(v.min(100), std::sync::atomic::Ordering::Relaxed);
+    if save {
+        let (t, a) = look();
+        write_look(t, a, v.min(100));
+    }
+}
+
+static OPACITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(50);
 
 /// Re-read Windows' app mode, accent palette and look.ini; returns the new theme.
 pub fn reload_theme() -> Theme {
     use common::reg;
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER as HKCU;
     let (mode, aero) = look();
+    OPACITY.store(look_opacity(), std::sync::atomic::Ordering::Relaxed);
     let dark = match mode {
         1 => false,
         2 => true,
