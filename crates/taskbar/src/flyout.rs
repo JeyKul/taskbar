@@ -202,9 +202,9 @@ fn paint(f: &Fly, dc: HDC, rc: &RECT) {
             Row::Item { text: s, sub, on, sig, .. } => {
                 let mut inner = inner;
                 if let Some(q) = sig {
-                    let g = RECT { left: inner.right - sc(d, 24), right: inner.right, ..*r };
+                    let g = RECT { left: inner.left, right: inner.left + sc(d, 24), ..*r };
                     crate::sys::draw_link(dc, &g, sc(d, 16), crate::sys::Link::Wifi(*q), crate::sys::NET_INTERNET, TEXT, 0x00C8_C8C8);
-                    inner.right -= sc(d, 30);
+                    inner.left += sc(d, 32);
                 }
                 let hl = RECT { left: r.left + sc(d, 4), right: r.right - sc(d, 4), top: r.top + 1, bottom: r.bottom - 1 };
                 if hot {
