@@ -195,3 +195,4 @@ To test by the user: connect the Buds3 Pro -> Bluetooth tray glyph gets a triang
 | 2026-12-16 | (this) | tb-settings dark (Windows apps dark), Aero glass on, switch to light | follows live, glass shows blurred desktop, toggles smooth; window opens at full size on the cursor's monitor |
 
 To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme Light/Dark override.
+| 2026-12-16 | (this) | tb-settings light + Aero | cards translucent, wallpaper colours show through, text crisp; inactive window falls back to solid (Windows acrylic behaviour) |

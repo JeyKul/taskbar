@@ -73,9 +73,51 @@ const DARK: Theme = Theme {
 
 static THEME: std::sync::RwLock<Theme> = std::sync::RwLock::new(LIGHT);
 
-/// The current colours.
+/// Aero paints every frame twice, over black (pass 0) and over white (pass 1); the
+/// difference gives each pixel's alpha. Surfaces are composited over that backdrop here.
+static PASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_pass(p: u8) {
+    PASS.store(p, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The look's colours without glass (menus, the search box: opaque windows).
+pub fn solid() -> Theme {
+    let mut t = THEME.read().map(|t| *t).unwrap_or(LIGHT);
+    t.aero = false;
+    t
+}
+
+/// The current colours. With Aero, surfaces are translucent layers (tint, opacity)
+/// composited over the pass backdrop, so cards and hovers let the glass through.
 pub fn th() -> Theme {
-    THEME.read().map(|t| *t).unwrap_or(LIGHT)
+    let t = THEME.read().map(|t| *t).unwrap_or(LIGHT);
+    if !t.aero {
+        return t;
+    }
+    let behind = if PASS.load(std::sync::atomic::Ordering::Relaxed) == 1 { 255.0 } else { 0.0 };
+    let comp = |tint: u32, a: f32| {
+        let ch = |s: u32| ((((tint >> s) & 0xFF) as f32 * a + behind * (1.0 - a)).round() as u32) << s;
+        ch(0) | ch(8) | ch(16)
+    };
+    let mut g = t;
+    g.bg = comp(0, 0.0);
+    if t.dark {
+        g.card = comp(rgb(0xFFFFFF), 0.06);
+        g.card_hot = comp(rgb(0xFFFFFF), 0.10);
+        g.ctl = comp(rgb(0xFFFFFF), 0.08);
+        g.border = comp(rgb(0x000000), 0.22);
+        g.nav_hot = comp(rgb(0xFFFFFF), 0.06);
+        g.nav_sel = comp(rgb(0xFFFFFF), 0.09);
+    } else {
+        g.card = comp(rgb(0xFFFFFF), 0.55);
+        g.card_hot = comp(rgb(0xFFFFFF), 0.75);
+        g.ctl = comp(rgb(0xFFFFFF), 0.80);
+        g.border = comp(rgb(0x000000), 0.07);
+        g.nav_hot = comp(rgb(0x000000), 0.05);
+        g.nav_sel = comp(rgb(0x000000), 0.07);
+    }
+    g
 }
 
 /// look.ini: `theme=0|1|2` (same as Windows, light, dark), `aero=0|1`. Shared by our apps.

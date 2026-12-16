@@ -92,6 +92,10 @@ pub fn retheme_later() {
 
 /// Apply the current look to the window: dark title bar, Aero = DWM acrylic behind a
 /// frame extended over the whole client area (background pixels are painted see-through).
+fn solid_aero() -> bool {
+    th().aero
+}
+
 unsafe fn retheme(h: HWND, search: HWND) {
     use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     let t = reload_theme();
@@ -107,14 +111,14 @@ unsafe fn retheme(h: HWND, search: HWND) {
         let ex = if t.aero { ex | WS_EX_LAYERED } else { ex & !WS_EX_LAYERED };
         SetWindowLongPtrW(search, GWL_EXSTYLE, ex as isize);
         if t.aero {
-            SetLayeredWindowAttributes(search, 0, 255, LWA_ALPHA);
+            SetLayeredWindowAttributes(search, solid().ctl, 255, LWA_COLORKEY);
         }
         InvalidateRect(search, null(), 1);
     }
     #[allow(static_mut_refs)]
     if let Some(a) = APP.as_mut() {
         DeleteObject(a.white);
-        a.white = CreateSolidBrush(t.ctl);
+        a.white = CreateSolidBrush(solid().ctl);
     }
     InvalidateRect(h, null(), 0);
 }
@@ -534,7 +538,7 @@ fn choose(h: HWND, opts: &[String], sel: usize, rc: &RECT) -> Option<usize> {
     MENU.with(|m| *m.borrow_mut() = (opts.to_vec(), sel));
     unsafe {
         let m = CreatePopupMenu();
-        let bg = CreateSolidBrush(th().card);
+        let bg = CreateSolidBrush(solid().card);
         let mi = MENUINFO { cbSize: size_of::<MENUINFO>() as u32, fMask: MIM_BACKGROUND | MIM_STYLE, dwStyle: MNS_NOCHECK, cyMax: 0, hbrBack: bg, dwContextHelpID: 0, dwMenuData: 0 };
         SetMenuInfo(m, &mi);
         for k in 0..opts.len() {
@@ -550,7 +554,7 @@ fn choose(h: HWND, opts: &[String], sel: usize, rc: &RECT) -> Option<usize> {
 }
 
 unsafe fn draw_menu_item(a: &App, di: &DRAWITEMSTRUCT) {
-    let t = th();
+    let t = solid();
     let k = di.itemData;
     let (label, sel) = MENU.with(|m| {
         let m = m.borrow();
@@ -663,16 +667,35 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let mut bits = null_mut();
             let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             let ob = SelectObject(mem, bmp);
-            a.paint(mem, cw, ch);
-            let t = th();
-            if t.aero && !bits.is_null() {
-                // Glass: background pixels fully see-through, everything else opaque.
-                GdiFlush();
-                let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * hh) as usize);
-                let key = (t.bg & 0xFF) << 16 | (t.bg & 0xFF00) | (t.bg >> 16) & 0xFF; // COLORREF -> BGRA
-                for p in px.iter_mut() {
-                    *p = if *p & 0xFFFFFF == key { 0 } else { *p | 0xFF00_0000 };
+            if solid_aero() && !bits.is_null() {
+                // Glass: paint over black, then over white; per pixel, alpha = 1 - (white - black)
+                // and the over-black colour is already premultiplied. Translucent layers, crisp text.
+                let mut bits2 = null_mut();
+                let bmp2 = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits2, null_mut(), 0);
+                set_pass(0);
+                a.paint(mem, cw, ch);
+                if !bits2.is_null() {
+                    let o2 = SelectObject(mem, bmp2);
+                    SelectClipRgn(mem, null_mut()); // paint() clips; start the second pass clean
+                    set_pass(1);
+                    a.paint(mem, cw, ch);
+                    set_pass(0);
+                    SelectObject(mem, o2);
+                    GdiFlush();
+                    let n = (w * hh) as usize;
+                    let p0 = std::slice::from_raw_parts_mut(bits as *mut u32, n);
+                    let p1 = std::slice::from_raw_parts(bits2 as *const u32, n);
+                    for (b, &wt) in p0.iter_mut().zip(p1) {
+                        let ch = |v: u32, s: u32| ((v >> s) & 0xFF) as i32;
+                        let d = (0..3).map(|k| (ch(wt, k * 8) - ch(*b, k * 8)).clamp(0, 255)).sum::<i32>() / 3;
+                        let al = (255 - d) as u32;
+                        let c = |s: u32| (ch(*b, s) as u32).min(al) << s;
+                        *b = al << 24 | c(0) | c(8) | c(16);
+                    }
                 }
+                DeleteObject(bmp2);
+            } else {
+                a.paint(mem, cw, ch);
             }
             BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
             SelectObject(mem, ob);
@@ -804,8 +827,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_CTLCOLOREDIT => {
-            SetTextColor(wp as HDC, th().text);
-            SetBkColor(wp as HDC, th().ctl);
+            SetTextColor(wp as HDC, solid().text);
+            SetBkColor(wp as HDC, solid().ctl);
             a.white as LRESULT
         }
         WM_RETHEME => {
@@ -938,7 +961,7 @@ fn main() {
             scroll: 0,
             drag: None,
             specs,
-            white: CreateSolidBrush(th().ctl),
+            white: CreateSolidBrush(solid().ctl),
             ticking: false,
         });
         READY = true;
