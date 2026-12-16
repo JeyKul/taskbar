@@ -35,9 +35,18 @@ fn bad(msg: &str) -> io::Error {
 /// Walk `src` (a directory) into mkdirs (pre-order) and files.
 fn walk(src: &Path, dst: &Path, dirs: &mut Vec<(PathBuf, PathBuf)>, files: &mut Vec<(PathBuf, PathBuf)>, p: &mut Plan) -> io::Result<()> {
     dirs.push((src.to_owned(), dst.to_owned()));
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let m = e.metadata()?; // does not follow links
+    // Unreadable folders/entries (System32 has some even for admins) are skipped,
+    // not fatal: the rest of the tree still copies.
+    let Ok(rd) = std::fs::read_dir(src) else {
+        p.skipped.push(src.to_owned());
+        return Ok(());
+    };
+    for e in rd {
+        let Ok(e) = e else { continue };
+        let Ok(m) = e.metadata() else {
+            p.skipped.push(e.path());
+            continue;
+        }; // does not follow links
         let (s, d) = (e.path(), dst.join(e.file_name()));
         if m.is_dir() {
             if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

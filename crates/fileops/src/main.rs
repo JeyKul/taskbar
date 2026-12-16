@@ -153,6 +153,11 @@ fn cli(args: &[String]) -> i32 {
         }
         Err(e) => {
             println!("{e}");
+            if show {
+                // With a window the user started this from a GUI: say why nothing happens.
+                let (t, c) = (common::wide(&format!("Could not start: {e}")), common::wide("Copy"));
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x10) };
+            }
             1
         }
     }

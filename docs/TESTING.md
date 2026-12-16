@@ -185,3 +185,4 @@ To test by the user: drag files from Explorer into Files (folder, tree folder, e
 | 2026-12-16 | (this) | drag a file from Files over an AyuGram chat | AyuGram shows 'Drop files here' with the file image; cancelled without sending |
 
 To test by the user: drop a file into a chat/mail; drag folders onto Favorites and tree folders; drag from Files into Explorer (move on same drive).
+| 2026-12-16 | (this) | System32 walk | 19559 items, 3 unreadable folders: now skipped instead of aborting. To test by the user: Ctrl+C System32, Ctrl+V into D:\ (progress window, speed graph). |
