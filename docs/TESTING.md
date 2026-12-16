@@ -191,3 +191,4 @@ To test by the user: drop a file into a chat/mail; drag folders onto Favorites a
 | 2026-12-16 | (this) | tray icons at 125 % | smooth (OBS, G HUB, Steam, Krita) |
 
 To test by the user: connect the Buds3 Pro -> Bluetooth tray glyph gets a triangle on each side within ~1 s; disconnect -> they go.
+| 2026-12-16 | 6f7d7ba | Buds3 Pro connected | Bluetooth tray glyph shows the triangles (confirmed by user) |
