@@ -168,3 +168,4 @@ To test by the user: Ctrl+mouse wheel in Files (the test tool can't hold Ctrl wh
 | 2026-12-16 | (this) | click clock (primary and secondary bar) | time with seconds, long date, month calendar (navigates), date/time settings link |
 
 To test by the user: app sliders while music plays, mute buttons, mouse wheel over a slider, a PC with Wi-Fi.
+| 2026-12-16 | (this) | network flyout with Wi-Fi adapter (Intel AX211, not connected) | Wi-Fi on/off row, 5 networks with signal, saved one marked; not connected/disconnected in test (would change your network) |

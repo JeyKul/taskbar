@@ -4,7 +4,7 @@ use crate::flyout::{Act, Panel, Row};
 use crate::volume;
 use common::{shell, wide};
 use std::ffi::c_void;
-use std::mem::zeroed;
+use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use windows::core::{Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -263,6 +263,9 @@ struct Adapter {
 pub struct Network {
     net: i32,
     adapters: Vec<Adapter>,
+    ifs: Vec<WifiIf>,
+    wifi: Vec<Wlan>,
+    allowed: bool,
 }
 
 fn pwstr(p: *const u16) -> String {
@@ -340,10 +343,185 @@ fn adapters() -> Vec<Adapter> {
     out
 }
 
+// ---- Wi-Fi (wlanapi). Listing networks needs Windows location access; without it we
+// only scan when the user clicks, so Windows' own consent prompt is their action.
+
+struct WifiIf {
+    guid: windows_sys::core::GUID,
+    connected: bool,
+    radio_on: bool,
+}
+
+struct Wlan {
+    ssid: String,
+    profile: String,
+    signal: u32,
+    secure: bool,
+    connected: bool,
+    iface: windows_sys::core::GUID,
+}
+
+/// Location access allowed for desktop apps (no prompt when we scan).
+fn location_allowed() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let get = |root, path: &str| -> String {
+        let p = wide(path);
+        let v = wide("Value");
+        let mut b = [0u16; 32];
+        let mut n = (b.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(root, p.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as _, &mut n) };
+        if r != 0 {
+            return String::new();
+        }
+        pwstr(b.as_ptr())
+    };
+    let base = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location";
+    get(HKEY_LOCAL_MACHINE, base) == "Allow" && get(HKEY_CURRENT_USER, base) == "Allow" && get(HKEY_CURRENT_USER, &format!("{base}\\NonPackaged")) == "Allow"
+}
+
+struct WlanH(*mut c_void);
+impl WlanH {
+    fn open() -> Option<Self> {
+        use windows_sys::Win32::NetworkManagement::WiFi::WlanOpenHandle;
+        let (mut ver, mut h) = (0u32, null_mut());
+        (unsafe { WlanOpenHandle(2, null(), &mut ver, &mut h) } == 0).then_some(WlanH(h))
+    }
+}
+impl Drop for WlanH {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::NetworkManagement::WiFi::WlanCloseHandle(self.0, null()) };
+    }
+}
+
+fn wifi_ifs(h: &WlanH) -> Vec<WifiIf> {
+    use windows_sys::Win32::NetworkManagement::WiFi::*;
+    let mut out = Vec::new();
+    unsafe {
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = null_mut();
+        if WlanEnumInterfaces(h.0, null(), &mut list) != 0 || list.is_null() {
+            return out;
+        }
+        let n = (*list).dwNumberOfItems as usize;
+        for it in std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), n) {
+            let mut radio_on = true;
+            let (mut sz, mut data) = (0u32, null_mut());
+            if WlanQueryInterface(h.0, &it.InterfaceGuid, wlan_intf_opcode_radio_state, null(), &mut sz, &mut data, null_mut()) == 0 && !data.is_null() {
+                let rs = &*(data as *const WLAN_RADIO_STATE);
+                if rs.dwNumberOfPhys > 0 {
+                    radio_on = rs.PhyRadioState[0].dot11SoftwareRadioState == dot11_radio_state_on
+                        && rs.PhyRadioState[0].dot11HardwareRadioState == dot11_radio_state_on;
+                }
+                WlanFreeMemory(data);
+            }
+            out.push(WifiIf { guid: it.InterfaceGuid, connected: it.isState == wlan_interface_state_connected, radio_on });
+        }
+        WlanFreeMemory(list as _);
+    }
+    out
+}
+
+fn wlan_networks(h: &WlanH, ifs: &[WifiIf]) -> Vec<Wlan> {
+    use windows_sys::Win32::NetworkManagement::WiFi::*;
+    let mut out: Vec<Wlan> = Vec::new();
+    for i in ifs.iter().filter(|i| i.radio_on) {
+        unsafe {
+            let mut nl: *mut WLAN_AVAILABLE_NETWORK_LIST = null_mut();
+            if WlanGetAvailableNetworkList(h.0, &i.guid, 0, null(), &mut nl) != 0 || nl.is_null() {
+                continue;
+            }
+            let k = (*nl).dwNumberOfItems as usize;
+            for w in std::slice::from_raw_parts((*nl).Network.as_ptr(), k) {
+                let len = (w.dot11Ssid.uSSIDLength as usize).min(32);
+                let ssid = String::from_utf8_lossy(&w.dot11Ssid.ucSSID[..len]).into_owned();
+                if ssid.is_empty() {
+                    continue;
+                }
+                let connected = w.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED != 0;
+                let profile = if w.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0 { pwstr(w.strProfileName.as_ptr()) } else { String::new() };
+                if let Some(o) = out.iter_mut().find(|o| o.ssid == ssid) {
+                    o.connected |= connected;
+                    o.signal = o.signal.max(w.wlanSignalQuality);
+                    if o.profile.is_empty() {
+                        o.profile = profile;
+                    }
+                    continue;
+                }
+                out.push(Wlan { ssid, profile, signal: w.wlanSignalQuality, secure: w.bSecurityEnabled != 0, connected, iface: i.guid });
+            }
+            WlanFreeMemory(nl as _);
+        }
+    }
+    out.sort_by_key(|w| (!w.connected, std::cmp::Reverse(w.signal)));
+    out.truncate(10);
+    out
+}
+
+fn wlan_scan(h: &WlanH, ifs: &[WifiIf]) {
+    for i in ifs.iter().filter(|i| i.radio_on) {
+        unsafe { windows_sys::Win32::NetworkManagement::WiFi::WlanScan(h.0, &i.guid, null(), null(), null()) };
+    }
+}
+
+fn wlan_toggle(w: &Wlan) {
+    use windows_sys::Win32::NetworkManagement::WiFi::*;
+    let Some(h) = WlanH::open() else { return };
+    let r = unsafe {
+        if w.connected {
+            WlanDisconnect(h.0, &w.iface, null())
+        } else {
+            let p = wide(&w.profile);
+            let cp = WLAN_CONNECTION_PARAMETERS {
+                wlanConnectionMode: wlan_connection_mode_profile,
+                strProfile: p.as_ptr(),
+                pDot11Ssid: null_mut(),
+                pDesiredBssidList: null_mut(),
+                dot11BssType: dot11_BSS_type_any,
+                dwFlags: 0,
+            };
+            WlanConnect(h.0, &w.iface, &cp, null())
+        }
+    };
+    if r != 0 {
+        common::slog!("wlan connect/disconnect: {r}");
+    }
+}
+
+/// Software radio on/off for every Wi-Fi interface.
+fn wlan_radio(on: bool) {
+    use windows_sys::Win32::NetworkManagement::WiFi::*;
+    let Some(h) = WlanH::open() else { return };
+    for i in wifi_ifs(&h) {
+        let st = WLAN_PHY_RADIO_STATE {
+            dwPhyIndex: 0,
+            dot11SoftwareRadioState: if on { dot11_radio_state_on } else { dot11_radio_state_off },
+            dot11HardwareRadioState: dot11_radio_state_on,
+        };
+        let r = unsafe { WlanSetInterface(h.0, &i.guid, wlan_intf_opcode_radio_state, size_of::<WLAN_PHY_RADIO_STATE>() as u32, &st as *const _ as _, null()) };
+        if r != 0 {
+            common::slog!("wlan radio: {r}");
+        }
+    }
+}
+
 impl Network {
     pub fn new(net: i32) -> Self {
-        // No Wi-Fi scan: on current Windows it asks the user for location access.
-        Network { net, adapters: adapters() }
+        let mut n = Network { net, adapters: Vec::new(), ifs: Vec::new(), wifi: Vec::new(), allowed: location_allowed() };
+        if let Some(h) = WlanH::open() {
+            n.ifs = wifi_ifs(&h);
+            if n.allowed {
+                wlan_scan(&h, &n.ifs);
+            }
+        }
+        n.refresh();
+        n
+    }
+
+    fn refresh(&mut self) {
+        self.adapters = adapters();
+        if let Some(h) = WlanH::open() {
+            self.ifs = wifi_ifs(&h);
+            self.wifi = if self.allowed { wlan_networks(&h, &self.ifs) } else { Vec::new() };
+        }
     }
 }
 
@@ -362,10 +540,37 @@ impl Panel for Network {
         for (i, a) in self.adapters.iter().enumerate() {
             r.push(Row::Item { id: 10 + i as u32, text: a.name.clone(), sub: a.sub.clone(), on: a.main });
         }
-        r.push(Row::Sep);
-        if self.adapters.iter().any(|a| a.name.ends_with("(Wi-Fi)")) {
-            r.push(Row::Link { id: 4, text: "Show available Wi-Fi networks".into() });
+        if !self.ifs.is_empty() {
+            let on = self.ifs.iter().any(|i| i.radio_on);
+            r.push(Row::Head("Wi-Fi".into()));
+            let state = if !on {
+                "Off - click to turn on"
+            } else if self.ifs.iter().any(|i| i.connected) {
+                "On, connected - click to turn off"
+            } else {
+                "On, not connected - click to turn off"
+            };
+            r.push(Row::Item { id: 5, text: if on { "Wi-Fi: On".into() } else { "Wi-Fi: Off".into() }, sub: state.into(), on: false });
+            if on && !self.allowed {
+                r.push(Row::Link { id: 6, text: "Show networks (Windows asks for location access)".into() });
+            }
+            for (i, w) in self.wifi.iter().enumerate() {
+                let state = if w.connected {
+                    "Connected - click to disconnect"
+                } else if !w.profile.is_empty() {
+                    "Saved - click to connect"
+                } else if w.secure {
+                    "Secured"
+                } else {
+                    "Open"
+                };
+                r.push(Row::Item { id: 100 + i as u32, text: w.ssid.clone(), sub: format!("{state}  ·  signal {}%", w.signal), on: w.connected });
+            }
+            if on && self.allowed && self.wifi.is_empty() {
+                r.push(Row::Text("Searching for networks...".into()));
+            }
         }
+        r.push(Row::Sep);
         r.push(Row::Link { id: 1, text: "Network & Internet settings".into() });
         r.push(Row::Link { id: 2, text: "Change adapter options".into() });
         r.push(Row::Link { id: 3, text: "Network and Sharing Center".into() });
@@ -376,16 +581,38 @@ impl Panel for Network {
             1 => open("ms-settings:network"),
             2 | 10..=99 => open("ncpa.cpl"),
             3 => open("shell:::{8E908FC9-BECC-40f6-915B-F4CA0E70D03D}"),
-            4 => open("ms-availablenetworks:"),
+            5 => {
+                let on = self.ifs.iter().any(|i| i.radio_on);
+                wlan_radio(!on);
+                self.refresh();
+                return Act::Refresh;
+            }
+            6 => {
+                // The user asked: Windows may show its location prompt now.
+                if let Some(h) = WlanH::open() {
+                    wlan_scan(&h, &self.ifs);
+                    self.wifi = wlan_networks(&h, &self.ifs);
+                }
+                self.allowed = true;
+                return Act::Refresh;
+            }
+            k if k >= 100 => {
+                let Some(w) = self.wifi.get((k - 100) as usize) else { return Act::None };
+                if w.connected || !w.profile.is_empty() {
+                    wlan_toggle(w);
+                    return Act::None; // the tick picks up the new state
+                }
+                // New network: Windows' own picker asks for the password.
+                open("ms-availablenetworks:");
+            }
             _ => return Act::None,
         }
         Act::Close
-    }
-    fn interval(&self) -> u32 {
+    }    fn interval(&self) -> u32 {
         2
     }
     fn tick(&mut self) -> bool {
-        self.adapters = adapters();
+        self.refresh();
         true
     }
 }
