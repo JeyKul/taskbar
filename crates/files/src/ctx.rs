@@ -73,6 +73,32 @@ impl Drop for Pidls {
     }
 }
 
+/// Drag `paths` (all in one folder) out with the shell's own data object, drag image
+/// and drop source: any app that takes files (chat apps, Explorer, mail) accepts it.
+pub fn drag(owner: isize, paths: &[PathBuf]) {
+    let r = unsafe {
+        (|| -> windows::core::Result<()> {
+            let mut pidls = Pidls(Vec::new());
+            for p in paths {
+                let w = wide(&p.to_string_lossy());
+                let mut pidl = std::ptr::null_mut();
+                SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None)?;
+                pidls.0.push(pidl);
+            }
+            let Some(&first) = pidls.0.first() else { return Ok(()) };
+            let folder: IShellFolder = SHBindToParent(first, None)?;
+            let children: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|&p| ILFindLastID(p) as *const ITEMIDLIST).collect();
+            let data: windows::Win32::System::Com::IDataObject = folder.GetUIObjectOf(HWND(owner as _), &children, None)?;
+            let all = windows::Win32::System::Ole::DROPEFFECT(7); // copy | move | link
+            windows::Win32::UI::Shell::SHDoDragDrop(HWND(owner as _), &data, None, all)?;
+            Ok(())
+        })()
+    };
+    if let Err(e) = r {
+        common::slog!("drag: {e}");
+    }
+}
+
 /// Shows the menu for `paths` (all in one folder) at screen x, y.
 #[allow(dead_code)]
 pub fn show(owner: isize, paths: &[PathBuf], x: i32, y: i32, extended: bool) -> Action {

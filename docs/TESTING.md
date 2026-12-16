@@ -182,3 +182,6 @@ To test by the user: app sliders while music plays, mute buttons, mouse wheel ov
 | 2026-12-16 | (this) | tb-settings home, System pages, second launch with --page | one window, navigates; sound/display/startup pages filled |
 
 To test by the user: drag files from Explorer into Files (folder, tree folder, empty area) and onto the desktop; Ctrl+C/Ctrl+V in Files in the same and another folder; pair a Bluetooth device from the flyout and from tb-settings > Bluetooth; tray icon shows dots while it is connected.
+| 2026-12-16 | (this) | drag a file from Files over an AyuGram chat | AyuGram shows 'Drop files here' with the file image; cancelled without sending |
+
+To test by the user: drop a file into a chat/mail; drag folders onto Favorites and tree folders; drag from Files into Explorer (move on same drive).

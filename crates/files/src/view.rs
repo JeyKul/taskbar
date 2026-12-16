@@ -1487,6 +1487,15 @@ impl Win {
         }
         unsafe { DragFinish(hd) };
         let item = self.tree_at_cursor();
+        // Folders onto Favorites: add (at that place).
+        if item != 0 && (item == self.fav_root || self.tree_parent(item) == self.fav_root) {
+            let at = if item == self.fav_root { Some(0) } else { self.fav_index(item) };
+            let dirs: Vec<PathBuf> = srcs.into_iter().filter(|p| p.is_dir()).collect();
+            if !dirs.is_empty() {
+                self.add_favorites(&dirs, at);
+            }
+            return;
+        }
         let dest = if item != 0 { self.tree_item_param(item) } else { self.list_dir_at_cursor() }
             .or_else(|| (self.in_folder() && !self.read_only() && !self.remote()).then(|| self.path.clone()));
         let Some(dest) = dest.filter(|d| d.is_dir()) else { return };
@@ -1858,10 +1867,9 @@ impl Win {
                 Some(0)
             }
             LVN_BEGINDRAG => {
-                let sel = self.selected();
-                if !self.remote() && !sel.is_empty() && sel.iter().all(|&k| self.all[k].dir) {
-                    let p = self.sel_paths();
-                    self.begin_drag(p);
+                // OLE drag: out to any app, onto our tree/Favorites (WM_DROPFILES) or Explorer.
+                if !self.remote() && self.in_folder() && !self.selected().is_empty() {
+                    ctx::drag(self.h as isize, &self.sel_paths());
                 }
                 Some(0)
             }

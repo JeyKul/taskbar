@@ -135,7 +135,10 @@ fn main() {
 
 fn run(path: PathBuf) {
     unsafe {
-        CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
+        // OLE (not just COM): drag and drop needs it.
+        if windows::Win32::System::Ole::OleInitialize(None).is_err() {
+            CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
+        }
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_STANDARD_CLASSES };
         InitCommonControlsEx(&icc);
         register(view::CLASS, Some(view::wndproc), true);
