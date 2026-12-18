@@ -198,3 +198,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 | 2026-12-16 | (this) | tb-settings light + Aero | cards translucent, wallpaper colours show through, text crisp; inactive window falls back to solid (Windows acrylic behaviour) |
 | 2026-12-16 | (this) | Colors > Card opacity, drag 0..100 in dark and light | live update, 100 = solid cards, 0 = clear |
 | 2026-12-16 | (this) | Colors: App theme Light/Dark/Windows, Aero on/off, Card opacity, Glass tint, When not focused | Settings, Files and the copy window switch live; unfocused window fades to solid (or stays glass); context menus follow dark/light |
+| 2026-12-18 | (this) | Plug in / pull a USB stick or disconnect a mapped network drive with Files open on it; open a new window while a drive spins up | drive appears/disappears in the sidebar without restart, window on it moves to Computer, new window opens at once |

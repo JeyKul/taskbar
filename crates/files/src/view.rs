@@ -36,6 +36,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const WM_LOADED: u32 = WM_APP + 1;
 pub const WM_CHANGED: u32 = WM_APP + 2;
 pub const WM_NAV: u32 = WM_APP + 4;
+/// Drive labels/icons read on a worker: Box<(u32 gen, Vec<(PathBuf, String, i32)>)>.
+const WM_DRIVES: u32 = WM_APP + 8;
 pub const CLASS: &str = "TbFilesWindow";
 
 // WM_NAV codes (keyboard shortcuts from the message loop).
@@ -384,6 +386,10 @@ pub struct Win {
     cmode: (usize, bool),
     fav_root: isize,
     net_root: isize,
+    comp_root: isize,
+    /// Computer's drive nodes in the tree, for label updates and removal.
+    drive_items: Vec<(PathBuf, isize)>,
+    drives_gen: u32,
     comp_icon: i32,
     net_icon: i32,
     /// Folders being dragged with the mouse (to Favorites or onto a tree folder).
@@ -1750,6 +1756,62 @@ impl Win {
         send(self.tree, TVM_INSERTITEMW, 0, &ins as *const _ as isize)
     }
 
+    /// Computer's drives in the tree: letters at once (no I/O), labels and icons from a
+    /// worker (a sleeping disk or a dead network drive must not freeze the window).
+    fn fill_drives(&mut self) {
+        for (_, it) in self.drive_items.drain(..) {
+            send(self.tree, TVM_DELETEITEM, 0, it);
+        }
+        let generic = model::sys_icon(Path::new("C:\\"), 0x10, true);
+        for (p, name) in model::drives_quick() {
+            let it = self.tree_add(self.comp_root, &name, Some(p.clone()), generic, true, false);
+            self.drive_items.push((p, it));
+        }
+        self.drives_gen = self.drives_gen.wrapping_add(1);
+        let (gen, h) = (self.drives_gen, self.h as usize);
+        std::thread::spawn(move || {
+            let v: Vec<(PathBuf, String, i32)> = model::drives()
+                .into_iter()
+                .map(|d| {
+                    let p = model::join(Path::new(""), &d);
+                    let ic = model::sys_icon(&p, 0, false);
+                    (p, d.name, ic)
+                })
+                .collect();
+            let b = Box::new((gen, v));
+            unsafe { PostMessageW(h as HWND, WM_DRIVES, 0, Box::into_raw(b) as isize) };
+        });
+    }
+
+    fn on_drives(&mut self, b: Box<(u32, Vec<(PathBuf, String, i32)>)>) {
+        if b.0 != self.drives_gen {
+            return;
+        }
+        for (p, name, ic) in b.1 {
+            let Some(&(_, it)) = self.drive_items.iter().find(|(q, _)| *q == p) else { continue };
+            let w = wide(&name);
+            let mut tv: TVITEMW = unsafe { zeroed() };
+            tv.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+            tv.hItem = it;
+            tv.pszText = w.as_ptr() as *mut u16;
+            tv.iImage = ic;
+            tv.iSelectedImage = ic;
+            send(self.tree, 0x113F /* TVM_SETITEMW */, 0, &tv as *const _ as isize);
+        }
+    }
+
+    /// A drive came or went: refresh Computer, and leave a folder whose drive is gone.
+    fn on_drives_changed(&mut self) {
+        self.fill_drives();
+        if self.path.as_os_str().is_empty() {
+            self.reload();
+        } else if model::drive_gone(&self.path) {
+            self.hist.retain(|p| !model::drive_gone(p));
+            self.hi = self.hist.len().saturating_sub(1);
+            self.navigate(PathBuf::new(), true);
+        }
+    }
+
     fn build_tree(&mut self) {
         send(self.tree, TVM_DELETEITEM, 0, TVI_ROOT);
         self.tree_paths.clear();
@@ -1771,11 +1833,8 @@ impl Win {
             }
         }
         let comp = self.tree_add(0, "Computer", Some(PathBuf::new()), self.comp_icon, true, true);
-        for d in model::list(Path::new(""), false).unwrap_or_default() {
-            let p = model::join(Path::new(""), &d);
-            let ic = model::sys_icon(&p, 0, false);
-            self.tree_add(comp, &d.name, Some(p), ic, true, false);
-        }
+        self.comp_root = comp;
+        self.fill_drives();
         self.tree_filled.insert(comp);
         let net = self.tree_add(0, "Network", None, self.net_icon, !p.places.is_empty(), true);
         self.net_root = net;
@@ -2421,6 +2480,9 @@ pub fn open_window(path: PathBuf) {
             cmode: prefs::get().cmode,
             fav_root: 0,
             net_root: 0,
+            comp_root: 0,
+            drive_items: Vec::new(),
+            drives_gen: 0,
             comp_icon: folder_icon(&windows_sys::Win32::UI::Shell::FOLDERID_ComputerFolder),
             net_icon: folder_icon(&windows_sys::Win32::UI::Shell::FOLDERID_NetworkFolder),
             drag: None,
@@ -2510,6 +2572,15 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         WM_ERASEBKGND => 1,
+        WM_DRIVES => {
+            w.on_drives(Box::from_raw(lp as *mut (u32, Vec<(PathBuf, String, i32)>)));
+            0
+        }
+        // DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE (volumes, incl. mapped network drives).
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE if wp == 0x8000 || wp == 0x8004 => {
+            w.on_drives_changed();
+            1
+        }
         WM_DROPFILES => {
             w.drop_files(wp as _);
             0

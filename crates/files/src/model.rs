@@ -107,7 +107,40 @@ pub fn list(dir: &Path, show_hidden: bool) -> Result<Vec<Entry>, String> {
     Ok(v)
 }
 
-fn drives() -> Vec<Entry> {
+/// Drive letters and their kind only: no disk I/O, never blocks on a sleeping or
+/// disconnected drive. Labels and sizes come later from `drives()` on a worker thread.
+pub fn drives_quick() -> Vec<(PathBuf, String)> {
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| {
+            let l = (b'A' + i as u8) as char;
+            let root = format!("{l}:\\");
+            let rw = wide(&root);
+            let kind = match unsafe { GetDriveTypeW(rw.as_ptr()) } {
+                2 => "Removable Disk",
+                4 => "Network Drive",
+                5 => "CD Drive",
+                _ => "Local Disk",
+            };
+            (PathBuf::from(root), format!("{kind} ({l}:)"))
+        })
+        .collect()
+}
+
+/// True if the drive of `p` (a letter path) is no longer there.
+pub fn drive_gone(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    if b.len() < 2 || b[1] != b':' || !b[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let i = (b[0].to_ascii_uppercase() - b'A') as u32;
+    let mask = unsafe { GetLogicalDrives() };
+    mask & (1 << i) == 0
+}
+
+pub fn drives() -> Vec<Entry> {
     let mask = unsafe { GetLogicalDrives() };
     let mut v = Vec::new();
     for i in 0..26u32 {
