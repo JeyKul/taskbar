@@ -203,3 +203,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 | 2026-12-18 | (this) | Over Remote Desktop: open Files, Settings, Start, tray flyouts | windows appear drawn at once, no fade, no glass |
 | 2026-12-18 | (this) | VM: unzip a release, run Install.cmd, sign out/in; run Install.cmd again from a newer zip; run Uninstall.cmd (also via Task Manager > Run new task) | Taskbar starts after sign-in; update restarts on the new version; Explorer comes back |
 | 2026-12-18 | (this) | Fresh VM: install, type a file name in Start before Windows Search finished indexing; with and without tb-search set up | results appear within ~1 s |
+| 2026-12-18 | (this) | Open a CD/DVD in Files, eject it; open the empty drive | window moves to Computer, drive shows as empty; 'Insert a disc or medium into drive G:' |

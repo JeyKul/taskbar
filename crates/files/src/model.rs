@@ -128,7 +128,7 @@ pub fn drives_quick() -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// True if the drive of `p` (a letter path) is no longer there.
+/// True if the drive of `p` (a letter path) is no longer there, or its media was removed.
 pub fn drive_gone(p: &Path) -> bool {
     let s = p.to_string_lossy();
     let b = s.as_bytes();
@@ -137,7 +137,30 @@ pub fn drive_gone(p: &Path) -> bool {
     }
     let i = (b[0].to_ascii_uppercase() - b'A') as u32;
     let mask = unsafe { GetLogicalDrives() };
-    mask & (1 << i) == 0
+    if mask & (1 << i) == 0 {
+        return true;
+    }
+    // The letter stays when a CD is ejected or a card pulled: ask whether the drive still
+    // has a volume. Only for CD and removable drives (fast "not ready"), never network.
+    let root = wide(&format!("{}:\\", b[0].to_ascii_uppercase() as char));
+    let t = unsafe { GetDriveTypeW(root.as_ptr()) };
+    if t != 2 && t != 5 {
+        return false;
+    }
+    let ok = unsafe { GetVolumeInformationW(root.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    ok == 0
+}
+
+/// A CD or removable drive letter that exists but has nothing inserted.
+pub fn no_media(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    if b.len() < 2 || b[1] != b':' || !b[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let i = (b[0].to_ascii_uppercase() - b'A') as u32;
+    let mask = unsafe { GetLogicalDrives() };
+    mask & (1 << i) != 0 && drive_gone(p)
 }
 
 pub fn drives() -> Vec<Entry> {

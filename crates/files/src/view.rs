@@ -770,7 +770,13 @@ impl Win {
             if p.exists() {
                 ops::open(self.h, &p);
             } else {
-                let m = wide(&format!("Windows can't find '{}'. Check the spelling and try again.", p.display()));
+                let s = p.to_string_lossy();
+                let text = if model::no_media(&p) {
+                    format!("Insert a disc or medium into drive {}.", &s[..2])
+                } else {
+                    format!("Windows can't find '{}'. Check the spelling and try again.", p.display())
+                };
+                let m = wide(&text);
                 let t = wide("Files");
                 unsafe { MessageBoxW(self.h, m.as_ptr(), t.as_ptr(), MB_ICONERROR) };
             }
@@ -2684,7 +2690,12 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_TIMER if wp == TIMER_CHANGED => {
             KillTimer(h, TIMER_CHANGED);
-            w.refresh();
+            // Disc ejected / card pulled under this folder: leave it like a removed drive.
+            if !w.path.as_os_str().is_empty() && model::drive_gone(&w.path) {
+                w.on_drives_changed();
+            } else {
+                w.refresh();
+            }
             0
         }
         WM_NAV => {
