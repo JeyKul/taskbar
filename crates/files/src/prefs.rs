@@ -33,8 +33,19 @@ fn file() -> PathBuf {
 }
 
 fn defaults() -> Prefs {
-    let favs = ["Desktop", "Downloads"].iter().filter_map(|n| std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join(n))).filter(|p| p.is_dir()).collect();
-    Prefs { show_hidden: true, show_ext: true, mode: (1, false), cmode: (4, true), favs, places: Vec::new() }
+    let favs = ["Desktop", "Downloads"]
+        .iter()
+        .filter_map(|n| std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join(n)))
+        .filter(|p| p.is_dir())
+        .collect();
+    Prefs {
+        show_hidden: true,
+        show_ext: true,
+        mode: (1, false),
+        cmode: (4, true),
+        favs,
+        places: Vec::new(),
+    }
 }
 
 fn parse(s: &str) -> Prefs {
@@ -47,7 +58,9 @@ fn parse(s: &str) -> Prefs {
         (m <= 4).then_some((m, b.trim() == "1"))
     };
     for line in s.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let v = v.trim();
         match k.trim() {
             "hidden" => p.show_hidden = v == "1",
@@ -59,7 +72,10 @@ fn parse(s: &str) -> Prefs {
             "place" => {
                 if let Some((n, u)) = v.split_once('|') {
                     if !u.is_empty() {
-                        p.places.push(Place { name: n.to_string(), url: u.to_string() });
+                        p.places.push(Place {
+                            name: n.to_string(),
+                            url: u.to_string(),
+                        });
                     }
                 }
             }
@@ -93,7 +109,11 @@ fn render(p: &Prefs) -> String {
 }
 
 pub fn get() -> Prefs {
-    P.with(|c| c.borrow_mut().get_or_insert_with(|| parse(&std::fs::read_to_string(file()).unwrap_or_default())).clone())
+    P.with(|c| {
+        c.borrow_mut()
+            .get_or_insert_with(|| parse(&std::fs::read_to_string(file()).unwrap_or_default()))
+            .clone()
+    })
 }
 
 /// Change and save.
@@ -114,7 +134,10 @@ mod tests {
         p.show_ext = false;
         p.mode = (0, true);
         p.favs = vec![PathBuf::from(r"C:\x y")];
-        p.places = vec![Place { name: "NAS".into(), url: r"\\192.168.1.2\share".into() }];
+        p.places = vec![Place {
+            name: "NAS".into(),
+            url: r"\\192.168.1.2\share".into(),
+        }];
         let q = parse(&render(&p));
         assert!(!q.show_ext && q.show_hidden);
         assert_eq!(q.mode, (0, true));

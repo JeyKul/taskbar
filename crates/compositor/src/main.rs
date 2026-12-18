@@ -13,9 +13,13 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use windows::Win32::Foundation::HWND as WHWND;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
-use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows_sys::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS};
+use windows_sys::Win32::System::Memory::{
+    MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -63,19 +67,45 @@ fn st() -> &'static mut State {
 
 fn main() {
     common::log::init("compositor");
-    let Some(_one) = common::single_instance("compositor") else { return };
+    let Some(_one) = common::single_instance("compositor") else {
+        return;
+    };
     unsafe {
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(-4isize as _); // per-monitor v2: physical px
-        let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
+        let _ = windows::Win32::System::WinRT::RoInitialize(
+            windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
+        );
         let cls = wide(proto::CLASS);
-        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), lpszClassName: cls.as_ptr(), ..zeroed() };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            lpszClassName: cls.as_ptr(),
+            ..zeroed()
+        };
         RegisterClassW(&wc);
-        let h = CreateWindowExW(0, cls.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null());
+        let h = CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
         if h.is_null() {
             common::log::write(format_args!("no window"));
             return;
         }
-        STATE = Some(State { h, gpu: None, clients: Vec::new(), hooks: Vec::new() });
+        STATE = Some(State {
+            h,
+            gpu: None,
+            clients: Vec::new(),
+            hooks: Vec::new(),
+        });
         SetTimer(h, TIMER_IDLE, IDLE_MS, None);
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
@@ -100,7 +130,12 @@ fn read_attach(cd: &COPYDATASTRUCT) -> Option<(Attach, HWND, u32, String)> {
         return None;
     }
     let a = unsafe { std::ptr::read_unaligned(cd.lpData as *const Attach) };
-    if a.version != proto::VERSION || a.w == 0 || a.h == 0 || a.w > proto::MAX_SIDE || a.h > proto::MAX_SIDE {
+    if a.version != proto::VERSION
+        || a.w == 0
+        || a.h == 0
+        || a.w > proto::MAX_SIDE
+        || a.h > proto::MAX_SIDE
+    {
         return None;
     }
     let h = a.hwnd as usize as HWND;
@@ -109,7 +144,11 @@ fn read_attach(cd: &COPYDATASTRUCT) -> Option<(Attach, HWND, u32, String)> {
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(h, &mut pid) };
-    let n = a.shader.iter().position(|&c| c == 0).unwrap_or(a.shader.len());
+    let n = a
+        .shader
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(a.shader.len());
     let shader = String::from_utf16_lossy(&a.shader[..n]);
     if pid == 0 || !proto::valid_shader(&shader) {
         return None;
@@ -135,7 +174,15 @@ fn map(hwnd: u64, gen: u32, w: u32, h: u32) -> Option<(HANDLE, MEMORY_MAPPED_VIE
     }
 }
 
-unsafe extern "system" fn on_move(_: HWINEVENTHOOK, _ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+unsafe extern "system" fn on_move(
+    _: HWINEVENTHOOK,
+    _ev: u32,
+    h: HWND,
+    obj: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
     if obj == 0 /* OBJID_WINDOW */ && child == 0 && st().clients.iter().any(|c| c.t.hwnd.0 == h) {
         PostMessageW(st().h, WM_MOVED, h as usize, 0);
     }
@@ -193,7 +240,9 @@ fn redraw(i: usize) {
 }
 
 unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
-    let Some((a, hwnd, pid, shader)) = read_attach(cd) else { return 0 };
+    let Some((a, hwnd, pid, shader)) = read_attach(cd) else {
+        return 0;
+    };
     let s = st();
     KillTimer(s.h, TIMER_IDLE);
     if s.gpu.is_none() {
@@ -201,8 +250,17 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     }
     let Some(g) = s.gpu.as_mut() else { return 0 };
     s.clients.retain(|c| c.t.hwnd.0 != hwnd); // re-attach replaces
-    let Some((map, view)) = map(a.hwnd, a.gen, a.w, a.h) else { return 0 };
-    let Some(t) = log_err("target", g.target(WHWND(hwnd), a.w, a.h, a.dark != 0, &shader)) else {
+    let Some((map, view)) = map(a.hwnd, a.gen, a.w, a.h) else {
+        return 0;
+    };
+    let dark = a.dark != 0;
+    let acc = common::look::accent(dark).unwrap_or(if dark { 0x00D8A060 } else { 0x00B85F00 });
+    let ch = |s: u32| ((acc >> s) & 0xFF) as f32 / 255.0;
+    let tint = [ch(0), ch(8), ch(16), common::look::tint() as f32 / 100.0];
+    let Some(t) = log_err(
+        "target",
+        g.target(WHWND(hwnd), a.w, a.h, dark, &shader, tint),
+    ) else {
         UnmapViewOfFile(view);
         CloseHandle(map);
         return 0;
@@ -215,7 +273,15 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
         return 0;
     }
     let mut out: HANDLE = null_mut();
-    let ok = DuplicateHandle(GetCurrentProcess(), t.handle.0, proc, &mut out, 0, 0, DUPLICATE_SAME_ACCESS);
+    let ok = DuplicateHandle(
+        GetCurrentProcess(),
+        t.handle.0,
+        proc,
+        &mut out,
+        0,
+        0,
+        DUPLICATE_SAME_ACCESS,
+    );
     CloseHandle(proc);
     if ok == 0 {
         UnmapViewOfFile(view);
@@ -224,17 +290,33 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     }
     let mon = MonitorFromWindow(WHWND(hwnd), MONITOR_DEFAULTTONEAREST);
     log_err("capture", g.ensure_capture(mon, s.h as usize, WM_FRAME));
-    s.clients.push(Client { t, pid, gen: a.gen, map, view, mon });
+    s.clients.push(Client {
+        t,
+        pid,
+        gen: a.gen,
+        map,
+        view,
+        mon,
+    });
     hook_pid(pid);
-    common::log::write(format_args!("attach {hwnd:?} pid {pid} {}x{} {shader}", a.w, a.h));
+    common::log::write(format_args!(
+        "attach {hwnd:?} pid {pid} {}x{} {shader}",
+        a.w, a.h
+    ));
     out as LRESULT
 }
 
 unsafe fn resize(cd: &COPYDATASTRUCT) -> LRESULT {
-    let Some((a, hwnd, _, _)) = read_attach(cd) else { return 0 };
+    let Some((a, hwnd, _, _)) = read_attach(cd) else {
+        return 0;
+    };
     let s = st();
-    let Some(i) = s.clients.iter().position(|c| c.t.hwnd.0 == hwnd) else { return 0 };
-    let Some((map, view)) = map(a.hwnd, a.gen, a.w, a.h) else { return 0 };
+    let Some(i) = s.clients.iter().position(|c| c.t.hwnd.0 == hwnd) else {
+        return 0;
+    };
+    let Some((map, view)) = map(a.hwnd, a.gen, a.w, a.h) else {
+        return 0;
+    };
     let Some(g) = s.gpu.as_mut() else { return 0 };
     let c = &mut s.clients[i];
     if log_err("resize", g.resize(&mut c.t, a.w, a.h)).is_none() {
@@ -285,7 +367,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         proto::WM_DUMP => {
             if let (Some(i), Some(g)) = (find(wp), s.gpu.as_mut()) {
-                log_err("dump", g.dump(&s.clients[i].t, &common::data_dir().join("logs").join("backdrop.bmp")));
+                log_err(
+                    "dump",
+                    g.dump(
+                        &s.clients[i].t,
+                        &common::data_dir().join("logs").join("backdrop.bmp"),
+                    ),
+                );
             }
             0
         }
@@ -300,9 +388,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_FRAME => {
             let mon = HMONITOR(wp as _);
-            let fresh = s.gpu.as_mut().map(|g| log_err("frame", g.on_frame(mon)).unwrap_or(false)).unwrap_or(false);
+            let fresh = s
+                .gpu
+                .as_mut()
+                .map(|g| log_err("frame", g.on_frame(mon)).unwrap_or(false))
+                .unwrap_or(false);
             if fresh {
-                let on: Vec<usize> = (0..s.clients.len()).filter(|&i| s.clients[i].mon == mon && s.clients[i].t.has_content).collect();
+                let on: Vec<usize> = (0..s.clients.len())
+                    .filter(|&i| s.clients[i].mon == mon && s.clients[i].t.has_content)
+                    .collect();
                 for i in on.into_iter().rev() {
                     redraw(i);
                 }

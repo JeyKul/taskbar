@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, GetExitCodeProcess, OpenEventW, OpenProcess, SetEvent, TerminateProcess,
@@ -63,7 +65,11 @@ pub fn start_app_runtime() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     apphost::hide_its_windows();
-    common::slog!("ShellAppRuntime: owner={:?} after {} ms", apphost::shell_window_owner(), t.elapsed().as_millis());
+    common::slog!(
+        "ShellAppRuntime: owner={:?} after {} ms",
+        apphost::shell_window_owner(),
+        t.elapsed().as_millis()
+    );
 }
 
 /// Explorer will not become the shell while ShellAppRuntime owns the shell window.
@@ -100,7 +106,11 @@ pub fn broadcast_taskbar_created() {
 /// Winlogon waits for this event before hiding the welcome screen.
 pub fn signal_shell_ready() {
     unsafe {
-        let h = OpenEventW(EVENT_MODIFY_STATE, 0, wide("msgina: ShellReadyEvent").as_ptr());
+        let h = OpenEventW(
+            EVENT_MODIFY_STATE,
+            0,
+            wide("msgina: ShellReadyEvent").as_ptr(),
+        );
         if !h.is_null() {
             SetEvent(h);
             CloseHandle(h);
@@ -111,7 +121,11 @@ pub fn signal_shell_ready() {
 /// Block until `pid` exits; returns its exit code. `None` if it cannot be opened.
 pub fn wait_pid(pid: u32) -> Option<u32> {
     unsafe {
-        let h = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let h = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
         if h.is_null() {
             return None;
         }
@@ -134,7 +148,12 @@ pub fn terminate(pid: u32) {
 }
 
 pub fn com_init() {
-    unsafe { CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _) };
+    unsafe {
+        CoInitializeEx(
+            null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _,
+        )
+    };
 }
 
 pub fn expand_env(s: &str) -> String {
@@ -160,7 +179,19 @@ pub fn launch(cmdline: &str, wait: bool) -> bool {
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        if CreateProcessW(null(), cmd.as_mut_ptr(), null(), null(), 0, 0, null(), null(), &si, &mut pi) == 0 {
+        if CreateProcessW(
+            null(),
+            cmd.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            0,
+            null(),
+            null(),
+            &si,
+            &mut pi,
+        ) == 0
+        {
             return false;
         }
         if wait {
@@ -176,6 +207,15 @@ pub fn launch(cmdline: &str, wait: bool) -> bool {
 pub fn shell_open(path: &Path) -> bool {
     let f = wide(&path.to_string_lossy());
     let op = wide("open");
-    let r = unsafe { ShellExecuteW(null_mut(), op.as_ptr(), f.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    let r = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            op.as_ptr(),
+            f.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
     r as isize > 32
 }

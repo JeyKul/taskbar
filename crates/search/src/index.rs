@@ -8,7 +8,9 @@
 use common::{slog, wide};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3;
@@ -44,7 +46,18 @@ unsafe impl Send for Volume {}
 
 fn ioctl(h: HANDLE, code: u32, input: &[u8], out: &mut [u8]) -> Option<usize> {
     let mut got = 0u32;
-    let ok = unsafe { DeviceIoControl(h, code, input.as_ptr() as _, input.len() as u32, out.as_mut_ptr() as _, out.len() as u32, &mut got, null_mut()) };
+    let ok = unsafe {
+        DeviceIoControl(
+            h,
+            code,
+            input.as_ptr() as _,
+            input.len() as u32,
+            out.as_mut_ptr() as _,
+            out.len() as u32,
+            &mut got,
+            null_mut(),
+        )
+    };
     (ok != 0).then_some(got as usize)
 }
 
@@ -71,7 +84,10 @@ fn parse(b: &[u8]) -> Option<(u32, u32, String, u32, u32)> {
     if no + nl > b.len() {
         return None;
     }
-    let w: Vec<u16> = b[no..no + nl].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let w: Vec<u16> = b[no..no + nl]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
     Some((frn, parent, String::from_utf16_lossy(&w), attrs, reason))
 }
 
@@ -79,12 +95,30 @@ impl Volume {
     /// Opens `X:` and reads its whole MFT. None if not NTFS / no rights.
     pub fn open(letter: char) -> Option<Volume> {
         let path = wide(&format!("\\\\.\\{letter}:"));
-        let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING, 0, null_mut()) };
+        let h = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                0,
+                null_mut(),
+            )
+        };
         if h == INVALID_HANDLE_VALUE {
             slog!("{letter}: cannot open volume");
             return None;
         }
-        let mut v = Volume { letter, h, recs: Vec::new(), names: Vec::new(), journal: 0, next_usn: 0, count: 0 };
+        let mut v = Volume {
+            letter,
+            h,
+            recs: Vec::new(),
+            names: Vec::new(),
+            journal: 0,
+            next_usn: 0,
+            count: 0,
+        };
         if !v.query_journal() {
             // No journal yet: create one (32 MB, as Windows does), then query again.
             let mut create = [0u8; 16];
@@ -136,7 +170,13 @@ impl Volume {
         }
         self.names.shrink_to_fit();
         self.recs.shrink_to_fit();
-        slog!("{}: {} entries in {} ms, {} KB", self.letter, self.count, t.elapsed().as_millis(), self.bytes() / 1024);
+        slog!(
+            "{}: {} entries in {} ms, {} KB",
+            self.letter,
+            self.count,
+            t.elapsed().as_millis(),
+            self.bytes() / 1024
+        );
     }
 
     pub fn bytes(&self) -> usize {
@@ -162,14 +202,21 @@ impl Volume {
         let len = n.len().min(u16::MAX as usize);
         // Same name again (journal repeats): reuse the arena slot.
         let r = self.recs[i];
-        let off = if r.len as usize == len && self.names[r.name as usize..r.name as usize + len] == n[..len] {
+        let off = if r.len as usize == len
+            && self.names[r.name as usize..r.name as usize + len] == n[..len]
+        {
             r.name
         } else {
             let o = self.names.len() as u32;
             self.names.extend_from_slice(&n[..len]);
             o
         };
-        self.recs[i] = Rec { parent, name: off, len: len as u16, flags };
+        self.recs[i] = Rec {
+            parent,
+            name: off,
+            len: len as u16,
+            flags,
+        };
     }
 
     fn remove(&mut self, frn: u32) {
@@ -188,7 +235,10 @@ impl Volume {
 
     /// Blocks until the journal has news (or `timeout_ms`). None if the journal is
     /// gone (deleted/recreated): the caller re-opens the volume.
-    pub fn wait_changes((h, journal, next_usn): (isize, u64, i64), timeout_ms: u64) -> Option<Vec<u8>> {
+    pub fn wait_changes(
+        (h, journal, next_usn): (isize, u64, i64),
+        timeout_ms: u64,
+    ) -> Option<Vec<u8>> {
         // READ_USN_JOURNAL_DATA_V0
         let mut input = [0u8; 40];
         input[0..8].copy_from_slice(&next_usn.to_le_bytes());
@@ -226,7 +276,8 @@ impl Volume {
 
     pub fn name(&self, i: u32) -> &str {
         let r = self.recs[i as usize];
-        std::str::from_utf8(&self.names[r.name as usize..r.name as usize + r.len as usize]).unwrap_or("")
+        std::str::from_utf8(&self.names[r.name as usize..r.name as usize + r.len as usize])
+            .unwrap_or("")
     }
 
     pub fn path(&self, mut i: u32) -> String {
@@ -295,7 +346,9 @@ pub fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
 
 /// Fixed NTFS drives.
 pub fn ntfs_drives() -> Vec<char> {
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    };
     let mask = unsafe { GetLogicalDrives() };
     (0..26)
         .filter(|b| mask & (1 << b) != 0)
@@ -306,7 +359,18 @@ pub fn ntfs_drives() -> Vec<char> {
                 return false; // DRIVE_FIXED
             }
             let mut fs = [0u16; 32];
-            let ok = unsafe { GetVolumeInformationW(root.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), fs.as_mut_ptr(), 32) };
+            let ok = unsafe {
+                GetVolumeInformationW(
+                    root.as_ptr(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    fs.as_mut_ptr(),
+                    32,
+                )
+            };
             ok != 0 && String::from_utf16_lossy(&fs).trim_end_matches('\0') == "NTFS"
         })
         .collect()

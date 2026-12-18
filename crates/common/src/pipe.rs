@@ -69,7 +69,10 @@ fn overlapped(h: HANDLE, ok_err: u32, f: impl FnOnce(*mut OVERLAPPED) -> i32) ->
 
 impl Pipe {
     fn from_raw(h: HANDLE) -> Pipe {
-        Pipe { h, wlock: Mutex::new(()) }
+        Pipe {
+            h,
+            wlock: Mutex::new(()),
+        }
     }
 
     /// Create a server instance. `first` = fail if the name already exists (anti-squatting).
@@ -81,7 +84,16 @@ impl Pipe {
         }
         let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
         let h = unsafe {
-            CreateNamedPipeW(w.as_ptr(), open, mode, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, null())
+            CreateNamedPipeW(
+                w.as_ptr(),
+                open,
+                mode,
+                PIPE_UNLIMITED_INSTANCES,
+                65536,
+                65536,
+                0,
+                null(),
+            )
         };
         if h == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
@@ -91,7 +103,10 @@ impl Pipe {
 
     /// Block until a client connects.
     pub fn accept(&self) -> io::Result<()> {
-        overlapped(self.h, ERROR_PIPE_CONNECTED, |ov| unsafe { ConnectNamedPipe(self.h, ov) }).map(|_| ())
+        overlapped(self.h, ERROR_PIPE_CONNECTED, |ov| unsafe {
+            ConnectNamedPipe(self.h, ov)
+        })
+        .map(|_| ())
     }
 
     /// Connect as client. Identification-level impersonation only.
@@ -133,7 +148,9 @@ impl Pipe {
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
         let p = buf.as_mut_ptr();
-        match overlapped(self.h, 0, |ov| unsafe { ReadFile(self.h, p, len, null_mut(), ov) }) {
+        match overlapped(self.h, 0, |ov| unsafe {
+            ReadFile(self.h, p, len, null_mut(), ov)
+        }) {
             Ok(n) => Ok(n as usize),
             Err(e) if e.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
             Err(e) => Err(e),
@@ -155,7 +172,9 @@ impl Pipe {
         while !buf.is_empty() {
             let len = buf.len().min(u32::MAX as usize) as u32;
             let p = buf.as_ptr();
-            let n = overlapped(self.h, 0, |ov| unsafe { WriteFile(self.h, p, len, null_mut(), ov) })?;
+            let n = overlapped(self.h, 0, |ov| unsafe {
+                WriteFile(self.h, p, len, null_mut(), ov)
+            })?;
             if n == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }

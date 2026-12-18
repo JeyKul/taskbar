@@ -50,28 +50,180 @@ pub struct Meta {
     pub name: &'static str,
 }
 
-const fn meta(p: P, cat: usize, title: &'static str, glyph: char, sub: &'static str, words: &'static str, name: &'static str) -> Meta {
-    Meta { p, cat, title, glyph, sub, words, name }
+const fn meta(
+    p: P,
+    cat: usize,
+    title: &'static str,
+    glyph: char,
+    sub: &'static str,
+    words: &'static str,
+    name: &'static str,
+) -> Meta {
+    Meta {
+        p,
+        cat,
+        title,
+        glyph,
+        sub,
+        words,
+        name,
+    }
 }
 
 pub static PAGES: &[Meta] = &[
-    meta(P::Display, 0, "Display", '\u{E7F4}', "Monitors, resolution, refresh rate, brightness", "screen monitor resolution refresh hz brightness", "display"),
-    meta(P::Sound, 0, "Sound", '\u{E767}', "Output, input, volume mixer", "audio speakers headphones microphone volume mixer", "sound"),
-    meta(P::Power, 0, "Power", '\u{E7E8}', "Power plan, screen and sleep", "power plan sleep screen timeout battery energy", "powersleep"),
-    meta(P::Storage, 0, "Storage", '\u{EDA2}', "Drives and free space", "disk drive space free storage", "storagesense"),
-    meta(P::About, 0, "About", '\u{E946}', "Device specs, rename this PC", "specs info pc name rename cpu ram windows version", "about"),
-    meta(P::Bluetooth, 1, "Bluetooth", '\u{E702}', "Devices, pair, remove", "bluetooth pair devices headphones", "bluetooth"),
-    meta(P::Mouse, 1, "Mouse", '\u{E962}', "Buttons, pointer speed, scrolling", "mouse pointer cursor speed scroll wheel double click", "mousetouchpad"),
-    meta(P::Keyboard, 1, "Keyboard", '\u{E765}', "Repeat delay and rate, cursor blink", "keyboard repeat delay rate cursor blink", "keyboard"),
-    meta(P::Network, 2, "Status", '\u{E839}', "Connection, adapters", "network ethernet status ip adapters internet", "network"),
-    meta(P::Wifi, 2, "Wi-Fi", '\u{E701}', "Networks, saved networks", "wifi wlan wireless known networks forget", "network-wifi"),
-    meta(P::Colors, 3, "Colors", '\u{E790}', "Light or dark mode, transparency", "dark mode light theme transparency accent color", "colors"),
-    meta(P::Background, 3, "Background", '\u{E91B}', "Wallpaper and fit", "wallpaper background picture fit desktop", "personalization-background"),
-    meta(P::Taskbar, 3, "Taskbar", '\u{E7C4}', "Displays, open windows, pinned programs", "taskbar multiple monitors displays second screen pins", "taskbar"),
-    meta(P::Installed, 4, "Installed apps", '\u{E71D}', "Uninstall programs", "uninstall programs installed apps size remove", "appsfeatures"),
-    meta(P::Startup, 4, "Startup", '\u{E7B5}', "Apps that start when you sign in", "startup autostart login run", "startupapps"),
-    meta(P::Info, 5, "Your info", '\u{E77B}', "Your account", "user account name administrator", "yourinfo"),
-    meta(P::DateTime, 6, "Date & time", '\u{E775}', "Time zone, clock", "date time zone clock", "dateandtime"),
+    meta(
+        P::Display,
+        0,
+        "Display",
+        '\u{E7F4}',
+        "Monitors, resolution, refresh rate, brightness",
+        "screen monitor resolution refresh hz brightness",
+        "display",
+    ),
+    meta(
+        P::Sound,
+        0,
+        "Sound",
+        '\u{E767}',
+        "Output, input, volume mixer",
+        "audio speakers headphones microphone volume mixer",
+        "sound",
+    ),
+    meta(
+        P::Power,
+        0,
+        "Power",
+        '\u{E7E8}',
+        "Power plan, screen and sleep",
+        "power plan sleep screen timeout battery energy",
+        "powersleep",
+    ),
+    meta(
+        P::Storage,
+        0,
+        "Storage",
+        '\u{EDA2}',
+        "Drives and free space",
+        "disk drive space free storage",
+        "storagesense",
+    ),
+    meta(
+        P::About,
+        0,
+        "About",
+        '\u{E946}',
+        "Device specs, rename this PC",
+        "specs info pc name rename cpu ram windows version",
+        "about",
+    ),
+    meta(
+        P::Bluetooth,
+        1,
+        "Bluetooth",
+        '\u{E702}',
+        "Devices, pair, remove",
+        "bluetooth pair devices headphones",
+        "bluetooth",
+    ),
+    meta(
+        P::Mouse,
+        1,
+        "Mouse",
+        '\u{E962}',
+        "Buttons, pointer speed, scrolling",
+        "mouse pointer cursor speed scroll wheel double click",
+        "mousetouchpad",
+    ),
+    meta(
+        P::Keyboard,
+        1,
+        "Keyboard",
+        '\u{E765}',
+        "Repeat delay and rate, cursor blink",
+        "keyboard repeat delay rate cursor blink",
+        "keyboard",
+    ),
+    meta(
+        P::Network,
+        2,
+        "Status",
+        '\u{E839}',
+        "Connection, adapters",
+        "network ethernet status ip adapters internet",
+        "network",
+    ),
+    meta(
+        P::Wifi,
+        2,
+        "Wi-Fi",
+        '\u{E701}',
+        "Networks, saved networks",
+        "wifi wlan wireless known networks forget",
+        "network-wifi",
+    ),
+    meta(
+        P::Colors,
+        3,
+        "Colors",
+        '\u{E790}',
+        "Light or dark mode, transparency",
+        "dark mode light theme transparency accent color",
+        "colors",
+    ),
+    meta(
+        P::Background,
+        3,
+        "Background",
+        '\u{E91B}',
+        "Wallpaper and fit",
+        "wallpaper background picture fit desktop",
+        "personalization-background",
+    ),
+    meta(
+        P::Taskbar,
+        3,
+        "Taskbar",
+        '\u{E7C4}',
+        "Displays, open windows, pinned programs",
+        "taskbar multiple monitors displays second screen pins",
+        "taskbar",
+    ),
+    meta(
+        P::Installed,
+        4,
+        "Installed apps",
+        '\u{E71D}',
+        "Uninstall programs",
+        "uninstall programs installed apps size remove",
+        "appsfeatures",
+    ),
+    meta(
+        P::Startup,
+        4,
+        "Startup",
+        '\u{E7B5}',
+        "Apps that start when you sign in",
+        "startup autostart login run",
+        "startupapps",
+    ),
+    meta(
+        P::Info,
+        5,
+        "Your info",
+        '\u{E77B}',
+        "Your account",
+        "user account name administrator",
+        "yourinfo",
+    ),
+    meta(
+        P::DateTime,
+        6,
+        "Date & time",
+        '\u{E775}',
+        "Time zone, clock",
+        "date time zone clock",
+        "dateandtime",
+    ),
 ];
 
 pub fn meta_of(p: P) -> Option<&'static Meta> {
@@ -105,7 +257,11 @@ pub fn from_name(n: &str) -> P {
         ("storage", P::Storage),
         ("wifi", P::Wifi),
     ];
-    alias.iter().find(|a| a.0 == n).map(|a| a.1).unwrap_or(P::Home)
+    alias
+        .iter()
+        .find(|a| a.0 == n)
+        .map(|a| a.1)
+        .unwrap_or(P::Home)
 }
 
 pub enum Act {
@@ -140,8 +296,13 @@ pub trait Page {
 
 pub fn make(p: P, query: &str) -> Box<dyn Page> {
     match p {
-        P::Cat(i) => Box::new(Cat { i, inline: misc::inline(i) }),
-        P::Search => Box::new(Search { q: query.to_lowercase() }),
+        P::Cat(i) => Box::new(Cat {
+            i,
+            inline: misc::inline(i),
+        }),
+        P::Search => Box::new(Search {
+            q: query.to_lowercase(),
+        }),
         P::Display => Box::new(system::Display::new()),
         P::Sound => Box::new(system::Sound::new()),
         P::Power => Box::new(system::Power::new()),
@@ -184,8 +345,18 @@ fn kind_sub(k: Kind) -> &'static str {
 
 fn item_card(i: usize) -> Row {
     let it = &ITEMS[i];
-    let g = if it.kind == Kind::Console { '\u{E90F}' } else { '\u{E713}' };
-    card(ITEM_BASE + i as u32, g, it.name, kind_sub(it.kind), Ctl::Ext)
+    let g = if it.kind == Kind::Console {
+        '\u{E90F}'
+    } else {
+        '\u{E713}'
+    };
+    card(
+        ITEM_BASE + i as u32,
+        g,
+        it.name,
+        kind_sub(it.kind),
+        Ctl::Ext,
+    )
 }
 
 fn page_card(k: usize) -> Row {
@@ -200,7 +371,9 @@ fn common_act(id: u32, h: HWND) -> Go {
         }
         Go::None
     } else if id >= GO_BASE {
-        PAGES.get((id - GO_BASE) as usize).map_or(Go::None, |m| Go::Open(m.p))
+        PAGES
+            .get((id - GO_BASE) as usize)
+            .map_or(Go::None, |m| Go::Open(m.p))
     } else {
         Go::None
     }
@@ -250,13 +423,21 @@ impl Page for Search {
         let hit = |hay: &str| words.iter().all(|w| hay.contains(w));
         let mut r = Vec::new();
         for (k, m) in PAGES.iter().enumerate() {
-            if hit(&format!("{} {} {} {}", m.title, m.sub, m.words, LOOKS[m.cat].label).to_lowercase()) {
+            if hit(
+                &format!("{} {} {} {}", m.title, m.sub, m.words, LOOKS[m.cat].label).to_lowercase(),
+            ) {
                 r.push(page_card(k));
             }
         }
         for (k, l) in LOOKS.iter().enumerate() {
             if hit(&format!("{} {}", l.label, l.sub).to_lowercase()) {
-                r.push(card(GO_BASE + 1000 + k as u32, l.glyph, l.label, l.sub, Ctl::Go));
+                r.push(card(
+                    GO_BASE + 1000 + k as u32,
+                    l.glyph,
+                    l.label,
+                    l.sub,
+                    Ctl::Go,
+                ));
             }
         }
         let mut items: Vec<usize> = (0..ITEMS.len())
@@ -285,7 +466,9 @@ impl Page for Search {
 
 /// First result of a search (Enter in the search box).
 pub fn first_result(q: &str) -> Option<u32> {
-    let mut s = Search { q: q.to_lowercase() };
+    let mut s = Search {
+        q: q.to_lowercase(),
+    };
     s.rows().into_iter().find_map(|r| match r {
         Row::Card(c) => Some(c.id),
         _ => None,
@@ -294,7 +477,10 @@ pub fn first_result(q: &str) -> Option<u32> {
 
 /// Run an action on a fresh search page (used for Enter).
 pub fn search_act(q: &str, id: u32, h: HWND) -> Go {
-    Search { q: q.to_lowercase() }.act(id, Act::Click, h)
+    Search {
+        q: q.to_lowercase(),
+    }
+    .act(id, Act::Click, h)
 }
 
 // ---- small shared helpers for pages
@@ -320,27 +506,57 @@ pub fn msg(h: HWND, text: &str, flags: u32) -> i32 {
 
 /// Tell running programs a system setting changed (theme, mouse, ...).
 pub fn broadcast(what: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
     let w = common::wide(what);
     let mut res = 0usize;
-    unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, w.as_ptr() as isize, SMTO_ABORTIFHUNG, 200, &mut res) };
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            w.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            200,
+            &mut res,
+        )
+    };
 }
 
 /// SystemParametersInfo get of a u32.
 pub fn spi_get(action: u32) -> u32 {
     let mut v = 0u32;
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(action, 0, &mut v as *mut u32 as _, 0) };
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+            action,
+            0,
+            &mut v as *mut u32 as _,
+            0,
+        )
+    };
     v
 }
 
 /// SystemParametersInfo set (value in uiParam), saved and broadcast.
 pub fn spi_set(action: u32, v: u32) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE};
-    unsafe { SystemParametersInfoW(action, v, std::ptr::null_mut(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
+    };
+    unsafe {
+        SystemParametersInfoW(
+            action,
+            v,
+            std::ptr::null_mut(),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        ) != 0
+    }
 }
 
 /// SystemParametersInfo set (value passed as pvParam), saved and broadcast.
 pub fn spi_set_pv(action: u32, v: usize) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
+    };
     unsafe { SystemParametersInfoW(action, 0, v as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) != 0 }
 }

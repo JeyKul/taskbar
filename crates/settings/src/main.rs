@@ -5,12 +5,12 @@
 //! One window: a second start (`--page sound`) hands its page to the open window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod backdrop;
 mod items;
 mod pages;
 mod specs;
 mod ui;
 
+use common::backdrop;
 use common::wide;
 use items::{Item, Kind, LOOKS};
 use pages::{Act, Go, Page, P};
@@ -19,13 +19,22 @@ use std::ptr::{null, null_mut};
 use ui::*;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData, COPYDATASTRUCT};
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData, COPYDATASTRUCT,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, DRAWITEMSTRUCT, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU};
+use windows_sys::Win32::UI::Controls::{
+    InitCommonControlsEx, DRAWITEMSTRUCT, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+    MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU,
+};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::Shell::ExtractIconExW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -106,16 +115,24 @@ unsafe fn retheme(h: HWND, search: HWND) {
     let shader = common::look::shader();
     let shaded = t.aero && !shader.is_empty() && backdrop::start(h, &shader, t.dark);
     if !shaded {
-        backdrop::stop();
+        backdrop::stop(h);
     }
     common::look::glass(h, t.aero && !shaded, t.dark);
     // Inactive look after a change: start where focus says.
     let inactive = GetForegroundWindow() != h;
-    set_fade(if inactive && common::look::inactive_solid() { 1.0 } else { 0.0 });
+    set_fade(if inactive && common::look::inactive_solid() {
+        1.0
+    } else {
+        0.0
+    });
     // The search box draws itself with GDI (no alpha): on glass it becomes its own opaque layer.
     if !search.is_null() {
         let ex = GetWindowLongPtrW(search, GWL_EXSTYLE) as u32;
-        let ex = if t.aero { ex | WS_EX_LAYERED } else { ex & !WS_EX_LAYERED };
+        let ex = if t.aero {
+            ex | WS_EX_LAYERED
+        } else {
+            ex & !WS_EX_LAYERED
+        };
         SetWindowLongPtrW(search, GWL_EXSTYLE, ex as isize);
         if t.aero {
             SetLayeredWindowAttributes(search, solid().ctl, 255, LWA_COLORKEY);
@@ -161,7 +178,12 @@ impl App {
         r(self.s(8), self.s(10), self.s(44), self.s(46))
     }
     fn search_rect(&self) -> RECT {
-        r(self.s(16), self.s(56), self.nav_w() - self.s(16), self.s(90))
+        r(
+            self.s(16),
+            self.s(56),
+            self.nav_w() - self.s(16),
+            self.s(90),
+        )
     }
     fn nav_rect(&self, i: usize) -> RECT {
         let y = self.s(106) + i as i32 * self.s(38);
@@ -198,7 +220,12 @@ impl App {
         let top = c.top + self.s(28);
         match which {
             Hit::Copy => r(c.right - self.s(20) - w, top, c.right - self.s(20), top + h),
-            _ => r(c.right - self.s(28) - 2 * w, top, c.right - self.s(28) - w, top + h),
+            _ => r(
+                c.right - self.s(28) - 2 * w,
+                top,
+                c.right - self.s(28) - w,
+                top + h,
+            ),
         }
     }
     fn tiles_top(&self) -> i32 {
@@ -230,12 +257,24 @@ impl App {
         if self.home() {
             self.tile(LOOKS.len() - 1).bottom + self.scroll + self.s(24)
         } else {
-            self.body_top() + self.tops.last().copied().unwrap_or(0) + self.hs.last().copied().unwrap_or(0) + self.s(24)
+            self.body_top()
+                + self.tops.last().copied().unwrap_or(0)
+                + self.hs.last().copied().unwrap_or(0)
+                + self.s(24)
         }
     }
     fn layout(&mut self) {
         let sr = self.search_rect();
-        unsafe { MoveWindow(self.search, sr.left + self.s(12), sr.top + self.s(8), sr.right - sr.left - self.s(44), sr.bottom - sr.top - self.s(14), 1) };
+        unsafe {
+            MoveWindow(
+                self.search,
+                sr.left + self.s(12),
+                sr.top + self.s(8),
+                sr.right - sr.left - self.s(44),
+                sr.bottom - sr.top - self.s(14),
+                1,
+            )
+        };
         let (x0, x1) = self.content_x();
         let dc = unsafe { GetDC(self.h) };
         self.hs = ui::heights(dc, &self.f, self.px(), &self.rows, x1 - x0);
@@ -376,9 +415,20 @@ impl App {
             Hit::Copy => {
                 copy_text(self.h, &self.specs.text());
             }
-            Hit::Rename => launch(self.h, &Item { cat: "", name: "Rename this PC", kind: Kind::Console, target: "SystemPropertiesComputerName.exe", words: "" }),
+            Hit::Rename => launch(
+                self.h,
+                &Item {
+                    cat: "",
+                    name: "Rename this PC",
+                    kind: Kind::Console,
+                    target: "SystemPropertiesComputerName.exe",
+                    words: "",
+                },
+            ),
             Hit::Row(i, part) => {
-                let Some(Row::Card(c)) = self.rows.get(i) else { return };
+                let Some(Row::Card(c)) = self.rows.get(i) else {
+                    return;
+                };
                 let id = c.id;
                 let act = match (&c.ctl, part) {
                     (Ctl::Toggle(on), _) => Act::Toggle(!on),
@@ -401,7 +451,9 @@ impl App {
     }
 
     fn slide(&mut self, i: usize, x: i32, done: bool) {
-        let Some(Row::Card(c)) = self.rows.get(i) else { return };
+        let Some(Row::Card(c)) = self.rows.get(i) else {
+            return;
+        };
         let v = ui::slider_value(self.px(), &self.row_rect(i), x);
         let id = c.id;
         let g = self.cur.act(id, Act::Slide(v, done), self.h);
@@ -428,12 +480,51 @@ impl App {
             text(dc, f.glyph, th().text, "\u{E72B}", b, ONE | DT_CENTER);
             tx = b.right + self.s(6);
         }
-        text(dc, f.glyph, th().accent, "\u{E713}", r(tx, self.s(14), tx + self.s(28), self.s(42)), ONE);
-        text(dc, f.sub, th().text, "Settings", r(tx + self.s(30), self.s(14), self.nav_w(), self.s(42)), ONE);
+        text(
+            dc,
+            f.glyph,
+            th().accent,
+            "\u{E713}",
+            r(tx, self.s(14), tx + self.s(28), self.s(42)),
+            ONE,
+        );
+        text(
+            dc,
+            f.sub,
+            th().text,
+            "Settings",
+            r(tx + self.s(30), self.s(14), self.nav_w(), self.s(42)),
+            ONE,
+        );
         let sr = self.search_rect();
         round(dc, sr, self.s(4), th().ctl, th().border);
-        fill(dc, r(sr.left + self.s(1), sr.bottom - self.s(2), sr.right - self.s(1), sr.bottom - self.s(1)), if unsafe { GetFocus() } == self.search { th().accent } else { rgb(0x868686) });
-        text(dc, f.glyph, th().text2, "\u{E721}", r(sr.right - self.s(30), sr.top, sr.right - self.s(8), sr.bottom), ONE);
+        fill(
+            dc,
+            r(
+                sr.left + self.s(1),
+                sr.bottom - self.s(2),
+                sr.right - self.s(1),
+                sr.bottom - self.s(1),
+            ),
+            if unsafe { GetFocus() } == self.search {
+                th().accent
+            } else {
+                rgb(0x868686)
+            },
+        );
+        text(
+            dc,
+            f.glyph,
+            th().text2,
+            "\u{E721}",
+            r(
+                sr.right - self.s(30),
+                sr.top,
+                sr.right - self.s(8),
+                sr.bottom,
+            ),
+            ONE,
+        );
         let sel = self.nav_sel();
         for i in 0..=LOOKS.len() {
             let rc = self.nav_rect(i);
@@ -444,11 +535,40 @@ impl App {
             }
             if on {
                 let m = (rc.top + rc.bottom) / 2;
-                round(dc, r(rc.left, m - self.s(8), rc.left + self.s(3), m + self.s(8)), self.s(1), th().accent, th().accent);
+                round(
+                    dc,
+                    r(rc.left, m - self.s(8), rc.left + self.s(3), m + self.s(8)),
+                    self.s(1),
+                    th().accent,
+                    th().accent,
+                );
             }
-            let (g, label) = if i == 0 { ('\u{E80F}', "Home") } else { (LOOKS[i - 1].glyph, LOOKS[i - 1].label) };
-            text(dc, f.glyph, th().text, &g.to_string(), r(rc.left + self.s(14), rc.top, rc.left + self.s(40), rc.bottom), ONE);
-            text(dc, f.body, th().text, label, r(rc.left + self.s(48), rc.top, rc.right, rc.bottom), ONE);
+            let (g, label) = if i == 0 {
+                ('\u{E80F}', "Home")
+            } else {
+                (LOOKS[i - 1].glyph, LOOKS[i - 1].label)
+            };
+            text(
+                dc,
+                f.glyph,
+                th().text,
+                &g.to_string(),
+                r(
+                    rc.left + self.s(14),
+                    rc.top,
+                    rc.left + self.s(40),
+                    rc.bottom,
+                ),
+                ONE,
+            );
+            text(
+                dc,
+                f.body,
+                th().text,
+                label,
+                r(rc.left + self.s(48), rc.top, rc.right, rc.bottom),
+                ONE,
+            );
         }
 
         let (x0, x1) = self.content_x();
@@ -461,16 +581,49 @@ impl App {
         // Title (breadcrumb for pages inside a section).
         let ty = r(x0, self.s(16), x1, self.s(64));
         match self.page {
-            P::Search => text(dc, f.title, th().text, &format!("Results for \u{201C}{}\u{201D}", get_text(self.search).trim()), ty, ONE),
+            P::Search => text(
+                dc,
+                f.title,
+                th().text,
+                &format!(
+                    "Results for \u{201C}{}\u{201D}",
+                    get_text(self.search).trim()
+                ),
+                ty,
+                ONE,
+            ),
             P::Cat(i) => text(dc, f.title, th().text, LOOKS[i].label, ty, ONE),
             p => {
                 if let Some(m) = pages::meta_of(p) {
                     let sec = LOOKS[m.cat].label;
                     let w = text_w(dc, f.title, sec);
-                    text(dc, f.title, if self.hot == Hit::Crumb { th().text } else { th().text2 }, sec, ty, ONE);
-                    let sep = r(x0 + w + self.s(8), ty.top + self.s(4), x0 + w + self.s(36), ty.bottom);
+                    text(
+                        dc,
+                        f.title,
+                        if self.hot == Hit::Crumb {
+                            th().text
+                        } else {
+                            th().text2
+                        },
+                        sec,
+                        ty,
+                        ONE,
+                    );
+                    let sep = r(
+                        x0 + w + self.s(8),
+                        ty.top + self.s(4),
+                        x0 + w + self.s(36),
+                        ty.bottom,
+                    );
                     text(dc, f.glyph, th().text2, "\u{E76C}", sep, ONE | DT_CENTER);
-                    text(dc, f.title, th().text, m.title, r(sep.right + self.s(4), ty.top, x1, ty.bottom), ONE);
+                    text(
+                        dc,
+                        f.title,
+                        th().text,
+                        m.title,
+                        r(sep.right + self.s(4), ty.top, x1, ty.bottom),
+                        ONE,
+                    );
                 }
             }
         }
@@ -489,7 +642,11 @@ impl App {
                 Hit::Row(k, p) if k == i => Some(p),
                 _ => None,
             };
-            let hot = if self.drag == Some(i) { Some(Part::Ctl) } else { hot };
+            let hot = if self.drag == Some(i) {
+                Some(Part::Ctl)
+            } else {
+                hot
+            };
             ui::paint_row(dc, f, px, row, rc, hot);
         }
     }
@@ -497,39 +654,175 @@ impl App {
     fn paint_home(&self, dc: HDC, x0: i32, x1: i32) {
         let f = &self.f;
         let tt = self.s(16) - self.scroll;
-        text(dc, f.title, th().text, "Home", r(x0, tt, x1, tt + self.s(48)), ONE);
+        text(
+            dc,
+            f.title,
+            th().text,
+            "Home",
+            r(x0, tt, x1, tt + self.s(48)),
+            ONE,
+        );
         let c = self.card();
         round(dc, c, self.s(8), th().ctl, th().border);
-        text(dc, f.glyph_big, th().accent, "\u{E7F8}", r(c.left + self.s(20), c.top + self.s(20), c.left + self.s(64), c.top + self.s(64)), ONE | DT_CENTER);
+        text(
+            dc,
+            f.glyph_big,
+            th().accent,
+            "\u{E7F8}",
+            r(
+                c.left + self.s(20),
+                c.top + self.s(20),
+                c.left + self.s(64),
+                c.top + self.s(64),
+            ),
+            ONE | DT_CENTER,
+        );
         let tx = c.left + self.s(76);
         let bl = self.btn(Hit::Rename).left - self.s(8);
-        text(dc, f.head, th().text, &self.specs.name, r(tx, c.top + self.s(18), bl, c.top + self.s(46)), ONE);
-        let line2 = [self.specs.model.as_str(), self.specs.os.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  \u{00B7}  ");
-        text(dc, f.small, th().text2, &line2, r(tx, c.top + self.s(46), bl, c.top + self.s(66)), ONE);
+        text(
+            dc,
+            f.head,
+            th().text,
+            &self.specs.name,
+            r(tx, c.top + self.s(18), bl, c.top + self.s(46)),
+            ONE,
+        );
+        let line2 = [self.specs.model.as_str(), self.specs.os.as_str()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("  \u{00B7}  ");
+        text(
+            dc,
+            f.small,
+            th().text2,
+            &line2,
+            r(tx, c.top + self.s(46), bl, c.top + self.s(66)),
+            ONE,
+        );
         for (b, label) in [(Hit::Rename, "Rename this PC"), (Hit::Copy, "Copy specs")] {
             let rc = self.btn(b);
-            round(dc, rc, self.s(4), if self.hot == b { th().card_hot } else { th().card }, th().border);
+            round(
+                dc,
+                rc,
+                self.s(4),
+                if self.hot == b {
+                    th().card_hot
+                } else {
+                    th().card
+                },
+                th().border,
+            );
             text(dc, f.body, th().text, label, rc, ONE | DT_CENTER);
         }
-        fill(dc, r(c.left + self.s(20), c.top + self.s(90), c.right - self.s(20), c.top + self.s(91)), th().border);
+        fill(
+            dc,
+            r(
+                c.left + self.s(20),
+                c.top + self.s(90),
+                c.right - self.s(20),
+                c.top + self.s(91),
+            ),
+            th().border,
+        );
         let colw = (c.right - c.left - self.s(40)) / 2;
         for (k, (label, val)) in self.specs.rows().iter().enumerate() {
             let (col, row) = ((k % 2) as i32, (k / 2) as i32);
             let x = c.left + self.s(20) + col * colw;
             let y = c.top + self.s(100) + row * self.s(48);
-            text(dc, f.small, th().text2, label, r(x, y, x + colw - self.s(16), y + self.s(18)), ONE);
-            text(dc, f.body, th().text, val, r(x, y + self.s(18), x + colw - self.s(16), y + self.s(40)), ONE);
+            text(
+                dc,
+                f.small,
+                th().text2,
+                label,
+                r(x, y, x + colw - self.s(16), y + self.s(18)),
+                ONE,
+            );
+            text(
+                dc,
+                f.body,
+                th().text,
+                val,
+                r(x, y + self.s(18), x + colw - self.s(16), y + self.s(40)),
+                ONE,
+            );
         }
         let ht = self.tiles_top() - self.s(36);
-        text(dc, f.sub, th().text, "All settings", r(x0, ht, x1, ht + self.s(28)), ONE);
+        text(
+            dc,
+            f.sub,
+            th().text,
+            "All settings",
+            r(x0, ht, x1, ht + self.s(28)),
+            ONE,
+        );
         for (i, l) in LOOKS.iter().enumerate() {
             let rc = self.tile(i);
-            round(dc, rc, self.s(8), if self.hot == Hit::Tile(i) { th().card_hot } else { th().ctl }, th().border);
-            text(dc, f.glyph_big, th().accent, &l.glyph.to_string(), r(rc.left + self.s(16), rc.top, rc.left + self.s(56), rc.bottom), ONE | DT_CENTER);
+            round(
+                dc,
+                rc,
+                self.s(8),
+                if self.hot == Hit::Tile(i) {
+                    th().card_hot
+                } else {
+                    th().ctl
+                },
+                th().border,
+            );
+            text(
+                dc,
+                f.glyph_big,
+                th().accent,
+                &l.glyph.to_string(),
+                r(
+                    rc.left + self.s(16),
+                    rc.top,
+                    rc.left + self.s(56),
+                    rc.bottom,
+                ),
+                ONE | DT_CENTER,
+            );
             let lx = rc.left + self.s(68);
-            text(dc, f.sub, th().text, l.label, r(lx, rc.top + self.s(14), rc.right - self.s(32), rc.top + self.s(36)), ONE);
-            text(dc, f.small, th().text2, l.sub, r(lx, rc.top + self.s(36), rc.right - self.s(12), rc.top + self.s(56)), ONE);
-            text(dc, f.glyph_small, th().text2, "\u{E76C}", r(rc.right - self.s(28), rc.top, rc.right - self.s(8), rc.bottom), ONE);
+            text(
+                dc,
+                f.sub,
+                th().text,
+                l.label,
+                r(
+                    lx,
+                    rc.top + self.s(14),
+                    rc.right - self.s(32),
+                    rc.top + self.s(36),
+                ),
+                ONE,
+            );
+            text(
+                dc,
+                f.small,
+                th().text2,
+                l.sub,
+                r(
+                    lx,
+                    rc.top + self.s(36),
+                    rc.right - self.s(12),
+                    rc.top + self.s(56),
+                ),
+                ONE,
+            );
+            text(
+                dc,
+                f.glyph_small,
+                th().text2,
+                "\u{E76C}",
+                r(
+                    rc.right - self.s(28),
+                    rc.top,
+                    rc.right - self.s(8),
+                    rc.bottom,
+                ),
+                ONE,
+            );
         }
     }
 }
@@ -546,14 +839,33 @@ fn choose(h: HWND, opts: &[String], sel: usize, rc: &RECT) -> Option<usize> {
     unsafe {
         let m = CreatePopupMenu();
         let bg = CreateSolidBrush(solid().card);
-        let mi = MENUINFO { cbSize: size_of::<MENUINFO>() as u32, fMask: MIM_BACKGROUND | MIM_STYLE, dwStyle: MNS_NOCHECK, cyMax: 0, hbrBack: bg, dwContextHelpID: 0, dwMenuData: 0 };
+        let mi = MENUINFO {
+            cbSize: size_of::<MENUINFO>() as u32,
+            fMask: MIM_BACKGROUND | MIM_STYLE,
+            dwStyle: MNS_NOCHECK,
+            cyMax: 0,
+            hbrBack: bg,
+            dwContextHelpID: 0,
+            dwMenuData: 0,
+        };
         SetMenuInfo(m, &mi);
         for k in 0..opts.len() {
             AppendMenuW(m, MF_OWNERDRAW, k + 1, k as *const u16);
         }
-        let mut pt = POINT { x: rc.left, y: rc.bottom + 2 };
+        let mut pt = POINT {
+            x: rc.left,
+            y: rc.bottom + 2,
+        };
         ClientToScreen(h, &mut pt);
-        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, pt.x, pt.y, 0, h, null());
+        let r = TrackPopupMenu(
+            m,
+            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            0,
+            h,
+            null(),
+        );
         DestroyMenu(m);
         DeleteObject(bg);
         (r > 0).then(|| r as usize - 1)
@@ -570,15 +882,33 @@ unsafe fn draw_menu_item(a: &App, di: &DRAWITEMSTRUCT) {
     let rc = di.rcItem;
     fill(di.hDC, rc, t.card);
     SetBkMode(di.hDC, TRANSPARENT as _);
-    let inner = r(rc.left + a.s(4), rc.top + a.s(2), rc.right - a.s(4), rc.bottom - a.s(2));
+    let inner = r(
+        rc.left + a.s(4),
+        rc.top + a.s(2),
+        rc.right - a.s(4),
+        rc.bottom - a.s(2),
+    );
     if di.itemState & ODS_SELECTED != 0 || sel {
         round(di.hDC, inner, a.s(4), t.nav_hot, t.nav_hot);
     }
     if sel {
         let m = (rc.top + rc.bottom) / 2;
-        round(di.hDC, r(inner.left, m - a.s(8), inner.left + a.s(3), m + a.s(8)), a.s(1), t.accent, t.accent);
+        round(
+            di.hDC,
+            r(inner.left, m - a.s(8), inner.left + a.s(3), m + a.s(8)),
+            a.s(1),
+            t.accent,
+            t.accent,
+        );
     }
-    text(di.hDC, a.f.body, t.text, &label, r(inner.left + a.s(14), rc.top, rc.right - a.s(8), rc.bottom), ONE);
+    text(
+        di.hDC,
+        a.f.body,
+        t.text,
+        &label,
+        r(inner.left + a.s(14), rc.top, rc.right - a.s(8), rc.bottom),
+        ONE,
+    );
 }
 
 fn get_text(h: HWND) -> String {
@@ -617,7 +947,11 @@ pub fn launch(h: HWND, it: &Item) {
         },
     };
     if !common::shell::exec(&file, &args, Some("open"), None) {
-        pages::msg(h, &format!("Could not open \"{}\" ({} {}).", it.name, file, args), MB_ICONERROR);
+        pages::msg(
+            h,
+            &format!("Could not open \"{}\" ({} {}).", it.name, file, args),
+            MB_ICONERROR,
+        );
     }
 }
 
@@ -644,7 +978,15 @@ fn place_on_cursor_monitor(h: HWND, w96: i32, h96: i32, force: bool) {
             ShowWindow(h, SW_RESTORE);
         }
         if !same || force {
-            SetWindowPos(h, null_mut(), wa.left + (wa.right - wa.left - w) / 2, wa.top + (wa.bottom - wa.top - ht) / 2, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(
+                h,
+                null_mut(),
+                wa.left + (wa.right - wa.left - w) / 2,
+                wa.top + (wa.bottom - wa.top - ht) / 2,
+                w,
+                ht,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 }
@@ -655,7 +997,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         return DefWindowProcW(h, msg, wp, lp);
     }
     let a = app();
-    let xy = || ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+    let xy = || {
+        (
+            (lp & 0xFFFF) as i16 as i32,
+            ((lp >> 16) & 0xFFFF) as i16 as i32,
+        )
+    };
     match msg {
         WM_SIZE => {
             a.layout();
@@ -664,12 +1011,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_ERASEBKGND => 1,
         backdrop::WM_BACKDROP_DUMP => {
-            backdrop::dump();
+            backdrop::dump(h);
             0
         }
         // tb-compositor ended: DWM glass again (a look change tries the backdrop again).
         backdrop::WM_BACKDROP_LOST => {
-            backdrop::stop();
+            backdrop::stop(h);
             common::look::glass(h, th().aero, th().dark);
             InvalidateRect(h, null(), 0);
             0
@@ -715,8 +1062,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             } else {
                 a.paint(mem, cw, ch);
             }
-            let shaded = solid_aero() && !bits.is_null() && backdrop::active();
-            if !(shaded && backdrop::present_content(bits as *const u32, w as u32, hh as u32)) {
+            let shaded = solid_aero() && !bits.is_null() && backdrop::active(h);
+            if !(shaded && backdrop::present_content(h, bits as *const u32, w as u32, hh as u32)) {
                 if shaded {
                     common::look::glass(h, true, th().dark); // backdrop failed: DWM glass again
                 }
@@ -915,7 +1262,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         WM_DESTROY => {
-            backdrop::stop();
+            backdrop::stop(h);
             PostQuitMessage(0);
             0
         }
@@ -929,7 +1276,10 @@ fn start_page() -> String {
     if args.iter().any(|a| a == "--taskbar") {
         return "taskbar".into();
     }
-    args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1).cloned()).unwrap_or_default()
+    args.iter()
+        .position(|a| a == "--page")
+        .and_then(|i| args.get(i + 1).cloned())
+        .unwrap_or_default()
 }
 
 fn main() {
@@ -940,7 +1290,11 @@ fn main() {
         let other = FindWindowW(cls.as_ptr(), null());
         if !other.is_null() {
             let w: Vec<u16> = page.encode_utf16().collect();
-            let cd = COPYDATASTRUCT { dwData: 1, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as _ };
+            let cd = COPYDATASTRUCT {
+                dwData: 1,
+                cbData: (w.len() * 2) as u32,
+                lpData: w.as_ptr() as _,
+            };
             let mut pid = 0;
             GetWindowThreadProcessId(other, &mut pid);
             windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
@@ -949,8 +1303,14 @@ fn main() {
             return;
         }
         common::log::init("settings");
-        CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
-        let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES };
+        CoInitializeEx(
+            null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _,
+        );
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_STANDARD_CLASSES,
+        };
         InitCommonControlsEx(&icc);
         let specs = specs::read();
         let inst = GetModuleHandleW(null());
@@ -973,7 +1333,20 @@ fn main() {
         };
         RegisterClassExW(&wc);
         let title = wide("Settings");
-        let h = CreateWindowExW(0, cls.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(
+            0,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
         if h.is_null() {
             return;
         }
@@ -982,7 +1355,20 @@ fn main() {
         let dpi = GetDpiForWindow(h).max(96);
         let f = Fonts::new(dpi);
         let edit = wide("Edit");
-        let search = CreateWindowExW(0, edit.as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x80, 0, 0, 0, 0, h, ID_SEARCH as usize as _, inst, null());
+        let search = CreateWindowExW(
+            0,
+            edit.as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | 0x80,
+            0,
+            0,
+            0,
+            0,
+            h,
+            ID_SEARCH as usize as _,
+            inst,
+            null(),
+        );
         SendMessageW(search, WM_SETFONT, f.body as usize, 1);
         let cue = wide("Find a setting");
         SendMessageW(search, EM_SETCUEBANNER, 1, cue.as_ptr() as isize);

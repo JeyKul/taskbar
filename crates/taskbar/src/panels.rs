@@ -24,7 +24,12 @@ pub struct Mixer {
 
 impl Mixer {
     pub fn new(notify: HWND) -> Self {
-        let mut m = Mixer { notify, devs: Vec::new(), def: Vec::new(), apps: Vec::new() };
+        let mut m = Mixer {
+            notify,
+            devs: Vec::new(),
+            def: Vec::new(),
+            apps: Vec::new(),
+        };
         m.load();
         m
     }
@@ -45,24 +50,46 @@ impl Panel for Mixer {
     fn rows(&mut self) -> Vec<Row> {
         let mut r = vec![Row::Head("Output device".into())];
         for (i, d) in self.devs.iter().enumerate() {
-            r.push(Row::Item { id: 1000 + i as u32, text: d.name.clone(), sub: String::new(), on: d.id == self.def, sig: None });
+            r.push(Row::Item {
+                id: 1000 + i as u32,
+                text: d.name.clone(),
+                sub: String::new(),
+                on: d.id == self.def,
+                sig: None,
+            });
         }
         if self.devs.is_empty() {
             r.push(Row::Text("No audio device".into()));
         }
         r.push(Row::Sep);
         let (l, m) = volume::get().unwrap_or((0.0, true));
-        r.push(Row::Slider { id: 1, text: "Device volume".into(), level: l, muted: m });
+        r.push(Row::Slider {
+            id: 1,
+            text: "Device volume".into(),
+            level: l,
+            muted: m,
+        });
         if !self.apps.is_empty() {
             r.push(Row::Head("Applications".into()));
             for (i, a) in self.apps.iter().enumerate() {
                 let (l, m) = a.level();
-                r.push(Row::Slider { id: 100 + i as u32, text: a.name.clone(), level: l, muted: m });
+                r.push(Row::Slider {
+                    id: 100 + i as u32,
+                    text: a.name.clone(),
+                    level: l,
+                    muted: m,
+                });
             }
         }
         r.push(Row::Sep);
-        r.push(Row::Link { id: 2, text: "Open Volume mixer".into() });
-        r.push(Row::Link { id: 3, text: "Sound settings".into() });
+        r.push(Row::Link {
+            id: 2,
+            text: "Open Volume mixer".into(),
+        });
+        r.push(Row::Link {
+            id: 3,
+            text: "Sound settings".into(),
+        });
         r
     }
     fn click(&mut self, id: u32) -> Act {
@@ -116,7 +143,14 @@ pub struct Network {
 
 impl Network {
     pub fn new(net: i32) -> Self {
-        let mut n = Network { net, adapters: Vec::new(), ifs: Vec::new(), wifi: Vec::new(), allowed: wifi::location_allowed(), scanned: None };
+        let mut n = Network {
+            net,
+            adapters: Vec::new(),
+            ifs: Vec::new(),
+            wifi: Vec::new(),
+            allowed: wifi::location_allowed(),
+            scanned: None,
+        };
         n.refresh();
         n
     }
@@ -134,7 +168,11 @@ impl Network {
                 h.scan(&self.ifs);
                 self.scanned = Some(std::time::Instant::now());
             }
-            self.wifi = if self.allowed { h.networks(&self.ifs, 10) } else { Vec::new() };
+            self.wifi = if self.allowed {
+                h.networks(&self.ifs, 10)
+            } else {
+                Vec::new()
+            };
         }
     }
 }
@@ -147,16 +185,29 @@ impl Panel for Network {
         330 * dpi as i32 / 96
     }
     fn rows(&mut self) -> Vec<Row> {
-        let mut r = vec![Row::Big(crate::sys::net_text(self.net).into()), Row::Head("Connections".into())];
+        let mut r = vec![
+            Row::Big(crate::sys::net_text(self.net).into()),
+            Row::Head("Connections".into()),
+        ];
         if self.adapters.is_empty() {
             r.push(Row::Text("Not connected".into()));
         }
         for (i, a) in self.adapters.iter().enumerate() {
-            r.push(Row::Item { id: 10 + i as u32, text: format!("{} ({})", a.name, a.kind), sub: a.sub(), on: a.main, sig: None });
+            r.push(Row::Item {
+                id: 10 + i as u32,
+                text: format!("{} ({})", a.name, a.kind),
+                sub: a.sub(),
+                on: a.main,
+                sig: None,
+            });
         }
         if !self.ifs.is_empty() {
             let on = self.ifs.iter().any(|i| i.radio_on);
-            r.push(Row::Head(if on && self.scanning() { "Wi-Fi  -  scanning for networks...".into() } else { "Wi-Fi".into() }));
+            r.push(Row::Head(if on && self.scanning() {
+                "Wi-Fi  -  scanning for networks...".into()
+            } else {
+                "Wi-Fi".into()
+            }));
             let state = if !on {
                 "Off - click to turn on"
             } else if self.ifs.iter().any(|i| i.connected) {
@@ -164,9 +215,22 @@ impl Panel for Network {
             } else {
                 "On, not connected - click to turn off"
             };
-            r.push(Row::Item { id: 5, text: if on { "Wi-Fi: On".into() } else { "Wi-Fi: Off".into() }, sub: state.into(), on: false, sig: None });
+            r.push(Row::Item {
+                id: 5,
+                text: if on {
+                    "Wi-Fi: On".into()
+                } else {
+                    "Wi-Fi: Off".into()
+                },
+                sub: state.into(),
+                on: false,
+                sig: None,
+            });
             if on && !self.allowed {
-                r.push(Row::Link { id: 6, text: "Show networks (Windows asks for location access)".into() });
+                r.push(Row::Link {
+                    id: 6,
+                    text: "Show networks (Windows asks for location access)".into(),
+                });
             }
             for (i, w) in self.wifi.iter().enumerate() {
                 let state = if w.connected {
@@ -178,16 +242,35 @@ impl Panel for Network {
                 } else {
                     "Open"
                 };
-                r.push(Row::Item { id: 100 + i as u32, text: w.ssid.clone(), sub: format!("{state}  ·  {}%", w.signal), on: w.connected, sig: Some(w.signal) });
+                r.push(Row::Item {
+                    id: 100 + i as u32,
+                    text: w.ssid.clone(),
+                    sub: format!("{state}  ·  {}%", w.signal),
+                    on: w.connected,
+                    sig: Some(w.signal),
+                });
             }
             if on && self.allowed && self.wifi.is_empty() {
-                r.push(Row::Text(if self.scanning() { "Searching for networks...".into() } else { "No networks found".into() }));
+                r.push(Row::Text(if self.scanning() {
+                    "Searching for networks...".into()
+                } else {
+                    "No networks found".into()
+                }));
             }
         }
         r.push(Row::Sep);
-        r.push(Row::Link { id: 1, text: "Network & Internet settings".into() });
-        r.push(Row::Link { id: 2, text: "Change adapter options".into() });
-        r.push(Row::Link { id: 3, text: "Network and Sharing Center".into() });
+        r.push(Row::Link {
+            id: 1,
+            text: "Network & Internet settings".into(),
+        });
+        r.push(Row::Link {
+            id: 2,
+            text: "Change adapter options".into(),
+        });
+        r.push(Row::Link {
+            id: 3,
+            text: "Network and Sharing Center".into(),
+        });
         r
     }
     fn click(&mut self, id: u32) -> Act {
@@ -209,7 +292,9 @@ impl Panel for Network {
                 return Act::Refresh;
             }
             k if k >= 100 => {
-                let Some(w) = self.wifi.get((k - 100) as usize) else { return Act::None };
+                let Some(w) = self.wifi.get((k - 100) as usize) else {
+                    return Act::None;
+                };
                 if w.connected || !w.profile.is_empty() {
                     wifi::toggle(w);
                     return Act::None; // the tick picks up the new state
@@ -244,7 +329,15 @@ fn fmt_now(date: bool) -> String {
         GetLocalTime(&mut now);
         let mut b = [0u16; 128];
         let n = if date {
-            GetDateFormatEx(null(), DATE_LONGDATE, &now, null(), b.as_mut_ptr(), 128, null())
+            GetDateFormatEx(
+                null(),
+                DATE_LONGDATE,
+                &now,
+                null(),
+                b.as_mut_ptr(),
+                128,
+                null(),
+            )
         } else {
             GetTimeFormatEx(null(), 0, &now, null(), b.as_mut_ptr(), 128)
         };
@@ -254,7 +347,10 @@ fn fmt_now(date: bool) -> String {
 
 impl Clock {
     pub fn new() -> Self {
-        Clock { cal: null_mut(), size: (230, 160) }
+        Clock {
+            cal: null_mut(),
+            size: (230, 160),
+        }
     }
 }
 
@@ -266,13 +362,33 @@ impl Panel for Clock {
         (self.size.0 + 28 * dpi as i32 / 96).max(260 * dpi as i32 / 96)
     }
     fn init(&mut self, h: HWND, dpi: u32, font: HFONT) {
-        use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, ICC_DATE_CLASSES, INITCOMMONCONTROLSEX};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, SendMessageW, WM_SETFONT, WS_CHILD, WS_VISIBLE};
+        use windows_sys::Win32::UI::Controls::{
+            InitCommonControlsEx, ICC_DATE_CLASSES, INITCOMMONCONTROLSEX,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, SendMessageW, WM_SETFONT, WS_CHILD, WS_VISIBLE,
+        };
         unsafe {
-            let icc = INITCOMMONCONTROLSEX { dwSize: size_of_icc(), dwICC: ICC_DATE_CLASSES };
+            let icc = INITCOMMONCONTROLSEX {
+                dwSize: size_of_icc(),
+                dwICC: ICC_DATE_CLASSES,
+            };
             InitCommonControlsEx(&icc);
             let cls = wide("SysMonthCal32");
-            self.cal = CreateWindowExW(0, cls.as_ptr(), null(), WS_CHILD | WS_VISIBLE, 0, 0, 230, 160, h, null_mut(), null_mut(), null());
+            self.cal = CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                null(),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                230,
+                160,
+                h,
+                null_mut(),
+                null_mut(),
+                null(),
+            );
             if self.cal.is_null() {
                 return;
             }
@@ -293,16 +409,31 @@ impl Panel for Clock {
             Row::Sep,
             Row::Gap(self.size.1 + 8),
             Row::Sep,
-            Row::Link { id: 1, text: "Change date and time settings".into() },
+            Row::Link {
+                id: 1,
+                text: "Change date and time settings".into(),
+            },
         ]
     }
     fn place(&mut self, gap: RECT) {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+        };
         if self.cal.is_null() {
             return;
         }
         let x = gap.left + (gap.right - gap.left - self.size.0) / 2;
-        unsafe { SetWindowPos(self.cal, null_mut(), x, gap.top + 4, self.size.0, self.size.1, SWP_NOACTIVATE | SWP_NOZORDER) };
+        unsafe {
+            SetWindowPos(
+                self.cal,
+                null_mut(),
+                x,
+                gap.top + 4,
+                self.size.0,
+                self.size.1,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
     }
     fn click(&mut self, id: u32) -> Act {
         if id == 1 {
@@ -359,7 +490,12 @@ impl Bluetooth {
         if on {
             bt_scan(&found);
         }
-        Bluetooth { on, devs: common::bt::devices(false), found, last_scan: std::time::Instant::now() }
+        Bluetooth {
+            on,
+            devs: common::bt::devices(false),
+            found,
+            last_scan: std::time::Instant::now(),
+        }
     }
     fn scanning(&self) -> bool {
         self.found.lock().map(|g| g.0).unwrap_or(false)
@@ -378,10 +514,22 @@ impl Panel for Bluetooth {
             self.devs = v;
         }
         let scanning = self.scanning();
-        let head = if scanning { "Devices  -  searching nearby..." } else { "Devices" };
-        let mut r = vec![Row::Big("Bluetooth".into()), Row::Text(if self.on { "On".into() } else { "Off".into() }), Row::Head(head.into())];
+        let head = if scanning {
+            "Devices  -  searching nearby..."
+        } else {
+            "Devices"
+        };
+        let mut r = vec![
+            Row::Big("Bluetooth".into()),
+            Row::Text(if self.on { "On".into() } else { "Off".into() }),
+            Row::Head(head.into()),
+        ];
         if self.devs.is_empty() {
-            r.push(Row::Text(if scanning { "Looking for devices in pairing mode...".into() } else { "No devices found".into() }));
+            r.push(Row::Text(if scanning {
+                "Looking for devices in pairing mode...".into()
+            } else {
+                "No devices found".into()
+            }));
         }
         for (i, d) in self.devs.iter().enumerate() {
             let sub = if d.connected {
@@ -391,12 +539,27 @@ impl Panel for Bluetooth {
             } else {
                 "Found - click to pair"
             };
-            r.push(Row::Item { id: 10 + i as u32, text: d.name.clone(), sub: sub.into(), on: d.connected, sig: None });
+            r.push(Row::Item {
+                id: 10 + i as u32,
+                text: d.name.clone(),
+                sub: sub.into(),
+                on: d.connected,
+                sig: None,
+            });
         }
         r.push(Row::Sep);
-        r.push(Row::Link { id: 1, text: "Add a device".into() });
-        r.push(Row::Link { id: 2, text: "Send or receive files".into() });
-        r.push(Row::Link { id: 3, text: "Bluetooth settings".into() });
+        r.push(Row::Link {
+            id: 1,
+            text: "Add a device".into(),
+        });
+        r.push(Row::Link {
+            id: 2,
+            text: "Send or receive files".into(),
+        });
+        r.push(Row::Link {
+            id: 3,
+            text: "Bluetooth settings".into(),
+        });
         r
     }
     fn click(&mut self, id: u32) -> Act {

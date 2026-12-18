@@ -6,9 +6,11 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CopyImage, DestroyIcon, EnumWindows, GetClassLongPtrW, IMAGE_ICON, LR_COPYFROMRESOURCE, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, LoadIconW,
-    SendMessageTimeoutW, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GW_OWNER, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2,
-    IDI_APPLICATION, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETICON, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CopyImage, DestroyIcon, EnumWindows, GetClassLongPtrW, GetWindow, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, LoadIconW, SendMessageTimeoutW,
+    GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GW_OWNER, HICON, ICON_BIG, ICON_SMALL, ICON_SMALL2,
+    IDI_APPLICATION, IMAGE_ICON, LR_COPYFROMRESOURCE, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_GETICON,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 pub struct Task {
@@ -24,7 +26,12 @@ impl Task {
     pub fn new(h: HWND) -> Task {
         let exe = crate::tray::exe_of(h).unwrap_or_default().to_lowercase();
         let (icon, owned) = icon_of(h, &exe);
-        Task { hwnd: h, icon, exe, owned }
+        Task {
+            hwnd: h,
+            icon,
+            exe,
+            owned,
+        }
     }
     /// The window changed its icon.
     pub fn reload_icon(&mut self) {
@@ -64,12 +71,20 @@ fn is_task(h: HWND) -> bool {
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let app = ex & WS_EX_APPWINDOW != 0;
-        if !app && (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 || !GetWindow(h, GW_OWNER).is_null()) {
+        if !app
+            && (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
+                || !GetWindow(h, GW_OWNER).is_null())
+        {
             return false;
         }
         // UWP/virtual-desktop ghosts are cloaked.
         let mut cloaked = 0u32;
-        DwmGetWindowAttribute(h, DWMWA_CLOAKED as _, &mut cloaked as *mut u32 as *mut c_void, 4);
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED as _,
+            &mut cloaked as *mut u32 as *mut c_void,
+            4,
+        );
         cloaked == 0
     }
 }
@@ -117,11 +132,32 @@ fn icon_of(h: HWND, exe: &str) -> (HICON, bool) {
             }
         }
         // Script/DLL hosts share one exe icon: keep their window icon.
-        let host = ["\\rundll32.exe", "\\dllhost.exe", "\\mmc.exe", "\\java.exe", "\\javaw.exe", "\\python.exe", "\\pythonw.exe", "\\wscript.exe", "\\applicationframehost.exe"].iter().any(|x| exe.ends_with(x));
+        let host = [
+            "\\rundll32.exe",
+            "\\dllhost.exe",
+            "\\mmc.exe",
+            "\\java.exe",
+            "\\javaw.exe",
+            "\\python.exe",
+            "\\pythonw.exe",
+            "\\wscript.exe",
+            "\\applicationframehost.exe",
+        ]
+        .iter()
+        .any(|x| exe.ends_with(x));
         if !exe.is_empty() && !host {
             let w = common::wide(exe);
             let mut big: HICON = null_mut();
-            if windows_sys::Win32::UI::Shell::SHDefExtractIconW(w.as_ptr(), 0, 0, &mut big, null_mut(), px as u32) == 0 && !big.is_null() {
+            if windows_sys::Win32::UI::Shell::SHDefExtractIconW(
+                w.as_ptr(),
+                0,
+                0,
+                &mut big,
+                null_mut(),
+                px as u32,
+            ) == 0
+                && !big.is_null()
+            {
                 return (big, true);
             }
         }
@@ -143,8 +179,16 @@ fn icon_size(i: HICON) -> i32 {
             return 0;
         }
         let mut bm: BITMAP = std::mem::zeroed();
-        let src = if ii.hbmColor.is_null() { ii.hbmMask } else { ii.hbmColor };
-        let w = if GetObjectW(src, size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as _) != 0 { bm.bmWidth } else { 0 };
+        let src = if ii.hbmColor.is_null() {
+            ii.hbmMask
+        } else {
+            ii.hbmColor
+        };
+        let w = if GetObjectW(src, size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as _) != 0 {
+            bm.bmWidth
+        } else {
+            0
+        };
         DeleteObject(ii.hbmColor);
         DeleteObject(ii.hbmMask);
         w
@@ -155,22 +199,41 @@ fn icon_size(i: HICON) -> i32 {
 fn aumid_icon(h: HWND, px: i32) -> Option<HICON> {
     use windows::core::{HSTRING, PROPVARIANT};
     use windows::Win32::Foundation::SIZE;
-    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow, PROPERTYKEY};
-    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
-    const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow, PROPERTYKEY,
+    };
+    use windows::Win32::UI::Shell::{
+        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+    };
+    const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
+        pid: 5,
+    };
     unsafe {
-        let ps: IPropertyStore = SHGetPropertyStoreForWindow(windows::Win32::Foundation::HWND(h as _)).ok()?;
+        let ps: IPropertyStore =
+            SHGetPropertyStoreForWindow(windows::Win32::Foundation::HWND(h as _)).ok()?;
         let v: PROPVARIANT = ps.GetValue(&PKEY_APPUSERMODEL_ID).ok()?;
         let id = v.to_string();
         if id.is_empty() {
             return None;
         }
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None).ok()?;
-        let bmp = item.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
+        let item: IShellItemImageFactory =
+            SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None)
+                .ok()?;
+        let bmp = item
+            .GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY)
+            .ok()?;
         let color = bmp.0 as windows_sys::Win32::Graphics::Gdi::HBITMAP;
         let zero = vec![0u8; ((px as usize + 15) / 16 * 2) * px as usize];
-        let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(px, px, 1, 1, zero.as_ptr() as _);
-        let ii = windows_sys::Win32::UI::WindowsAndMessaging::ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let mask =
+            windows_sys::Win32::Graphics::Gdi::CreateBitmap(px, px, 1, 1, zero.as_ptr() as _);
+        let ii = windows_sys::Win32::UI::WindowsAndMessaging::ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
         let icon = windows_sys::Win32::UI::WindowsAndMessaging::CreateIconIndirect(&ii);
         windows_sys::Win32::Graphics::Gdi::DeleteObject(color);
         windows_sys::Win32::Graphics::Gdi::DeleteObject(mask);
@@ -188,7 +251,15 @@ fn window_icon(h: HWND) -> Option<HICON> {
     unsafe {
         for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
             let mut r: usize = 0;
-            let ok = SendMessageTimeoutW(h, WM_GETICON, kind as usize, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &mut r);
+            let ok = SendMessageTimeoutW(
+                h,
+                WM_GETICON,
+                kind as usize,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                100,
+                &mut r,
+            );
             if ok != 0 && r != 0 {
                 return Some(r as HICON);
             }

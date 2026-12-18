@@ -97,16 +97,28 @@ fn kind(h: HWND) -> Kind {
 fn update(h: HWND) {
     let k = kind(h);
     let (hint, mount) = match k {
-        Kind::Smb => (r"Example: \\192.168.1.10\share   or   \\server  (all its shares)", "Map as a drive letter in Windows:"),
-        Kind::Ftp => ("Example: ftp.example.com/folder   (port: host:2121)", "Add to Windows' network locations"),
-        Kind::Dav => ("Example: https://cloud.example.com/remote.php/webdav", "Map as a drive letter in Windows:"),
+        Kind::Smb => (
+            r"Example: \\192.168.1.10\share   or   \\server  (all its shares)",
+            "Map as a drive letter in Windows:",
+        ),
+        Kind::Ftp => (
+            "Example: ftp.example.com/folder   (port: host:2121)",
+            "Add to Windows' network locations",
+        ),
+        Kind::Dav => (
+            "Example: https://cloud.example.com/remote.php/webdav",
+            "Map as a drive letter in Windows:",
+        ),
     };
     set(h, ID_HINT, hint);
     set(h, ID_MOUNT, mount);
     let m = checked(h, ID_MOUNT);
     unsafe {
         EnableWindow(item(h, ID_LETTER), (k != Kind::Ftp && m) as i32);
-        ShowWindow(item(h, ID_LETTER), if k == Kind::Ftp { SW_HIDE } else { SW_SHOW });
+        ShowWindow(
+            item(h, ID_LETTER),
+            if k == Kind::Ftp { SW_HIDE } else { SW_SHOW },
+        );
         EnableWindow(item(h, ID_RECON), (k != Kind::Ftp && m) as i32);
     }
 }
@@ -114,14 +126,21 @@ fn update(h: HWND) {
 /// `\\host\share` from what people type (`host/share`, `smb://host/share`, ...).
 pub fn norm_unc(a: &str) -> String {
     let a = a.trim();
-    let a = a.strip_prefix("smb://").or_else(|| a.strip_prefix("SMB://")).unwrap_or(a);
+    let a = a
+        .strip_prefix("smb://")
+        .or_else(|| a.strip_prefix("SMB://"))
+        .unwrap_or(a);
     let a = a.replace('/', "\\");
     format!(r"\\{}", a.trim_start_matches('\\').trim_end_matches('\\'))
 }
 
 fn norm_ftp(a: &str, user: &str) -> String {
     let a = a.trim();
-    let rest = if a.len() >= 6 && a[..6].eq_ignore_ascii_case("ftp://") { &a[6..] } else { a };
+    let rest = if a.len() >= 6 && a[..6].eq_ignore_ascii_case("ftp://") {
+        &a[6..]
+    } else {
+        a
+    };
     let rest = rest.replace('\\', "/");
     let rest = rest.trim_end_matches('/');
     if user.is_empty() || rest.contains('@') {
@@ -139,9 +158,15 @@ fn dav_unc(url: &str) -> String {
         (false, url.strip_prefix("http://").unwrap_or(url))
     };
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = if ssl { format!("{host}@SSL") } else { host.to_string() };
+    let host = if ssl {
+        format!("{host}@SSL")
+    } else {
+        host.to_string()
+    };
     let path = path.replace('/', "\\");
-    format!(r"\\{host}\DavWWWRoot\{}", path.trim_end_matches('\\')).trim_end_matches('\\').to_string()
+    format!(r"\\{host}\DavWWWRoot\{}", path.trim_end_matches('\\'))
+        .trim_end_matches('\\')
+        .to_string()
 }
 
 /// Does the work; Ok(path to open).
@@ -151,7 +176,11 @@ fn run(j: Job) -> Result<PathBuf, String> {
     }
     match j.kind {
         Kind::Smb | Kind::Dav => {
-            let remote = if j.kind == Kind::Smb { norm_unc(&j.addr) } else { j.addr.clone() };
+            let remote = if j.kind == Kind::Smb {
+                norm_unc(&j.addr)
+            } else {
+                j.addr.clone()
+            };
             let host = net::host_of(&remote);
             if j.mount {
                 if j.kind == Kind::Smb && net::server_of(std::path::Path::new(&remote)).is_some() {
@@ -160,12 +189,20 @@ fn run(j: Job) -> Result<PathBuf, String> {
                 net::connect(&remote, Some(&j.letter), &j.user, &j.pass, j.reconnect)?;
                 return Ok(PathBuf::from(format!("{}\\", j.letter)));
             }
-            let unc = if j.kind == Kind::Dav { dav_unc(&remote) } else { remote.clone() };
+            let unc = if j.kind == Kind::Dav {
+                dav_unc(&remote)
+            } else {
+                remote.clone()
+            };
             if !j.user.is_empty() {
                 // Remember for this host: Windows then logs on by itself, for us and for
                 // every other program (like "Remember my credentials" in Explorer).
                 net::save_cred(&host, true, &j.user, &j.pass);
-                let session = if j.kind == Kind::Smb { format!(r"\\{host}\IPC$") } else { unc.clone() };
+                let session = if j.kind == Kind::Smb {
+                    format!(r"\\{host}\IPC$")
+                } else {
+                    unc.clone()
+                };
                 net::connect(&session, None, &j.user, &j.pass, false)?;
             }
             let p = PathBuf::from(&unc);
@@ -185,7 +222,11 @@ fn run(j: Job) -> Result<PathBuf, String> {
             }
             net::ftp_list(std::path::Path::new(&url))?;
             if j.mount {
-                let name = if j.name.is_empty() { f.host.clone() } else { j.name.clone() };
+                let name = if j.name.is_empty() {
+                    f.host.clone()
+                } else {
+                    j.name.clone()
+                };
                 net::add_windows_location(&name, &url)?;
             }
             add_place(&j.name, &url);
@@ -195,7 +236,13 @@ fn run(j: Job) -> Result<PathBuf, String> {
 }
 
 fn add_place(name: &str, url: &str) {
-    let name = if name.is_empty() { url.trim_start_matches('\\').trim_start_matches("ftp://").to_string() } else { name.to_string() };
+    let name = if name.is_empty() {
+        url.trim_start_matches('\\')
+            .trim_start_matches("ftp://")
+            .to_string()
+    } else {
+        name.to_string()
+    };
     let url = url.to_string();
     prefs::update(|p| {
         if !p.places.iter().any(|x| x.url.eq_ignore_ascii_case(&url)) {
@@ -209,7 +256,9 @@ unsafe fn state<'a>(h: HWND) -> Option<&'a mut Dlg> {
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let Some(d) = state(h) else { return DefWindowProcW(h, m, wp, lp) };
+    let Some(d) = state(h) else {
+        return DefWindowProcW(h, m, wp, lp);
+    };
     match m {
         WM_COMMAND => {
             let (id, code) = ((wp & 0xFFFF) as i32, ((wp >> 16) & 0xFFFF) as u32);
@@ -223,7 +272,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     if sel >= 0 {
                         SendMessageW(lt, CB_GETLBTEXT, sel as usize, b.as_mut_ptr() as isize);
                     }
-                    let letter = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]);
+                    let letter =
+                        String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]);
                     let job = Job {
                         kind: kind(h),
                         addr: text(h, ID_ADDR),
@@ -300,13 +350,47 @@ pub fn show(owner: HWND, addr: Option<&str>) -> Option<PathBuf> {
         let x = or.left + ((or.right - or.left) - w) / 2;
         let y = or.top + ((or.bottom - or.top) - hgt) / 3;
         let title = wide("Connect to a network location");
-        let h = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT, cls.as_ptr(), title.as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, hgt, owner, null_mut(), inst, null());
+        let h = CreateWindowExW(
+            WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT,
+            cls.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            x,
+            y,
+            w,
+            hgt,
+            owner,
+            null_mut(),
+            inst,
+            null(),
+        );
         if h.is_null() {
             return None;
         }
         let face = wide("Segoe UI");
-        let font = CreateFontW(-s(dpi, 12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-        let d = Box::into_raw(Box::new(Dlg { h, font, busy: false, result: None, done: false }));
+        let font = CreateFontW(
+            -s(dpi, 12),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            face.as_ptr(),
+        );
+        let d = Box::into_raw(Box::new(Dlg {
+            h,
+            font,
+            busy: false,
+            result: None,
+            done: false,
+        }));
         SetWindowLongPtrW(h, GWLP_USERDATA, d as isize);
         let mk = |cls: &str, t: &str, style: u32, x: i32, y: i32, cw: i32, ch: i32, id: i32| {
             let c = CreateWindowExW(
@@ -328,8 +412,21 @@ pub fn show(owner: HWND, addr: Option<&str>) -> Option<PathBuf> {
         };
         let label = |t: &str, y: i32| mk("Static", t, 0, 16, y + 3, 90, 20, -1);
         label("Type:", 14);
-        let ty = mk("ComboBox", "", WS_TABSTOP | 3 /* CBS_DROPDOWNLIST */ | WS_VSCROLL, 110, 12, 380, 200, ID_TYPE);
-        for t in ["Windows share (SMB)", "FTP server", "WebDAV folder (http/https)"] {
+        let ty = mk(
+            "ComboBox",
+            "",
+            WS_TABSTOP | 3 /* CBS_DROPDOWNLIST */ | WS_VSCROLL,
+            110,
+            12,
+            380,
+            200,
+            ID_TYPE,
+        );
+        for t in [
+            "Windows share (SMB)",
+            "FTP server",
+            "WebDAV folder (http/https)",
+        ] {
             SendMessageW(ty, CB_ADDSTRING, 0, wide(t).as_ptr() as isize);
         }
         SendMessageW(ty, CB_SETCURSEL, 0, 0);
@@ -341,26 +438,84 @@ pub fn show(owner: HWND, addr: Option<&str>) -> Option<PathBuf> {
         label("User name:", 126);
         mk("Edit", "", WS_TABSTOP | 0x80, 110, 124, 170, 24, ID_USER);
         mk("Static", "Password:", 0, 290, 129, 70, 20, -1);
-        mk("Edit", "", WS_TABSTOP | 0x80 | 0x20 /* ES_PASSWORD */, 360, 124, 130, 24, ID_PASS);
-        let mount = mk("Button", "", WS_TABSTOP | 3 /* BS_AUTOCHECKBOX */, 16, 166, 260, 22, ID_MOUNT);
+        mk(
+            "Edit",
+            "",
+            WS_TABSTOP | 0x80 | 0x20, /* ES_PASSWORD */
+            360,
+            124,
+            130,
+            24,
+            ID_PASS,
+        );
+        let mount = mk(
+            "Button",
+            "",
+            WS_TABSTOP | 3, /* BS_AUTOCHECKBOX */
+            16,
+            166,
+            260,
+            22,
+            ID_MOUNT,
+        );
         let _ = mount;
-        let lt = mk("ComboBox", "", WS_TABSTOP | 3 | WS_VSCROLL, 290, 165, 70, 300, ID_LETTER);
+        let lt = mk(
+            "ComboBox",
+            "",
+            WS_TABSTOP | 3 | WS_VSCROLL,
+            290,
+            165,
+            70,
+            300,
+            ID_LETTER,
+        );
         for l in net::free_letters() {
             SendMessageW(lt, CB_ADDSTRING, 0, wide(&l).as_ptr() as isize);
         }
         SendMessageW(lt, CB_SETCURSEL, 0, 0);
-        let rc = mk("Button", "Reconnect at sign-in", WS_TABSTOP | 3, 36, 192, 260, 22, ID_RECON);
+        let rc = mk(
+            "Button",
+            "Reconnect at sign-in",
+            WS_TABSTOP | 3,
+            36,
+            192,
+            260,
+            22,
+            ID_RECON,
+        );
         SendMessageW(rc, BM_SETCHECK, 1, 0);
-        mk("Static", "Without mounting, the place is listed under Network in Files only.", 0, 16, 222, 480, 20, -1);
+        mk(
+            "Static",
+            "Without mounting, the place is listed under Network in Files only.",
+            0,
+            16,
+            222,
+            480,
+            20,
+            -1,
+        );
         mk("Static", "", 0, 16, 252, 300, 40, ID_STATUS);
-        mk("Button", "Connect", WS_TABSTOP | 1 /* BS_DEFPUSHBUTTON */, 320, 262, 84, 28, ID_OK);
+        mk(
+            "Button",
+            "Connect",
+            WS_TABSTOP | 1, /* BS_DEFPUSHBUTTON */
+            320,
+            262,
+            84,
+            28,
+            ID_OK,
+        );
         mk("Button", "Cancel", WS_TABSTOP, 410, 262, 84, 28, ID_CANCEL);
         if let Some(a) = addr {
             if a.to_lowercase().starts_with("ftp://") {
                 SendMessageW(ty, CB_SETCURSEL, 1, 0);
             }
             set(h, ID_ADDR, a);
-            set(h, ID_STATUS, "This location needs a user name and password.");
+            set(
+                h,
+                ID_STATUS,
+                "This location needs a user name and password.",
+            );
         }
         update(h);
         EnableWindow(owner, 0);

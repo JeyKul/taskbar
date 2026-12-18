@@ -25,16 +25,28 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, HDC};
-use windows_sys::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification};
-use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows_sys::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+};
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
-use windows_sys::Win32::UI::Controls::{ImageList_BeginDrag, ImageList_Destroy, ImageList_DragEnter, ImageList_DragLeave, ImageList_DragMove, ImageList_EndDrag, ImageList_Merge, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, LVITEMW, NMHDR, NMLISTVIEW, NMLVDISPINFOW, NMLVKEYDOWN};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus};
+use windows_sys::Win32::UI::Controls::{
+    ImageList_BeginDrag, ImageList_Destroy, ImageList_DragEnter, ImageList_DragLeave,
+    ImageList_DragMove, ImageList_EndDrag, ImageList_Merge, InitCommonControlsEx,
+    ICC_LISTVIEW_CLASSES, INITCOMMONCONTROLSEX, LVITEMW, NMHDR, NMLISTVIEW, NMLVDISPINFOW,
+    NMLVKEYDOWN,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus,
+};
 use windows_sys::Win32::UI::Shell::{
-    SHEmptyRecycleBinW, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderIDList, SHGetKnownFolderPath, FOLDERID_ComputerFolder,
-    FOLDERID_Desktop, FOLDERID_PublicDesktop, FOLDERID_RecycleBinFolder, SHFILEINFOW, SHGFI_OVERLAYINDEX, SHGFI_PIDL, SHGFI_SYSICONINDEX,
+    FOLDERID_ComputerFolder, FOLDERID_Desktop, FOLDERID_PublicDesktop, FOLDERID_RecycleBinFolder,
+    SHEmptyRecycleBinW, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderIDList,
+    SHGetKnownFolderPath, SHFILEINFOW, SHGFI_OVERLAYINDEX, SHGFI_PIDL, SHGFI_SYSICONINDEX,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -87,7 +99,8 @@ const LVSIL_NORMAL: usize = 0;
 const CLR_NONE: isize = 0xFFFF_FFFF;
 const SHIL_LARGE: i32 = 0;
 const SHIL_EXTRALARGE: i32 = 2;
-const IID_IIMAGELIST: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
+const IID_IIMAGELIST: windows_sys::core::GUID =
+    windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
 const EM_SETSEL: u32 = 0xB1;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -148,11 +161,22 @@ fn known(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 
 /// Explorer's "Desktop icon settings": HideDesktopIcons\NewStartPanel\{clsid} = 0 shows it.
 fn shown(clsid: &str, default: bool) -> bool {
-    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel");
+    let key =
+        wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel");
     let val = wide(clsid);
     let mut d = 0u32;
     let mut size = 4u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut d as *mut _ as _, &mut size) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut d as *mut _ as _,
+            &mut size,
+        )
+    };
     if r == 0 {
         d == 0
     } else {
@@ -168,13 +192,29 @@ fn icon_of(item: &Item) -> (i32, u32) {
         match item.special {
             Special::No => {
                 let w = wide(&item.path.to_string_lossy());
-                SHGetFileInfoW(w.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, flags);
+                SHGetFileInfoW(
+                    w.as_ptr(),
+                    0,
+                    &mut fi,
+                    size_of::<SHFILEINFOW>() as u32,
+                    flags,
+                );
             }
             s => {
-                let id = if s == Special::Computer { &FOLDERID_ComputerFolder } else { &FOLDERID_RecycleBinFolder };
+                let id = if s == Special::Computer {
+                    &FOLDERID_ComputerFolder
+                } else {
+                    &FOLDERID_RecycleBinFolder
+                };
                 let mut pidl = null_mut();
                 if SHGetKnownFolderIDList(id, 0, null_mut(), &mut pidl) >= 0 {
-                    SHGetFileInfoW(pidl as _, 0, &mut fi, size_of::<SHFILEINFOW>() as u32, flags | SHGFI_PIDL);
+                    SHGetFileInfoW(
+                        pidl as _,
+                        0,
+                        &mut fi,
+                        size_of::<SHFILEINFOW>() as u32,
+                        flags | SHGFI_PIDL,
+                    );
                     CoTaskMemFree(pidl as _);
                 }
             }
@@ -186,14 +226,24 @@ fn icon_of(item: &Item) -> (i32, u32) {
 fn list_items(dirs: &[PathBuf]) -> Vec<Item> {
     let mut v = Vec::new();
     if shown("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", false) {
-        v.push(Item { name: "Computer".into(), path: PathBuf::new(), special: Special::Computer });
+        v.push(Item {
+            name: "Computer".into(),
+            path: PathBuf::new(),
+            special: Special::Computer,
+        });
     }
     if shown("{645FF040-5081-101B-9F08-00AA002F954E}", true) {
-        v.push(Item { name: "Recycle Bin".into(), path: PathBuf::new(), special: Special::Recycle });
+        v.push(Item {
+            name: "Recycle Bin".into(),
+            path: PathBuf::new(),
+            special: Special::Recycle,
+        });
     }
     let mut files: Vec<Item> = Vec::new();
     for d in dirs {
-        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        let Ok(rd) = std::fs::read_dir(d) else {
+            continue;
+        };
         for e in rd.flatten() {
             use std::os::windows::fs::MetadataExt;
             let name = e.file_name().to_string_lossy().into_owned();
@@ -202,10 +252,23 @@ fn list_items(dirs: &[PathBuf]) -> Vec<Item> {
                 continue; // hidden / system
             }
             let p = e.path();
-            let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let disp = if ext == "lnk" || ext == "url" { p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name) } else { name };
+            let ext = p
+                .extension()
+                .map(|x| x.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let disp = if ext == "lnk" || ext == "url" {
+                p.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or(name)
+            } else {
+                name
+            };
             if !files.iter().any(|i| i.name.eq_ignore_ascii_case(&disp)) {
-                files.push(Item { name: disp, path: p, special: Special::No });
+                files.push(Item {
+                    name: disp,
+                    path: p,
+                    special: Special::No,
+                });
             }
         }
     }
@@ -223,7 +286,11 @@ fn load_layout() -> HashMap<String, (i32, i32)> {
         .lines()
         .filter_map(|l| {
             let mut it = l.split('\t');
-            let (n, x, y) = (it.next()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+            let (n, x, y) = (
+                it.next()?,
+                it.next()?.parse().ok()?,
+                it.next()?.parse().ok()?,
+            );
             Some((n.to_string(), (x, y)))
         })
         .collect()
@@ -238,22 +305,39 @@ impl St {
     fn work_area(&self) -> RECT {
         let mut r: RECT = unsafe { zeroed() };
         unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut _ as _, 0) };
-        let mut tl = POINT { x: r.left, y: r.top };
-        let mut br = POINT { x: r.right, y: r.bottom };
+        let mut tl = POINT {
+            x: r.left,
+            y: r.top,
+        };
+        let mut br = POINT {
+            x: r.right,
+            y: r.bottom,
+        };
         unsafe {
             ScreenToClient(self.list, &mut tl);
             ScreenToClient(self.list, &mut br);
         }
-        RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }
+        RECT {
+            left: tl.x,
+            top: tl.y,
+            right: br.x,
+            bottom: br.y,
+        }
     }
 
     /// Snap a list-client point to the icon grid of the monitor it is on (nearest
     /// monitor when it is in a gap between screens), fully inside that work area.
     /// `at`: the point that picks the monitor (the cursor when dropping; else the icon's center).
     fn snap(&self, x: i32, y: i32, at: Option<POINT>) -> (i32, i32) {
-        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::Graphics::Gdi::{
+            ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO,
+            MONITOR_DEFAULTTONEAREST,
+        };
         let (sx, sy) = self.spacing();
-        let mut pt = at.unwrap_or(POINT { x: x + sx / 2, y: y + sy / 2 });
+        let mut pt = at.unwrap_or(POINT {
+            x: x + sx / 2,
+            y: y + sy / 2,
+        });
         unsafe { ClientToScreen(self.list, &mut pt) };
         let mut mi: MONITORINFO = unsafe { zeroed() };
         mi.cbSize = size_of::<MONITORINFO>() as u32;
@@ -262,11 +346,22 @@ impl St {
             if GetMonitorInfoW(m, &mut mi) == 0 {
                 return (x, y);
             }
-            let mut tl = POINT { x: mi.rcWork.left, y: mi.rcWork.top };
-            let mut br = POINT { x: mi.rcWork.right, y: mi.rcWork.bottom };
+            let mut tl = POINT {
+                x: mi.rcWork.left,
+                y: mi.rcWork.top,
+            };
+            let mut br = POINT {
+                x: mi.rcWork.right,
+                y: mi.rcWork.bottom,
+            };
             ScreenToClient(self.list, &mut tl);
             ScreenToClient(self.list, &mut br);
-            RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }
+            RECT {
+                left: tl.x,
+                top: tl.y,
+                right: br.x,
+                bottom: br.y,
+            }
         };
         let cols = ((wa.right - wa.left) / sx).max(1);
         let rows = ((wa.bottom - wa.top) / sy).max(1);
@@ -275,7 +370,12 @@ impl St {
             0
         } else {
             let (px, _) = self.item_pos(0);
-            let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 }; // LVIR_BOUNDS
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            }; // LVIR_BOUNDS
             send(self.list, 0x100E, 0, &mut rc as *mut _ as isize); // LVM_GETITEMRECT
             (px - rc.left).clamp(0, sx / 2)
         };
@@ -302,7 +402,10 @@ impl St {
         let _ = std::fs::create_dir_all(common::data_dir());
         let mut v: Vec<_> = self.pos.iter().collect();
         v.sort();
-        let s: String = v.iter().map(|(n, (x, y))| format!("{n}\t{x}\t{y}\n")).collect();
+        let s: String = v
+            .iter()
+            .map(|(n, (x, y))| format!("{n}\t{x}\t{y}\n"))
+            .collect();
         let _ = std::fs::write(layout_file(), s);
     }
 
@@ -318,11 +421,23 @@ impl St {
         let wa = self.work_area();
         let rows = ((wa.bottom - wa.top) / sy).max(1);
         let cell = |x: i32, y: i32| ((x - wa.left) / sx, (y - wa.top) / sy);
-        let mut used: Vec<(i32, i32)> = if self.auto { Vec::new() } else { self.items.iter().filter_map(|it| self.pos.get(&it.name)).map(|&(x, y)| cell(x, y)).collect() };
+        let mut used: Vec<(i32, i32)> = if self.auto {
+            Vec::new()
+        } else {
+            self.items
+                .iter()
+                .filter_map(|it| self.pos.get(&it.name))
+                .map(|&(x, y)| cell(x, y))
+                .collect()
+        };
         let mut next = 0i32;
         for (i, it) in self.items.iter().enumerate() {
             let (icon, overlay) = icon_of(it);
-            let label = if self.names && !self.nonames.contains(&it.name) { it.name.as_str() } else { "" };
+            let label = if self.names && !self.nonames.contains(&it.name) {
+                it.name.as_str()
+            } else {
+                ""
+            };
             let text = wide(label);
             let mut lv: LVITEMW = unsafe { zeroed() };
             lv.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM | LVIF_STATE;
@@ -372,7 +487,11 @@ impl St {
     }
 
     fn sel_paths(&self) -> Vec<PathBuf> {
-        self.selected().into_iter().filter(|&i| self.items[i].special == Special::No).map(|i| self.items[i].path.clone()).collect()
+        self.selected()
+            .into_iter()
+            .filter(|&i| self.items[i].special == Special::No)
+            .map(|i| self.items[i].path.clone())
+            .collect()
     }
 
     fn desktop_dir(&self) -> PathBuf {
@@ -381,7 +500,17 @@ impl St {
 
     fn set_icons(&mut self) {
         let mut p = null_mut();
-        unsafe { SHGetImageList(if self.small { SHIL_LARGE } else { SHIL_EXTRALARGE }, &IID_IIMAGELIST, &mut p) };
+        unsafe {
+            SHGetImageList(
+                if self.small {
+                    SHIL_LARGE
+                } else {
+                    SHIL_EXTRALARGE
+                },
+                &IID_IIMAGELIST,
+                &mut p,
+            )
+        };
         send(self.list, LVM_SETIMAGELIST, LVSIL_NORMAL, p as isize);
     }
 }
@@ -408,7 +537,12 @@ fn popup(h: HWND, items: &[(usize, &str, bool)], x: i32, y: i32) -> usize {
             if id == 0 {
                 AppendMenuW(m, MF_SEPARATOR, 0, null());
             } else {
-                AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, wide(t).as_ptr());
+                AppendMenuW(
+                    m,
+                    MF_STRING | if checked { MF_CHECKED } else { 0 },
+                    id,
+                    wide(t).as_ptr(),
+                );
             }
         }
         common::menuicon::apply(m);
@@ -424,7 +558,9 @@ fn exec(t: &str) {
 }
 
 fn background_menu(h: HWND, x: i32, y: i32) {
-    let Some((small, auto, names, list)) = with(|s| (s.small, s.auto, s.names, s.list)) else { return };
+    let Some((small, auto, names, list)) = with(|s| (s.small, s.auto, s.names, s.list)) else {
+        return;
+    };
     let mut items: Vec<(usize, &str, bool)> = vec![
         (1, "Medium icons", !small),
         (2, "Small icons", small),
@@ -437,7 +573,12 @@ fn background_menu(h: HWND, x: i32, y: i32) {
     if ops::can_paste() {
         items.push((6, "Paste", false));
     }
-    items.extend([(7, "New folder", false), (0, "", false), (8, "Screen resolution", false), (9, "Personalize", false)]);
+    items.extend([
+        (7, "New folder", false),
+        (0, "", false),
+        (8, "Screen resolution", false),
+        (9, "Personalize", false),
+    ]);
     match popup(h, &items, x, y) {
         c @ (1 | 2) => {
             with(|s| {
@@ -451,7 +592,11 @@ fn background_menu(h: HWND, x: i32, y: i32) {
             with(|s| {
                 s.auto = !s.auto;
                 let st = unsafe { GetWindowLongW(s.list, GWL_STYLE) } as u32;
-                let st = if s.auto { st | LVS_AUTOARRANGE } else { st & !LVS_AUTOARRANGE };
+                let st = if s.auto {
+                    st | LVS_AUTOARRANGE
+                } else {
+                    st & !LVS_AUTOARRANGE
+                };
                 unsafe { SetWindowLongW(s.list, GWL_STYLE, st as i32) };
                 s.reload();
                 s.save_layout();
@@ -469,12 +614,16 @@ fn background_menu(h: HWND, x: i32, y: i32) {
             with(|s| s.reload());
         }
         6 => {
-            if let (Some((paths, cut)), Some(d)) = (ops::get_clipboard(h), with(|s| s.desktop_dir())) {
+            if let (Some((paths, cut)), Some(d)) =
+                (ops::get_clipboard(h), with(|s| s.desktop_dir()))
+            {
                 ops::transfer(&paths, &d, cut);
             }
         }
         7 => {
-            let Some(dir) = with(|s| s.desktop_dir()) else { return };
+            let Some(dir) = with(|s| s.desktop_dir()) else {
+                return;
+            };
             if let Some(name) = ops::new_folder(&dir) {
                 let mut p = POINT { x, y };
                 unsafe { ScreenToClient(list, &mut p) };
@@ -493,7 +642,9 @@ fn background_menu(h: HWND, x: i32, y: i32) {
 fn item_menu(h: HWND, x: i32, y: i32) {
     let Some((sel, first, paths, list, hidden)) = with(|s| {
         let sel = s.selected();
-        let first = sel.first().map(|&i| (s.items[i].special, s.items[i].path.clone()));
+        let first = sel
+            .first()
+            .map(|&i| (s.items[i].special, s.items[i].path.clone()));
         // Name toggle state of the selection: hidden if all selected names are hidden.
         let hidden = !sel.is_empty() && sel.iter().all(|&i| s.nonames.contains(&s.items[i].name));
         (sel, first, s.sel_paths(), s.list, hidden)
@@ -533,7 +684,9 @@ fn item_menu(h: HWND, x: i32, y: i32) {
         ctx::Action::Cut => ops::set_clipboard(h, &paths, true),
         ctx::Action::Copy => ops::set_clipboard(h, &paths, false),
         ctx::Action::Paste => {
-            if let (Some((src, cut)), true) = (ops::get_clipboard(h), paths.len() == 1 && paths[0].is_dir()) {
+            if let (Some((src, cut)), true) =
+                (ops::get_clipboard(h), paths.len() == 1 && paths[0].is_dir())
+            {
                 ops::transfer(&src, &paths[0], cut);
             }
         }
@@ -564,7 +717,13 @@ fn toggle_names(sel: &[usize], show: bool) {
 fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
     match nm.code as i32 {
         LVN_ITEMACTIVATE => {
-            let v: Vec<(Special, PathBuf)> = with(|s| s.selected().into_iter().map(|i| (s.items[i].special, s.items[i].path.clone())).collect()).unwrap_or_default();
+            let v: Vec<(Special, PathBuf)> = with(|s| {
+                s.selected()
+                    .into_iter()
+                    .map(|i| (s.items[i].special, s.items[i].path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
             for (sp, p) in v {
                 open_item(sp, &p, h);
             }
@@ -580,7 +739,8 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
                 unsafe { ScreenToClient(s.list, &mut c) };
                 ht[0] = c.x;
                 ht[1] = c.y;
-                send(s.list, LVM_HITTEST, 0, ht.as_mut_ptr() as isize) >= 0 && !s.selected().is_empty()
+                send(s.list, LVM_HITTEST, 0, ht.as_mut_ptr() as isize) >= 0
+                    && !s.selected().is_empty()
             })
             .unwrap_or(false);
             if on_item {
@@ -597,7 +757,13 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
             with(|s| {
                 let v = s.selected().into_iter().map(|i| {
                     let (x, y) = s.item_pos(i);
-                    (i, POINT { x: x - start.x, y: y - start.y })
+                    (
+                        i,
+                        POINT {
+                            x: x - start.x,
+                            y: y - start.y,
+                        },
+                    )
                 });
                 s.moving = Some((v.collect(), start));
                 s.drag_img = drag_image(s);
@@ -612,7 +778,10 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
             let kd = unsafe { &*(lp as *const NMLVKEYDOWN) };
             let ctrl = unsafe { GetKeyState(0x11) } < 0;
             let shift = unsafe { GetKeyState(0x10) } < 0;
-            let Some((paths, list, dir)) = with(|s| (s.sel_paths(), s.list, s.desktop_dir())) else { return Some(0) };
+            let Some((paths, list, dir)) = with(|s| (s.sel_paths(), s.list, s.desktop_dir()))
+            else {
+                return Some(0);
+            };
             match (kd.wVKey, ctrl) {
                 (0x2E, _) => ops::delete(h, &paths, shift),
                 (0x71, _) => {
@@ -644,7 +813,15 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
         LVN_BEGINLABELEDITW => {
             let di = unsafe { &*(lp as *const NMLVDISPINFOW) };
             let Some((special, path, list, name, hidden)) = with(|s| {
-                s.items.get(di.item.iItem as usize).map(|it| (it.special, it.path.clone(), s.list, it.name.clone(), !s.names || s.nonames.contains(&it.name)))
+                s.items.get(di.item.iItem as usize).map(|it| {
+                    (
+                        it.special,
+                        it.path.clone(),
+                        s.list,
+                        it.name.clone(),
+                        !s.names || s.nonames.contains(&it.name),
+                    )
+                })
             })
             .flatten() else {
                 return Some(1);
@@ -659,7 +836,9 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
                 unsafe { SetWindowTextW(ed, w.as_ptr()) };
             }
             // Select the name without the extension, like Explorer.
-            let shown_ext = !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"));
+            let shown_ext = !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"));
             if !path.is_dir() && shown_ext {
                 if let Some(stem) = path.file_stem() {
                     let n = stem.to_string_lossy().encode_utf16().count();
@@ -674,19 +853,32 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
             if di.item.pszText.is_null() {
                 return Some(0);
             }
-            let n = (0..).take_while(|&i| unsafe { *di.item.pszText.add(i) } != 0).count();
-            let mut new = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(di.item.pszText, n) });
+            let n = (0..)
+                .take_while(|&i| unsafe { *di.item.pszText.add(i) } != 0)
+                .count();
+            let mut new =
+                String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(di.item.pszText, n) });
             let idx = di.item.iItem as usize;
-            let Some((from, old, at)) = with(|s| s.items.get(idx).map(|it| (it.path.clone(), it.name.clone(), s.item_pos(idx)))).flatten() else {
+            let Some((from, old, at)) = with(|s| {
+                s.items
+                    .get(idx)
+                    .map(|it| (it.path.clone(), it.name.clone(), s.item_pos(idx)))
+            })
+            .flatten() else {
                 return Some(0);
             };
             // Shortcuts show without .lnk: keep the extension on rename.
-            if let Some(e) = from.extension().filter(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")) {
+            if let Some(e) = from
+                .extension()
+                .filter(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"))
+            {
                 new = format!("{new}.{}", e.to_string_lossy());
             }
             match ops::rename(&from, &new) {
                 Ok(to) => {
-                    let shown_name = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")) {
+                    let shown_name = if to.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url")
+                    }) {
                         to.file_stem()
                     } else {
                         to.file_name()
@@ -725,7 +917,9 @@ fn notify(h: HWND, nm: &NMHDR, lp: LPARAM) -> Option<LRESULT> {
 /// End of an icon move: every moved item goes to cursor + its offset, snapped to the grid.
 fn finish_move(x: i32, y: i32) {
     with(|s| {
-        let Some((items, start)) = s.moving.take() else { return };
+        let Some((items, start)) = s.moving.take() else {
+            return;
+        };
         if (x - start.x).abs() < 3 && (y - start.y).abs() < 3 {
             return;
         }
@@ -763,7 +957,10 @@ unsafe extern "system" fn view_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             with(|s| s.moving = None);
         }
         WM_MOUSEMOVE if with(|s| s.drag_img != 0) == Some(true) => {
-            ImageList_DragMove((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+            ImageList_DragMove(
+                (lp & 0xFFFF) as i16 as i32,
+                ((lp >> 16) & 0xFFFF) as i16 as i32,
+            );
             return 0;
         }
         // Files dropped from Explorer/Files onto the desktop.
@@ -775,15 +972,22 @@ unsafe extern "system" fn view_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             for i in 0..n {
                 let len = DragQueryFileW(hd, i, null_mut(), 0) as usize;
                 let mut b = vec![0u16; len + 1];
-                if len > 0 && DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32) as usize == len {
-                    srcs.push(std::path::PathBuf::from(String::from_utf16_lossy(&b[..len])));
+                if len > 0 && DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32) as usize == len
+                {
+                    srcs.push(std::path::PathBuf::from(String::from_utf16_lossy(
+                        &b[..len],
+                    )));
                 }
             }
             DragFinish(hd);
             if let Some(dir) = with(|s| s.desktop_dir()) {
                 srcs.retain(|p| p.parent() != Some(dir.as_path()));
                 if !srcs.is_empty() {
-                    let root = |p: &std::path::Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+                    let root = |p: &std::path::Path| {
+                        p.components()
+                            .next()
+                            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                    };
                     let (ctrl, shift) = (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0);
                     let mv = shift || (!ctrl && root(&srcs[0]) == root(&dir));
                     ops::transfer(&srcs, &dir, mv);
@@ -875,8 +1079,14 @@ unsafe extern "system" fn progman_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
 /// Cover the whole virtual screen.
 fn fit(progman: HWND) {
     unsafe {
-        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-        let (w, hh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        let (x, y) = (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        );
+        let (w, hh) = (
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        );
         SetWindowPos(progman, HWND_BOTTOM, x, y, w, hh, SWP_NOACTIVATE);
         let view = GetWindow(progman, GW_CHILD);
         if !view.is_null() {
@@ -949,7 +1159,9 @@ fn set_shell_window(h: HWND) {
 fn ipc(progman: usize) {
     std::thread::spawn(move || loop {
         let p = common::child::connect_retry(Role::Desktop);
-        let _ = p.send(&Msg::Event { name: "desktop.ready".into() });
+        let _ = p.send(&Msg::Event {
+            name: "desktop.ready".into(),
+        });
         loop {
             match p.recv() {
                 Ok(Some(Msg::Shutdown)) => {
@@ -980,20 +1192,59 @@ fn main() {
         std::process::exit(common::child::EXIT_DUP);
     };
     unsafe {
-        CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
-        let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES };
+        CoInitializeEx(
+            null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _,
+        );
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES,
+        };
         InitCommonControlsEx(&icc);
         register("Progman", Some(progman_proc));
         register("SHELLDLL_DefView", Some(view_proc));
         let inst = GetModuleHandleW(null());
-        let progman = CreateWindowExW(WS_EX_TOOLWINDOW, wide("Progman").as_ptr(), wide("Program Manager").as_ptr(), WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
-        let view = CreateWindowExW(0, wide("SHELLDLL_DefView").as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0, progman, null_mut(), inst, null());
+        let progman = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            wide("Progman").as_ptr(),
+            wide("Program Manager").as_ptr(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
+        let view = CreateWindowExW(
+            0,
+            wide("SHELLDLL_DefView").as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+            0,
+            0,
+            0,
+            0,
+            progman,
+            null_mut(),
+            inst,
+            null(),
+        );
         windows_sys::Win32::UI::Shell::DragAcceptFiles(view, 1);
         let list = CreateWindowExW(
             0,
             wide("SysListView32").as_ptr(),
             wide("FolderView").as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_ICON | LVS_EDITLABELS | LVS_ALIGNLEFT | LVS_SHAREIMAGELISTS | LVS_NOSCROLL,
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | LVS_ICON
+                | LVS_EDITLABELS
+                | LVS_ALIGNLEFT
+                | LVS_SHAREIMAGELISTS
+                | LVS_NOSCROLL,
             0,
             0,
             0,
@@ -1003,17 +1254,30 @@ fn main() {
             inst,
             null(),
         );
-        send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_DOUBLEBUFFER | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT) as isize);
+        send(
+            list,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            0,
+            (LVS_EX_DOUBLEBUFFER | LVS_EX_TRANSPARENTBKGND | LVS_EX_TRANSPARENTSHADOWTEXT) as isize,
+        );
         // Explorer's desktop font: the icon title font, smoothed (ClearType).
         let mut lf: windows_sys::Win32::Graphics::Gdi::LOGFONTW = zeroed();
-        SystemParametersInfoW(SPI_GETICONTITLELOGFONT, size_of::<windows_sys::Win32::Graphics::Gdi::LOGFONTW>() as u32, &mut lf as *mut _ as _, 0);
+        SystemParametersInfoW(
+            SPI_GETICONTITLELOGFONT,
+            size_of::<windows_sys::Win32::Graphics::Gdi::LOGFONTW>() as u32,
+            &mut lf as *mut _ as _,
+            0,
+        );
         lf.lfQuality = 5; // CLEARTYPE_QUALITY
         let font = windows_sys::Win32::Graphics::Gdi::CreateFontIndirectW(&lf);
         send(list, WM_SETFONT, font as usize, 1);
         send(list, LVM_SETBKCOLOR, 0, CLR_NONE);
         send(list, LVM_SETTEXTBKCOLOR, 0, CLR_NONE);
         send(list, LVM_SETTEXTCOLOR, 0, 0x00FF_FFFF);
-        let dirs: Vec<PathBuf> = [known(&FOLDERID_Desktop), known(&FOLDERID_PublicDesktop)].into_iter().flatten().collect();
+        let dirs: Vec<PathBuf> = [known(&FOLDERID_Desktop), known(&FOLDERID_PublicDesktop)]
+            .into_iter()
+            .flatten()
+            .collect();
         let cfg = Settings::load();
         ST.with(|c| {
             *c.borrow_mut() = Some(St {
@@ -1045,7 +1309,11 @@ fn main() {
         ipc(progman as usize);
         slog!("desktop up, {} items", with(|s| s.items.len()).unwrap_or(0));
         // Startup touched a lot (shell icon code, GDI+): give those pages back.
-        windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(windows_sys::Win32::System::Threading::GetCurrentProcess(), usize::MAX, usize::MAX);
+        windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+        );
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -1068,8 +1336,16 @@ impl Settings {
     }
 
     fn load() -> Settings {
-        let mut s = Settings { small: false, auto: false, names: true, nonames: Default::default() };
-        for l in std::fs::read_to_string(Self::file()).unwrap_or_default().lines() {
+        let mut s = Settings {
+            small: false,
+            auto: false,
+            names: true,
+            nonames: Default::default(),
+        };
+        for l in std::fs::read_to_string(Self::file())
+            .unwrap_or_default()
+            .lines()
+        {
             match l.split_once('=') {
                 Some(("small", v)) => s.small = v == "1",
                 Some(("auto", v)) => s.auto = v == "1",
@@ -1087,7 +1363,12 @@ impl Settings {
 impl St {
     fn save_settings(&self) {
         let b = |v: bool| if v { "1" } else { "0" };
-        let mut out = format!("small={}\nauto={}\nnames={}\n", b(self.small), b(self.auto), b(self.names));
+        let mut out = format!(
+            "small={}\nauto={}\nnames={}\n",
+            b(self.small),
+            b(self.auto),
+            b(self.names)
+        );
         let mut v: Vec<_> = self.nonames.iter().collect();
         v.sort();
         for n in v {
@@ -1103,7 +1384,9 @@ const LVM_CREATEDRAGIMAGE: u32 = 0x1021;
 /// Image of the selected icons (up to 16) for the move, as Explorer shows it under
 /// the cursor. Started with the hotspot at the cursor's offset into it.
 fn drag_image(s: &St) -> isize {
-    let Some((items, start)) = &s.moving else { return 0 };
+    let Some((items, start)) = &s.moving else {
+        return 0;
+    };
     let mut base: (isize, POINT) = (0, POINT { x: 0, y: 0 });
     for &(i, _) in items.iter().take(16) {
         let mut p = POINT { x: 0, y: 0 };
@@ -1121,7 +1404,13 @@ fn drag_image(s: &St) -> isize {
         unsafe { ImageList_Destroy(img as _) };
         if merged != 0 {
             unsafe { ImageList_Destroy(base.0 as _) };
-            base = (merged, POINT { x: base.1.x.min(p.x), y: base.1.y.min(p.y) });
+            base = (
+                merged,
+                POINT {
+                    x: base.1.x.min(p.x),
+                    y: base.1.y.min(p.y),
+                },
+            );
         }
     }
     if base.0 != 0 {

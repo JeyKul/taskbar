@@ -14,13 +14,30 @@ pub fn path() -> std::path::PathBuf {
 
 pub fn val(k: &str) -> Option<u32> {
     let s = std::fs::read_to_string(path()).unwrap_or_default();
-    s.lines().find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().parse::<u32>().ok())
+    s.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix(k)?
+            .strip_prefix('=')?
+            .trim()
+            .parse::<u32>()
+            .ok()
+    })
 }
 
 /// A text value (`key=text`), trimmed; empty when missing.
 pub fn text(k: &str) -> String {
     let s = std::fs::read_to_string(path()).unwrap_or_default();
-    s.lines().find_map(|l| Some(l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().to_string())).unwrap_or_default()
+    s.lines()
+        .find_map(|l| {
+            Some(
+                l.trim()
+                    .strip_prefix(k)?
+                    .strip_prefix('=')?
+                    .trim()
+                    .to_string(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 /// Shader backdrop (prototype): "" = off (DWM glass), "aero" / "liquid" built in, or the
@@ -46,7 +63,13 @@ pub fn opacity() -> u32 {
 
 /// Windows' own app mode.
 pub fn system_dark() -> bool {
-    reg::dw(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").unwrap_or(1) == 0
+    reg::dw(
+        HKCU,
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    )
+    .unwrap_or(1)
+        == 0
 }
 
 /// Our apps' mode: the override from look.ini, else Windows'.
@@ -60,7 +83,12 @@ pub fn dark() -> bool {
 
 /// Windows 11 accent shade: darker on light backgrounds, lighter on dark (COLORREF).
 pub fn accent(dark: bool) -> Option<u32> {
-    let p = reg::bin(HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent", "AccentPalette").filter(|p| p.len() >= 32)?;
+    let p = reg::bin(
+        HKCU,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+        "AccentPalette",
+    )
+    .filter(|p| p.len() >= 32)?;
     let i = if dark { 1 } else { 4 } * 4;
     Some(p[i] as u32 | (p[i + 1] as u32) << 8 | (p[i + 2] as u32) << 16)
 }
@@ -78,7 +106,11 @@ pub fn inactive_solid() -> bool {
 /// Set one key, keeping the others.
 pub fn set(key: &str, v: u32) {
     let s = std::fs::read_to_string(path()).unwrap_or_default();
-    let mut out: Vec<String> = s.lines().filter(|l| !l.trim().is_empty() && l.split('=').next().map(str::trim) != Some(key)).map(String::from).collect();
+    let mut out: Vec<String> = s
+        .lines()
+        .filter(|l| !l.trim().is_empty() && l.split('=').next().map(str::trim) != Some(key))
+        .map(String::from)
+        .collect();
     out.push(format!("{key}={v}"));
     let _ = std::fs::create_dir_all(crate::data_dir());
     let _ = std::fs::write(path(), out.join("\r\n") + "\r\n");
@@ -104,12 +136,21 @@ struct CompositionData {
 pub fn glass(h: windows_sys::Win32::Foundation::HWND, on: bool, dark: bool) {
     use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     unsafe {
-        let m = windows_sys::Win32::UI::Controls::MARGINS { cxLeftWidth: if on { -1 } else { 0 }, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
+        let m = windows_sys::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: if on { -1 } else { 0 },
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
+        };
         DwmExtendFrameIntoClientArea(h, &m);
         // Windows 11 22H2+: the system acrylic backdrop. Current builds ignore the accent
         // blur below and paint the flat frame colour instead (accent colour when "show
         // accent colour on title bars" is on), so it is only the fallback for older Windows.
-        let kind: i32 = if on { 3 /* DWMSBT_TRANSIENTWINDOW */ } else { 0 };
+        let kind: i32 = if on {
+            3 /* DWMSBT_TRANSIENTWINDOW */
+        } else {
+            0
+        };
         let system = DwmSetWindowAttribute(h, 38, &kind as *const i32 as _, 4) == 0;
         if system && on {
             set_accent(h, false, dark);
@@ -127,13 +168,34 @@ fn set_accent(h: windows_sys::Win32::Foundation::HWND, on: bool, dark: bool) {
         if u.is_null() {
             return;
         }
-        let Some(f) = GetProcAddress(u, b"SetWindowCompositionAttribute\0".as_ptr()) else { return };
-        let set: unsafe extern "system" fn(windows_sys::Win32::Foundation::HWND, *mut CompositionData) -> i32 = std::mem::transmute(f);
+        let Some(f) = GetProcAddress(u, b"SetWindowCompositionAttribute\0".as_ptr()) else {
+            return;
+        };
+        let set: unsafe extern "system" fn(
+            windows_sys::Win32::Foundation::HWND,
+            *mut CompositionData,
+        ) -> i32 = std::mem::transmute(f);
         // Tint alpha 1: almost clear; the app paints the real tint (alpha 0 disables the blur).
-        let mut a = AccentPolicy { state: if on { 3 /* ACCENT_ENABLE_BLURBEHIND */ } else { 0 }, flags: 2, color: if dark { 0x0120_2020 } else { 0x01F3_F3F3 }, anim: 0 };
-        let mut d = CompositionData { attr: 19 /* WCA_ACCENT_POLICY */, data: &mut a as *mut _ as _, size: size_of::<AccentPolicy>() };
+        let mut a = AccentPolicy {
+            state: if on {
+                3 /* ACCENT_ENABLE_BLURBEHIND */
+            } else {
+                0
+            },
+            flags: 2,
+            color: if dark { 0x0120_2020 } else { 0x01F3_F3F3 },
+            anim: 0,
+        };
+        let mut d = CompositionData {
+            attr: 19, /* WCA_ACCENT_POLICY */
+            data: &mut a as *mut _ as _,
+            size: size_of::<AccentPolicy>(),
+        };
         if set(h, &mut d) == 0 {
-            crate::log::write(format_args!("accent policy failed: {}", windows_sys::Win32::Foundation::GetLastError()));
+            crate::log::write(format_args!(
+                "accent policy failed: {}",
+                windows_sys::Win32::Foundation::GetLastError()
+            ));
         }
     }
 }
@@ -152,8 +214,28 @@ pub fn fade_step(cur: f32, target: f32) -> f32 {
 /// Composite helpers for two-pass glass: a colour at opacity a over the pass backdrop
 /// (behind = 0 or 255), then faded toward the solid colour by fade.
 pub fn over(c: u32, a: f32, behind: f32) -> u32 {
-    let one = |s: u32| ((((c >> s) & 0xFF) as f32 * a + behind * (1.0 - a)).round().clamp(0.0, 255.0) as u32) << s;
+    let one = |s: u32| {
+        ((((c >> s) & 0xFF) as f32 * a + behind * (1.0 - a))
+            .round()
+            .clamp(0.0, 255.0) as u32)
+            << s
+    };
     one(0) | one(8) | one(16)
+}
+
+/// Two-pass glass: `black` was painted over black, `white` over white. Per pixel,
+/// alpha = 1 - (white - black); the over-black colour is already premultiplied.
+pub fn extract_alpha(black: &mut [u32], white: &[u32]) {
+    for (b, &wt) in black.iter_mut().zip(white) {
+        let ch = |v: u32, s: u32| ((v >> s) & 0xFF) as i32;
+        let d = (0..3)
+            .map(|k| (ch(wt, k * 8) - ch(*b, k * 8)).clamp(0, 255))
+            .sum::<i32>()
+            / 3;
+        let al = (255 - d) as u32;
+        let c = |s: u32| (ch(*b, s) as u32).min(al) << s;
+        *b = al << 24 | c(0) | c(8) | c(16);
+    }
 }
 
 pub fn lerp(a: u32, b: u32, t: f32) -> u32 {
@@ -176,11 +258,21 @@ pub fn scale_alpha(a: f32, opacity: u32) -> f32 {
 
 /// Tell our other apps (and windows) that the look changed.
 pub fn notify() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
     let s = wide(CHANGED);
     unsafe {
         let mut r = 0;
-        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, s.as_ptr() as isize, SMTO_ABORTIFHUNG, 500, &mut r);
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            s.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            500,
+            &mut r,
+        );
     }
 }
 
@@ -204,7 +296,11 @@ pub fn menus(dark: bool) {
         }
         if let Some(f) = GetProcAddress(m, 135 as *const u8) {
             let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-            set(if dark { 2 /* ForceDark */ } else { 3 /* ForceLight */ });
+            set(if dark {
+                2 /* ForceDark */
+            } else {
+                3 /* ForceLight */
+            });
         }
         if let Some(f) = GetProcAddress(m, 136 as *const u8) {
             let flush: unsafe extern "system" fn() = std::mem::transmute(f);

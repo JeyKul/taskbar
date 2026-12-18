@@ -17,7 +17,11 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { all_displays: true, all_windows: false, pins_everywhere: false }
+        Opts {
+            all_displays: true,
+            all_windows: false,
+            pins_everywhere: false,
+        }
     }
 }
 
@@ -28,7 +32,9 @@ fn file() -> std::path::PathBuf {
 pub fn parse(s: &str) -> Opts {
     let mut o = Opts::default();
     for line in s.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let on = v.trim() == "1";
         match k.trim() {
             "all_displays" => o.all_displays = on,
@@ -41,12 +47,19 @@ pub fn parse(s: &str) -> Opts {
 }
 
 pub fn load() -> Opts {
-    std::fs::read_to_string(file()).map(|s| parse(&s)).unwrap_or_default()
+    std::fs::read_to_string(file())
+        .map(|s| parse(&s))
+        .unwrap_or_default()
 }
 
 pub fn save(o: &Opts) -> bool {
     let b = |v: bool| if v { 1 } else { 0 };
-    let s = format!("all_displays={}\nall_windows={}\npins_everywhere={}\n", b(o.all_displays), b(o.all_windows), b(o.pins_everywhere));
+    let s = format!(
+        "all_displays={}\nall_windows={}\npins_everywhere={}\n",
+        b(o.all_displays),
+        b(o.all_windows),
+        b(o.pins_everywhere)
+    );
     let _ = std::fs::create_dir_all(crate::data_dir());
     std::fs::write(file(), s).is_ok()
 }
@@ -59,6 +72,13 @@ mod tests {
     fn round_trip_and_defaults() {
         assert_eq!(parse(""), Opts::default());
         let o = parse("all_displays=0\nall_windows=1\npins_everywhere=1\njunk\n");
-        assert_eq!(o, Opts { all_displays: false, all_windows: true, pins_everywhere: true });
+        assert_eq!(
+            o,
+            Opts {
+                all_displays: false,
+                all_windows: true,
+                pins_everywhere: true
+            }
+        );
     }
 }

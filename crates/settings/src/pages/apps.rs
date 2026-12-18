@@ -4,7 +4,9 @@ use super::{exec, msg, Act, Go, Page};
 use crate::ui::*;
 use common::reg;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER as HKCU, HKEY_LOCAL_MACHINE as HKLM};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER as HKCU, HKEY_LOCAL_MACHINE as HKLM,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO};
 
 // ---------------------------------------------------------------- Installed apps
@@ -24,7 +26,10 @@ pub struct Installed {
 
 const UNINSTALL: [(HKEY, &str); 3] = [
     (HKLM, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
-    (HKLM, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    (
+        HKLM,
+        r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ),
     (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
 ];
 
@@ -35,7 +40,11 @@ fn load_apps() -> Vec<App> {
             let k = format!(r"{base}\{sk}");
             let name = reg::sz(root, &k, "DisplayName");
             let uninstall = reg::sz(root, &k, "UninstallString");
-            if name.is_empty() || uninstall.is_empty() || reg::dw(root, &k, "SystemComponent") == Some(1) || !reg::sz(root, &k, "ParentKeyName").is_empty() {
+            if name.is_empty()
+                || uninstall.is_empty()
+                || reg::dw(root, &k, "SystemComponent") == Some(1)
+                || !reg::sz(root, &k, "ParentKeyName").is_empty()
+            {
                 continue;
             }
             let rt = reg::sz(root, &k, "ReleaseType");
@@ -86,7 +95,10 @@ pub fn split_cmd(c: &str) -> (String, String) {
 
 impl Installed {
     pub fn new() -> Self {
-        let mut s = Installed { apps: load_apps(), by_size: false };
+        let mut s = Installed {
+            apps: load_apps(),
+            by_size: false,
+        };
         s.sort();
         s
     }
@@ -102,13 +114,36 @@ impl Installed {
 impl Page for Installed {
     fn rows(&mut self) -> Vec<Row> {
         let mut r = vec![
-            card(1, '\u{E8CB}', "Sort by", format!("{} apps", self.apps.len()), Ctl::Choice(vec!["Name".into(), "Size".into()], self.by_size as usize)),
-            card(2, '\u{E713}', "Store apps and optional features", "Opens Windows Settings", Ctl::Ext),
+            card(
+                1,
+                '\u{E8CB}',
+                "Sort by",
+                format!("{} apps", self.apps.len()),
+                Ctl::Choice(vec!["Name".into(), "Size".into()], self.by_size as usize),
+            ),
+            card(
+                2,
+                '\u{E713}',
+                "Store apps and optional features",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
             head("Apps"),
         ];
         for (i, a) in self.apps.iter().enumerate() {
-            let sub = [a.publisher.as_str(), a.version.as_str(), &size(a.size_kb)].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  \u{00B7}  ");
-            r.push(card(100 + i as u32, '\u{E71D}', a.name.clone(), sub, Ctl::Button("Uninstall".into())));
+            let sub = [a.publisher.as_str(), a.version.as_str(), &size(a.size_kb)]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("  \u{00B7}  ");
+            r.push(card(
+                100 + i as u32,
+                '\u{E71D}',
+                a.name.clone(),
+                sub,
+                Ctl::Button("Uninstall".into()),
+            ));
         }
         r
     }
@@ -125,8 +160,18 @@ impl Page for Installed {
                 Go::None
             }
             (k, Act::Click) if k >= 100 => {
-                let Some(app) = self.apps.get((k - 100) as usize) else { return Go::None };
-                if msg(h, &format!("Uninstall \"{}\"?\n\nIts own uninstaller opens next.", app.name), MB_YESNO | MB_ICONQUESTION) == IDYES {
+                let Some(app) = self.apps.get((k - 100) as usize) else {
+                    return Go::None;
+                };
+                if msg(
+                    h,
+                    &format!(
+                        "Uninstall \"{}\"?\n\nIts own uninstaller opens next.",
+                        app.name
+                    ),
+                    MB_YESNO | MB_ICONQUESTION,
+                ) == IDYES
+                {
                     let (f, args) = split_cmd(&app.uninstall);
                     if !common::shell::exec(&f, &args, Some("open"), None) {
                         msg(h, "Could not start the uninstaller.", 0x30);
@@ -193,25 +238,44 @@ fn set_enabled(e: &Entry, on: bool) -> bool {
 
 fn load_startup() -> Vec<Entry> {
     let mut out = Vec::new();
-    for (root, key, sub) in [(HKCU, RUN, "Run"), (HKLM, RUN, "Run"), (HKLM, RUN32, "Run32")] {
+    for (root, key, sub) in [
+        (HKCU, RUN, "Run"),
+        (HKLM, RUN, "Run"),
+        (HKLM, RUN32, "Run32"),
+    ] {
         for name in reg::values(root, key) {
             if name.is_empty() {
                 continue;
             }
             let cmd = reg::sz(root, key, &name);
-            out.push(Entry { name, cmd, sub, root });
+            out.push(Entry {
+                name,
+                cmd,
+                sub,
+                root,
+            });
         }
     }
     for (var, root) in [("APPDATA", HKCU), ("ProgramData", HKLM)] {
-        let Some(d) = std::env::var_os(var) else { continue };
-        let dir = std::path::PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Some(d) = std::env::var_os(var) else {
+            continue;
+        };
+        let dir =
+            std::path::PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for f in rd.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             if name.eq_ignore_ascii_case("desktop.ini") {
                 continue;
             }
-            out.push(Entry { name, cmd: f.path().to_string_lossy().into_owned(), sub: "StartupFolder", root });
+            out.push(Entry {
+                name,
+                cmd: f.path().to_string_lossy().into_owned(),
+                sub: "StartupFolder",
+                root,
+            });
         }
     }
     out.sort_by_key(|e| e.name.to_lowercase());
@@ -220,7 +284,9 @@ fn load_startup() -> Vec<Entry> {
 
 impl Startup {
     pub fn new() -> Self {
-        Startup { items: load_startup() }
+        Startup {
+            items: load_startup(),
+        }
     }
 }
 
@@ -232,7 +298,13 @@ impl Page for Startup {
         }
         for (i, e) in self.items.iter().enumerate() {
             let title = e.name.trim_end_matches(".lnk").to_string();
-            r.push(card(100 + i as u32, '\u{E7B5}', title, e.cmd.clone(), Ctl::Toggle(enabled(e))));
+            r.push(card(
+                100 + i as u32,
+                '\u{E7B5}',
+                title,
+                e.cmd.clone(),
+                Ctl::Toggle(enabled(e)),
+            ));
         }
         r.push(head("Related"));
         r.push(card(1, '\u{E8B7}', "Open the Startup folder", "", Ctl::Ext));
@@ -247,7 +319,11 @@ impl Page for Startup {
             (k, Act::Toggle(on)) if k >= 100 => {
                 if let Some(e) = self.items.get((k - 100) as usize) {
                     if !set_enabled(e, on) {
-                        msg(h, "Could not change this one (it may need administrator rights).", 0x30);
+                        msg(
+                            h,
+                            "Could not change this one (it may need administrator rights).",
+                            0x30,
+                        );
                     }
                 }
                 Go::Refresh

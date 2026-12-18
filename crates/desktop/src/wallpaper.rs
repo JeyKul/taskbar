@@ -12,7 +12,9 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Graphics::Gdi::{GetSysColor, COLOR_DESKTOP};
 use windows_sys::Win32::Graphics::GdiPlus::*;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
 
 struct Cache {
     bmp: HBITMAP,
@@ -29,7 +31,17 @@ fn reg(name: &str) -> String {
     let val = wide(name);
     let mut buf = [0u16; 520];
     let mut size = (buf.len() * 2) as u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr() as _,
+            &mut size,
+        )
+    };
     if r != 0 {
         return String::new();
     }
@@ -40,7 +52,12 @@ fn reg(name: &str) -> String {
 /// GDI+ only lives while rendering (it keeps a few MB of heap and a thread).
 fn startup() -> usize {
     let mut token = 0usize;
-    let input = GdiplusStartupInput { GdiplusVersion: 1, DebugEventCallback: 0, SuppressBackgroundThread: 0, SuppressExternalCodecs: 0 };
+    let input = GdiplusStartupInput {
+        GdiplusVersion: 1,
+        DebugEventCallback: 0,
+        SuppressBackgroundThread: 0,
+        SuppressExternalCodecs: 0,
+    };
     unsafe { GdiplusStartup(&mut token, &input, null_mut()) };
     token
 }
@@ -62,7 +79,16 @@ fn render(w: i32, h: i32) -> HBITMAP {
         ReleaseDC(null_mut(), screen);
         let old = SelectObject(dc, bmp);
         let brush = CreateSolidBrush(GetSysColor(COLOR_DESKTOP));
-        FillRect(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, brush);
+        FillRect(
+            dc,
+            &RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+            brush,
+        );
         DeleteObject(brush);
 
         let path = reg("WallPaper");
@@ -83,15 +109,43 @@ fn render(w: i32, h: i32) -> HBITMAP {
                 GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
                 let (iw, ih) = (iw.max(1) as f64, ih.max(1) as f64);
                 let draw = |x: f64, y: f64, dw: f64, dh: f64| {
-                    GdipDrawImageRectI(g, img as _, x.round() as i32, y.round() as i32, dw.round() as i32, dh.round() as i32);
+                    GdipDrawImageRectI(
+                        g,
+                        img as _,
+                        x.round() as i32,
+                        y.round() as i32,
+                        dw.round() as i32,
+                        dh.round() as i32,
+                    );
                 };
                 // Like Explorer: every monitor gets the whole picture, except Span (22) and
                 // Tile, which run across the whole virtual screen.
-                let areas: Vec<RECT> = if style == 22 || (style == 0 && tile) { vec![RECT { left: 0, top: 0, right: w, bottom: h }] } else { monitor_rects() };
+                let areas: Vec<RECT> = if style == 22 || (style == 0 && tile) {
+                    vec![RECT {
+                        left: 0,
+                        top: 0,
+                        right: w,
+                        bottom: h,
+                    }]
+                } else {
+                    monitor_rects()
+                };
                 for a in areas {
-                    let (ox, oy, fw, fh) = (a.left as f64, a.top as f64, (a.right - a.left) as f64, (a.bottom - a.top) as f64);
+                    let (ox, oy, fw, fh) = (
+                        a.left as f64,
+                        a.top as f64,
+                        (a.right - a.left) as f64,
+                        (a.bottom - a.top) as f64,
+                    );
                     // Clip, so Fill does not spill onto the neighbour monitor.
-                    GdipSetClipRectI(g, a.left, a.top, a.right - a.left, a.bottom - a.top, CombineModeReplace);
+                    GdipSetClipRectI(
+                        g,
+                        a.left,
+                        a.top,
+                        a.right - a.left,
+                        a.bottom - a.top,
+                        CombineModeReplace,
+                    );
                     match (style, tile) {
                         (0, true) => {
                             let mut y = 0.0;
@@ -108,13 +162,23 @@ fn render(w: i32, h: i32) -> HBITMAP {
                         (6, _) => {
                             // fit
                             let s = (fw / iw).min(fh / ih);
-                            draw(ox + (fw - iw * s) / 2.0, oy + (fh - ih * s) / 2.0, iw * s, ih * s);
+                            draw(
+                                ox + (fw - iw * s) / 2.0,
+                                oy + (fh - ih * s) / 2.0,
+                                iw * s,
+                                ih * s,
+                            );
                         }
                         (0, false) => draw(ox + (fw - iw) / 2.0, oy + (fh - ih) / 2.0, iw, ih), // center
                         _ => {
                             // fill (10) and span (22): cover, centered
                             let s = (fw / iw).max(fh / ih);
-                            draw(ox + (fw - iw * s) / 2.0, oy + (fh - ih * s) / 2.0, iw * s, ih * s);
+                            draw(
+                                ox + (fw - iw * s) / 2.0,
+                                oy + (fh - ih * s) / 2.0,
+                                iw * s,
+                                ih * s,
+                            );
                         }
                     }
                 }
@@ -131,15 +195,29 @@ fn render(w: i32, h: i32) -> HBITMAP {
 
 /// Paint the wallpaper into `dc`, whose (0,0) is the virtual screen's top-left corner.
 pub fn paint(dc: HDC) {
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
-    let _ = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)) };
+    let (w, h) = unsafe {
+        (
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let _ = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    };
     let bmp = CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if !matches!(&*c, Some(k) if k.w == w && k.h == h) {
             if let Some(old) = c.take() {
                 unsafe { DeleteObject(old.bmp) };
             }
-            *c = Some(Cache { bmp: render(w, h), w, h });
+            *c = Some(Cache {
+                bmp: render(w, h),
+                w,
+                h,
+            });
         }
         c.as_ref().map(|k| k.bmp).unwrap_or(null_mut())
     });
@@ -161,13 +239,33 @@ fn monitor_rects() -> Vec<RECT> {
     }
     let mut v: Vec<RECT> = Vec::new();
     unsafe { EnumDisplayMonitors(null_mut(), null(), Some(cb), &mut v as *mut _ as isize) };
-    let (vx, vy) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)) };
+    let (vx, vy) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    };
     for r in &mut v {
-        *r = RECT { left: r.left - vx, top: r.top - vy, right: r.right - vx, bottom: r.bottom - vy };
+        *r = RECT {
+            left: r.left - vx,
+            top: r.top - vy,
+            right: r.right - vx,
+            bottom: r.bottom - vy,
+        };
     }
     if v.is_empty() {
-        let (w, h) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
-        v.push(RECT { left: 0, top: 0, right: w, bottom: h });
+        let (w, h) = unsafe {
+            (
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        v.push(RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        });
     }
     v
 }

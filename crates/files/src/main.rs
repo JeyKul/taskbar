@@ -15,10 +15,15 @@ use common::{wide, Msg, Role};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows_sys::Win32::System::Com::{
+    CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, ICC_TREEVIEW_CLASSES, INITCOMMONCONTROLSEX};
+use windows_sys::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, ICC_TREEVIEW_CLASSES,
+    INITCOMMONCONTROLSEX,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const MSG_CLASS: &str = "TbFilesMsg";
@@ -31,7 +36,11 @@ pub fn instance() -> HINSTANCE {
 }
 
 fn arg_path() -> PathBuf {
-    std::env::args().skip(1).find(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_default()
+    std::env::args()
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// Hands the path to a running instance. True if one took it.
@@ -47,7 +56,11 @@ fn forward(path: &std::path::Path) -> bool {
         GetWindowThreadProcessId(h, &mut pid);
         AllowSetForegroundWindow(pid);
         let p: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
-        let cd = COPYDATASTRUCT { dwData: COPY_OPEN, cbData: (p.len() * 2) as u32, lpData: p.as_ptr() as *mut _ };
+        let cd = COPYDATASTRUCT {
+            dwData: COPY_OPEN,
+            cbData: (p.len() * 2) as u32,
+            lpData: p.as_ptr() as *mut _,
+        };
         SendMessageW(h, WM_COPYDATA, 0, &cd as *const _ as isize) != 0
     }
 }
@@ -59,7 +72,11 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             if cd.dwData != COPY_OPEN {
                 return 0;
             }
-            let s = if cd.cbData == 0 { &[][..] } else { std::slice::from_raw_parts(cd.lpData as *const u16, cd.cbData as usize / 2) };
+            let s = if cd.cbData == 0 {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(cd.lpData as *const u16, cd.cbData as usize / 2)
+            };
             view::open_window(PathBuf::from(String::from_utf16_lossy(s)));
             1
         }
@@ -83,7 +100,9 @@ fn ipc(msg_wnd: usize) {
             std::thread::sleep(std::time::Duration::from_secs(3));
             continue;
         };
-        let _ = p.send(&Msg::Event { name: "files.ready".into() });
+        let _ = p.send(&Msg::Event {
+            name: "files.ready".into(),
+        });
         loop {
             match p.recv() {
                 Ok(Some(Msg::Shutdown)) => {
@@ -113,7 +132,11 @@ fn register(name: &str, proc_: WNDPROC, cursor: bool) {
             lpfnWndProc: proc_,
             hInstance: instance(),
             lpszClassName: n.as_ptr(),
-            hCursor: if cursor { LoadCursorW(null_mut(), IDC_ARROW) } else { null_mut() },
+            hCursor: if cursor {
+                LoadCursorW(null_mut(), IDC_ARROW)
+            } else {
+                null_mut()
+            },
             hIcon: LoadIconW(instance(), 1 as _), // our icon (resource 1)
             style: CS_HREDRAW | CS_VREDRAW,
             ..std::mem::zeroed()
@@ -137,14 +160,33 @@ fn run(path: PathBuf) {
     unsafe {
         // OLE (not just COM): drag and drop needs it.
         if windows::Win32::System::Ole::OleInitialize(None).is_err() {
-            CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
+            CoInitializeEx(
+                null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _,
+            );
         }
-        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_STANDARD_CLASSES };
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_STANDARD_CLASSES,
+        };
         InitCommonControlsEx(&icc);
         register(view::CLASS, Some(view::wndproc), true);
         register(MSG_CLASS, Some(msg_proc), false);
         let c = wide(MSG_CLASS);
-        let mw = CreateWindowExW(0, c.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), instance(), null());
+        let mw = CreateWindowExW(
+            0,
+            c.as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            instance(),
+            null(),
+        );
         ipc(mw as usize);
         // Started by the host with --restore and no path: wait for Open requests.
         if !(std::env::args().any(|a| a == "--restore") && path.as_os_str().is_empty()) {

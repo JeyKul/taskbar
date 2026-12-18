@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, IsWindowVisible, KillTimer, SetLayeredWindowAttributes, SetTimer, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+    GetWindowLongW, IsWindowVisible, KillTimer, SetLayeredWindowAttributes, SetTimer,
+    SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
 };
 
 const FADE_TIMER: usize = 0xFADE;
@@ -37,7 +38,12 @@ pub fn fade_in(h: HWND, ms: u32) {
         FADES.with(|f| {
             let mut f = f.borrow_mut();
             f.retain(|x| x.h != h);
-            f.push(Fade { h, start: Instant::now(), ms: ms.max(1) as f32, added });
+            f.push(Fade {
+                h,
+                start: Instant::now(),
+                ms: ms.max(1) as f32,
+                added,
+            });
         });
         SetTimer(h, FADE_TIMER, 10, Some(tick));
     }
@@ -46,7 +52,9 @@ pub fn fade_in(h: HWND, ms: u32) {
 unsafe extern "system" fn tick(h: HWND, _: u32, _: usize, _: u32) {
     let done = FADES.with(|f| {
         let mut f = f.borrow_mut();
-        let Some(i) = f.iter().position(|x| x.h == h) else { return true };
+        let Some(i) = f.iter().position(|x| x.h == h) else {
+            return true;
+        };
         // Ease out: fast start, soft landing.
         let t = (f[i].start.elapsed().as_secs_f32() * 1000.0 / f[i].ms).min(1.0);
         let e = 1.0 - (1.0 - t) * (1.0 - t);

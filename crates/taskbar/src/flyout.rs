@@ -10,16 +10,32 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Row {
     Head(String),
     /// `sig`: Wi-Fi signal 0..=100, drawn as bars on the right.
-    Item { id: u32, text: String, sub: String, on: bool, sig: Option<u32> },
-    Slider { id: u32, text: String, level: f32, muted: bool },
-    Link { id: u32, text: String },
+    Item {
+        id: u32,
+        text: String,
+        sub: String,
+        on: bool,
+        sig: Option<u32>,
+    },
+    Slider {
+        id: u32,
+        text: String,
+        level: f32,
+        muted: bool,
+    },
+    Link {
+        id: u32,
+        text: String,
+    },
     Sep,
     Big(String),
     Text(String),
@@ -125,7 +141,11 @@ fn row_h(r: &Row, dpi: u32) -> i32 {
 
 /// Track of a slider row: (left, right, center y).
 fn track(r: &RECT, dpi: u32) -> (i32, i32, i32) {
-    (r.left + sc(dpi, 48), r.right - sc(dpi, 20), r.top + sc(dpi, 35))
+    (
+        r.left + sc(dpi, 48),
+        r.right - sc(dpi, 20),
+        r.top + sc(dpi, 35),
+    )
 }
 
 fn fill(dc: HDC, r: &RECT, c: u32) {
@@ -142,13 +162,36 @@ fn text(dc: HDC, s: &str, r: &RECT, color: u32, font: HFONT, flags: u32) {
         SetTextColor(dc, color);
         let w = wide(s);
         let mut rr = *r;
-        DrawTextW(dc, w.as_ptr(), -1, &mut rr, flags | DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE);
+        DrawTextW(
+            dc,
+            w.as_ptr(),
+            -1,
+            &mut rr,
+            flags | DT_NOPREFIX | DT_END_ELLIPSIS | DT_SINGLELINE,
+        );
     }
 }
 
 fn font(dpi: u32, px: i32, weight: i32) -> HFONT {
     let face = wide("Segoe UI");
-    unsafe { CreateFontW(-sc(dpi, px), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) }
+    unsafe {
+        CreateFontW(
+            -sc(dpi, px),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            face.as_ptr(),
+        )
+    }
 }
 
 /// Re-read rows, lay them out, resize and reposition.
@@ -160,7 +203,12 @@ fn relayout(f: &mut Fly) {
         .rows
         .iter()
         .map(|r| {
-            let rc = RECT { left: 0, top: y, right: w, bottom: y + row_h(r, f.dpi) };
+            let rc = RECT {
+                left: 0,
+                top: y,
+                right: w,
+                bottom: y + row_h(r, f.dpi),
+            };
             y = rc.bottom;
             rc
         })
@@ -196,58 +244,201 @@ fn paint(f: &Fly, dc: HDC, rc: &RECT) {
     let pad = sc(d, 14);
     for (i, (row, r)) in f.rows.iter().zip(&f.rects).enumerate() {
         let hot = f.hover == Some(i);
-        let inner = RECT { left: r.left + pad, right: r.right - pad, ..*r };
+        let inner = RECT {
+            left: r.left + pad,
+            right: r.right - pad,
+            ..*r
+        };
         match row {
-            Row::Head(s) => text(dc, s, &RECT { top: r.top + sc(d, 6), ..inner }, GRAY, bold, DT_LEFT | DT_TOP),
-            Row::Item { text: s, sub, on, sig, .. } => {
+            Row::Head(s) => text(
+                dc,
+                s,
+                &RECT {
+                    top: r.top + sc(d, 6),
+                    ..inner
+                },
+                GRAY,
+                bold,
+                DT_LEFT | DT_TOP,
+            ),
+            Row::Item {
+                text: s,
+                sub,
+                on,
+                sig,
+                ..
+            } => {
                 let mut inner = inner;
                 if let Some(q) = sig {
-                    let g = RECT { left: inner.left, right: inner.left + sc(d, 24), ..*r };
-                    crate::sys::draw_link(dc, &g, sc(d, 16), crate::sys::Link::Wifi(*q), crate::sys::NET_INTERNET, TEXT, 0x00C8_C8C8);
+                    let g = RECT {
+                        left: inner.left,
+                        right: inner.left + sc(d, 24),
+                        ..*r
+                    };
+                    crate::sys::draw_link(
+                        dc,
+                        &g,
+                        sc(d, 16),
+                        crate::sys::Link::Wifi(*q),
+                        crate::sys::NET_INTERNET,
+                        TEXT,
+                        0x00C8_C8C8,
+                    );
                     inner.left += sc(d, 32);
                 }
-                let hl = RECT { left: r.left + sc(d, 4), right: r.right - sc(d, 4), top: r.top + 1, bottom: r.bottom - 1 };
+                let hl = RECT {
+                    left: r.left + sc(d, 4),
+                    right: r.right - sc(d, 4),
+                    top: r.top + 1,
+                    bottom: r.bottom - 1,
+                };
                 if hot {
                     fill(dc, &hl, HOT);
                 }
                 if *on {
-                    fill(dc, &RECT { left: hl.left, right: hl.left + sc(d, 3), top: hl.top + sc(d, 6), bottom: hl.bottom - sc(d, 6) }, ACCENT);
+                    fill(
+                        dc,
+                        &RECT {
+                            left: hl.left,
+                            right: hl.left + sc(d, 3),
+                            top: hl.top + sc(d, 6),
+                            bottom: hl.bottom - sc(d, 6),
+                        },
+                        ACCENT,
+                    );
                 }
                 let f1 = if *on { bold } else { norm };
                 if sub.is_empty() {
                     text(dc, s, &inner, TEXT, f1, DT_LEFT | DT_VCENTER);
                 } else {
                     let mid = r.top + (r.bottom - r.top) / 2;
-                    text(dc, s, &RECT { bottom: mid + sc(d, 1), top: r.top + sc(d, 3), ..inner }, TEXT, f1, DT_LEFT | DT_BOTTOM);
-                    text(dc, sub, &RECT { top: mid + sc(d, 1), bottom: r.bottom - sc(d, 3), ..inner }, GRAY, norm, DT_LEFT | DT_TOP);
+                    text(
+                        dc,
+                        s,
+                        &RECT {
+                            bottom: mid + sc(d, 1),
+                            top: r.top + sc(d, 3),
+                            ..inner
+                        },
+                        TEXT,
+                        f1,
+                        DT_LEFT | DT_BOTTOM,
+                    );
+                    text(
+                        dc,
+                        sub,
+                        &RECT {
+                            top: mid + sc(d, 1),
+                            bottom: r.bottom - sc(d, 3),
+                            ..inner
+                        },
+                        GRAY,
+                        norm,
+                        DT_LEFT | DT_TOP,
+                    );
                 }
             }
-            Row::Slider { text: s, level, muted, .. } => {
-                let top = RECT { top: r.top + sc(d, 4), bottom: r.top + sc(d, 22), ..inner };
-                let pct = if *muted { "Muted".to_string() } else { format!("{}%", (level * 100.0).round() as i32) };
+            Row::Slider {
+                text: s,
+                level,
+                muted,
+                ..
+            } => {
+                let top = RECT {
+                    top: r.top + sc(d, 4),
+                    bottom: r.top + sc(d, 22),
+                    ..inner
+                };
+                let pct = if *muted {
+                    "Muted".to_string()
+                } else {
+                    format!("{}%", (level * 100.0).round() as i32)
+                };
                 text(dc, &pct, &top, GRAY, norm, DT_RIGHT | DT_VCENTER);
                 let tw = top.right - top.left - sc(d, 56);
-                text(dc, s, &RECT { right: top.left + tw, ..top }, TEXT, norm, DT_LEFT | DT_VCENTER);
+                text(
+                    dc,
+                    s,
+                    &RECT {
+                        right: top.left + tw,
+                        ..top
+                    },
+                    TEXT,
+                    norm,
+                    DT_LEFT | DT_VCENTER,
+                );
                 let (l, rt, cy) = track(r, d);
-                let spk = RECT { left: r.left + sc(d, 10), right: r.left + sc(d, 40), top: cy - sc(d, 12), bottom: cy + sc(d, 12) };
+                let spk = RECT {
+                    left: r.left + sc(d, 10),
+                    right: r.left + sc(d, 40),
+                    top: cy - sc(d, 12),
+                    bottom: cy + sc(d, 12),
+                };
                 if hot {
-                    fill(dc, &RECT { left: spk.left - sc(d, 2), right: spk.right + sc(d, 2), ..spk }, HOT);
+                    fill(
+                        dc,
+                        &RECT {
+                            left: spk.left - sc(d, 2),
+                            right: spk.right + sc(d, 2),
+                            ..spk
+                        },
+                        HOT,
+                    );
                 }
                 crate::sys::draw_speaker(dc, &spk, sc(d, 16), *level, *muted, TEXT);
                 let th = sc(d, 2);
-                fill(dc, &RECT { left: l, right: rt, top: cy - th, bottom: cy + th }, 0x00D2_CDC8);
+                fill(
+                    dc,
+                    &RECT {
+                        left: l,
+                        right: rt,
+                        top: cy - th,
+                        bottom: cy + th,
+                    },
+                    0x00D2_CDC8,
+                );
                 let fx = l + ((rt - l) as f32 * level.clamp(0.0, 1.0)) as i32;
-                fill(dc, &RECT { left: l, right: fx, top: cy - th, bottom: cy + th }, if *muted { 0x0099_9999 } else { ACCENT });
-                let k = RECT { left: fx - sc(d, 5), right: fx + sc(d, 5), top: cy - sc(d, 9), bottom: cy + sc(d, 9) };
+                fill(
+                    dc,
+                    &RECT {
+                        left: l,
+                        right: fx,
+                        top: cy - th,
+                        bottom: cy + th,
+                    },
+                    if *muted { 0x0099_9999 } else { ACCENT },
+                );
+                let k = RECT {
+                    left: fx - sc(d, 5),
+                    right: fx + sc(d, 5),
+                    top: cy - sc(d, 9),
+                    bottom: cy + sc(d, 9),
+                };
                 fill(dc, &k, if *muted { 0x0099_9999 } else { ACCENT });
             }
             Row::Link { text: s, .. } => {
                 if hot {
-                    fill(dc, &RECT { left: r.left + sc(d, 4), right: r.right - sc(d, 4), ..*r }, HOT);
+                    fill(
+                        dc,
+                        &RECT {
+                            left: r.left + sc(d, 4),
+                            right: r.right - sc(d, 4),
+                            ..*r
+                        },
+                        HOT,
+                    );
                 }
                 text(dc, s, &inner, LINK, norm, DT_LEFT | DT_VCENTER);
             }
-            Row::Sep => fill(dc, &RECT { top: r.top + sc(d, 5), bottom: r.top + sc(d, 6), ..inner }, 0x00E3_E0DD),
+            Row::Sep => fill(
+                dc,
+                &RECT {
+                    top: r.top + sc(d, 5),
+                    bottom: r.top + sc(d, 6),
+                    ..inner
+                },
+                0x00E3_E0DD,
+            ),
             Row::Big(s) => text(dc, s, &inner, TEXT, big, DT_LEFT | DT_VCENTER),
             Row::Text(s) => text(dc, s, &inner, TEXT, norm, DT_LEFT | DT_VCENTER),
             Row::Gap(_) => {}
@@ -311,7 +502,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         WM_MOUSEMOVE => {
-            let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: h,
+                dwHoverTime: 0,
+            };
             TrackMouseEvent(&mut tme);
             let a = with(|f| {
                 if let Some(i) = f.drag {
@@ -387,7 +583,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             ScreenToClient(h, &mut pt);
             let notches = ((wp >> 16) & 0xffff) as u16 as i16 as f32 / 120.0;
             let a = with(|f| {
-                let i = hit(f, pt.y).or_else(|| f.rows.iter().position(|r| matches!(r, Row::Slider { .. })))?;
+                let i = hit(f, pt.y)
+                    .or_else(|| f.rows.iter().position(|r| matches!(r, Row::Slider { .. })))?;
                 if let Row::Slider { id, level, .. } = f.rows[i] {
                     f.p.slide(id, (level + 0.02 * notches).clamp(0.0, 1.0));
                     return Some(Act::Refresh);
@@ -459,7 +656,20 @@ pub fn show(mut p: Box<dyn Panel>, x: i32, y: i32, above: bool, dpi: u32) {
             hIconSm: null_mut(),
         };
         RegisterClassExW(&wc); // fails harmlessly when already registered
-        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class.as_ptr(), null(), WS_POPUP | WS_CLIPCHILDREN, x, y, 10, 10, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            class.as_ptr(),
+            null(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            x,
+            y,
+            10,
+            10,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
         if h.is_null() {
             return;
         }
@@ -467,7 +677,20 @@ pub fn show(mut p: Box<dyn Panel>, x: i32, y: i32, above: bool, dpi: u32) {
         p.init(h, dpi, fonts[0]);
         let secs = p.interval();
         FLY.with(|c| {
-            *c.borrow_mut() = Some(Fly { h, p, rows: Vec::new(), rects: Vec::new(), hover: None, press: None, drag: None, dpi, x, y, above, fonts });
+            *c.borrow_mut() = Some(Fly {
+                h,
+                p,
+                rows: Vec::new(),
+                rects: Vec::new(),
+                hover: None,
+                press: None,
+                drag: None,
+                dpi,
+                x,
+                y,
+                above,
+                fonts,
+            });
         });
         OPEN.store(h as isize, Ordering::Relaxed);
         with(relayout);

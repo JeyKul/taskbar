@@ -28,7 +28,13 @@ pub struct Sound {
 
 impl Sound {
     pub fn new() -> Self {
-        let mut s = Sound { outs: Vec::new(), out_def: Vec::new(), ins: Vec::new(), in_def: Vec::new(), apps: Vec::new() };
+        let mut s = Sound {
+            outs: Vec::new(),
+            out_def: Vec::new(),
+            ins: Vec::new(),
+            in_def: Vec::new(),
+            apps: Vec::new(),
+        };
         s.load();
         s
     }
@@ -40,7 +46,10 @@ impl Sound {
 }
 
 fn choice_of(devs: &[audio::Device], def: &[u16]) -> Ctl {
-    Ctl::Choice(devs.iter().map(|d| d.name.clone()).collect(), devs.iter().position(|d| d.id == def).unwrap_or(usize::MAX))
+    Ctl::Choice(
+        devs.iter().map(|d| d.name.clone()).collect(),
+        devs.iter().position(|d| d.id == def).unwrap_or(usize::MAX),
+    )
 }
 
 impl Page for Sound {
@@ -49,17 +58,49 @@ impl Page for Sound {
         if self.outs.is_empty() {
             r.push(note("No output device found."));
         } else {
-            r.push(card(1, '\u{E7F5}', "Choose where to play sound", "", choice_of(&self.outs, &self.out_def)));
+            r.push(card(
+                1,
+                '\u{E7F5}',
+                "Choose where to play sound",
+                "",
+                choice_of(&self.outs, &self.out_def),
+            ));
             let (l, m) = audio::level(false).unwrap_or((0.0, true));
-            r.push(card(2, if m { '\u{E74F}' } else { '\u{E767}' }, "Volume", if m { "Muted - click the speaker to unmute" } else { "" }, Ctl::Slider(l, pct(l))));
+            r.push(card(
+                2,
+                if m { '\u{E74F}' } else { '\u{E767}' },
+                "Volume",
+                if m {
+                    "Muted - click the speaker to unmute"
+                } else {
+                    ""
+                },
+                Ctl::Slider(l, pct(l)),
+            ));
         }
         r.push(head("Input"));
         if self.ins.is_empty() {
             r.push(note("No microphone found."));
         } else {
-            r.push(card(3, '\u{E720}', "Choose a device for speaking or recording", "", choice_of(&self.ins, &self.in_def)));
+            r.push(card(
+                3,
+                '\u{E720}',
+                "Choose a device for speaking or recording",
+                "",
+                choice_of(&self.ins, &self.in_def),
+            ));
             let (l, m) = audio::level(true).unwrap_or((0.0, true));
-            r.push(card(4, if m { '\u{EC54}' } else { '\u{E720}' }, "Input volume", if m { "Muted - click the microphone to unmute" } else { "" }, Ctl::Slider(l, pct(l))));
+            r.push(card(
+                4,
+                if m { '\u{EC54}' } else { '\u{E720}' },
+                "Input volume",
+                if m {
+                    "Muted - click the microphone to unmute"
+                } else {
+                    ""
+                },
+                Ctl::Slider(l, pct(l)),
+            ));
         }
         r.push(head("Volume mixer"));
         if self.apps.is_empty() {
@@ -67,10 +108,22 @@ impl Page for Sound {
         }
         for (i, a) in self.apps.iter().enumerate() {
             let (l, m) = a.level();
-            r.push(card(100 + i as u32, if m { '\u{E74F}' } else { '\u{E767}' }, a.name.clone(), "", Ctl::Slider(l, pct(l))));
+            r.push(card(
+                100 + i as u32,
+                if m { '\u{E74F}' } else { '\u{E767}' },
+                a.name.clone(),
+                "",
+                Ctl::Slider(l, pct(l)),
+            ));
         }
         r.push(head("Related"));
-        r.push(card(10, '\u{E713}', "More sound settings", "Playback and recording devices, formats, sounds", Ctl::Ext));
+        r.push(card(
+            10,
+            '\u{E713}',
+            "More sound settings",
+            "Playback and recording devices, formats, sounds",
+            Ctl::Ext,
+        ));
         r.push(card(11, '\u{E9E9}', "Classic volume mixer", "", Ctl::Ext));
         r
     }
@@ -143,7 +196,15 @@ fn friendly_names() -> Vec<(String, String)> {
         }
         let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![zeroed(); np as usize];
         let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![zeroed(); nm as usize];
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), null_mut()) != 0 {
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            null_mut(),
+        ) != 0
+        {
             return out;
         }
         for p in &paths[..np as usize] {
@@ -157,8 +218,13 @@ fn friendly_names() -> Vec<(String, String)> {
             tgt.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
             tgt.header.adapterId = p.targetInfo.adapterId;
             tgt.header.id = p.targetInfo.id;
-            if DisplayConfigGetDeviceInfo(&mut src.header) == 0 && DisplayConfigGetDeviceInfo(&mut tgt.header) == 0 {
-                out.push((wstr(&src.viewGdiDeviceName), wstr(&tgt.monitorFriendlyDeviceName)));
+            if DisplayConfigGetDeviceInfo(&mut src.header) == 0
+                && DisplayConfigGetDeviceInfo(&mut tgt.header) == 0
+            {
+                out.push((
+                    wstr(&src.viewGdiDeviceName),
+                    wstr(&tgt.monitorFriendlyDeviceName),
+                ));
             }
         }
     }
@@ -216,16 +282,29 @@ impl Display {
     pub fn new() -> Self {
         let names = friendly_names();
         let mut hs: Vec<isize> = Vec::new();
-        unsafe { EnumDisplayMonitors(null_mut(), null(), Some(enum_mon), &mut hs as *mut _ as LPARAM) };
+        unsafe {
+            EnumDisplayMonitors(
+                null_mut(),
+                null(),
+                Some(enum_mon),
+                &mut hs as *mut _ as LPARAM,
+            )
+        };
         let mut mons = Vec::new();
         for h in hs {
             let mut mi: MONITORINFOEXW = unsafe { zeroed() };
             mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-            if unsafe { GetMonitorInfoW(h as HMONITOR, &mut mi as *mut _ as *mut MONITORINFO) } == 0 {
+            if unsafe { GetMonitorInfoW(h as HMONITOR, &mut mi as *mut _ as *mut MONITORINFO) } == 0
+            {
                 continue;
             }
             let dev = wstr(&mi.szDevice);
-            let name = names.iter().find(|n| n.0 == dev).map(|n| n.1.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| dev.trim_start_matches(r"\\.\").to_string());
+            let name = names
+                .iter()
+                .find(|n| n.0 == dev)
+                .map(|n| n.1.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| dev.trim_start_matches(r"\\.\").to_string());
             let devw = wide(&dev);
             let mut dm = devmode();
             let mut cur = (0, 0, 0);
@@ -254,8 +333,19 @@ impl Display {
             res.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)).then(b.0.cmp(&a.0)));
             rates.sort_by(|a, b| b.cmp(a));
             let (mut dx, mut dy) = (96u32, 96u32);
-            unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(h as HMONITOR, 0, &mut dx, &mut dy) };
-            mons.push(Mon { dev: devw, name, primary: mi.monitorInfo.dwFlags & 1 != 0, hmon: h, cur, scale: dx * 100 / 96, res, rates });
+            unsafe {
+                windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(h as HMONITOR, 0, &mut dx, &mut dy)
+            };
+            mons.push(Mon {
+                dev: devw,
+                name,
+                primary: mi.monitorInfo.dwFlags & 1 != 0,
+                hmon: h,
+                cur,
+                scale: dx * 100 / 96,
+                res,
+                rates,
+            });
         }
         mons.sort_by_key(|m| !m.primary);
         // DDC/CI is slow (tens of ms per monitor): ask off the UI thread.
@@ -282,11 +372,15 @@ impl Display {
         dm.dmDisplayFrequency = hz;
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
         unsafe {
-            if ChangeDisplaySettingsExW(mon.dev.as_ptr(), &dm, null_mut(), CDS_TEST, null()) != DISP_CHANGE_SUCCESSFUL {
+            if ChangeDisplaySettingsExW(mon.dev.as_ptr(), &dm, null_mut(), CDS_TEST, null())
+                != DISP_CHANGE_SUCCESSFUL
+            {
                 msg(h, "This display does not support that mode.", 0x30);
                 return;
             }
-            if ChangeDisplaySettingsExW(mon.dev.as_ptr(), &dm, null_mut(), 0, null()) != DISP_CHANGE_SUCCESSFUL {
+            if ChangeDisplaySettingsExW(mon.dev.as_ptr(), &dm, null_mut(), 0, null())
+                != DISP_CHANGE_SUCCESSFUL
+            {
                 msg(h, "Could not change the display mode.", 0x30);
                 return;
             }
@@ -298,7 +392,9 @@ impl Display {
                 if d2.load(std::sync::atomic::Ordering::SeqCst) {
                     return;
                 }
-                use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, IDNO, WM_COMMAND};
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    FindWindowW, PostMessageW, IDNO, WM_COMMAND,
+                };
                 let (cls, t) = (wide("#32770"), wide("Keep these display settings?"));
                 let w = FindWindowW(cls.as_ptr(), t.as_ptr());
                 if !w.is_null() {
@@ -306,11 +402,24 @@ impl Display {
                 }
             });
             let text = wide("Keep these display settings?\n\nIf you do nothing, the previous settings come back in 15 seconds.");
-            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO};
-            let keep = MessageBoxW(h, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO,
+            };
+            let keep = MessageBoxW(
+                h,
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+            ) == IDYES;
             done.store(true, std::sync::atomic::Ordering::SeqCst);
             if keep {
-                ChangeDisplaySettingsExW(mon.dev.as_ptr(), &dm, null_mut(), CDS_UPDATEREGISTRY, null());
+                ChangeDisplaySettingsExW(
+                    mon.dev.as_ptr(),
+                    &dm,
+                    null_mut(),
+                    CDS_UPDATEREGISTRY,
+                    null(),
+                );
             } else {
                 ChangeDisplaySettingsExW(mon.dev.as_ptr(), null(), null_mut(), 0, null());
             }
@@ -324,19 +433,67 @@ impl Page for Display {
         let mut r = Vec::new();
         for (i, m) in self.mons.iter().enumerate() {
             let id = i as u32 * 10;
-            r.push(head(if m.primary { format!("{}  (main display)", m.name) } else { m.name.clone() }));
-            let sel = m.res.iter().position(|&x| x == (m.cur.0, m.cur.1)).unwrap_or(usize::MAX);
-            r.push(card(id + 1, '\u{E7F4}', "Display resolution", "", Ctl::Choice(m.res.iter().map(|x| format!("{} \u{00D7} {}", x.0, x.1)).collect(), sel)));
-            let sel = m.rates.iter().position(|&x| x == m.cur.2).unwrap_or(usize::MAX);
-            r.push(card(id + 2, '\u{E916}', "Refresh rate", "", Ctl::Choice(m.rates.iter().map(|x| format!("{x} Hz")).collect(), sel)));
+            r.push(head(if m.primary {
+                format!("{}  (main display)", m.name)
+            } else {
+                m.name.clone()
+            }));
+            let sel = m
+                .res
+                .iter()
+                .position(|&x| x == (m.cur.0, m.cur.1))
+                .unwrap_or(usize::MAX);
+            r.push(card(
+                id + 1,
+                '\u{E7F4}',
+                "Display resolution",
+                "",
+                Ctl::Choice(
+                    m.res
+                        .iter()
+                        .map(|x| format!("{} \u{00D7} {}", x.0, x.1))
+                        .collect(),
+                    sel,
+                ),
+            ));
+            let sel = m
+                .rates
+                .iter()
+                .position(|&x| x == m.cur.2)
+                .unwrap_or(usize::MAX);
+            r.push(card(
+                id + 2,
+                '\u{E916}',
+                "Refresh rate",
+                "",
+                Ctl::Choice(m.rates.iter().map(|x| format!("{x} Hz")).collect(), sel),
+            ));
             if let Some(Some((mn, cur, mx))) = bright.get(i) {
                 let v = (*cur - mn) as f32 / (*mx - mn) as f32;
-                r.push(card(id + 3, '\u{E706}', "Brightness", "Set on the monitor (DDC/CI)", Ctl::Slider(v, pct(v))));
+                r.push(card(
+                    id + 3,
+                    '\u{E706}',
+                    "Brightness",
+                    "Set on the monitor (DDC/CI)",
+                    Ctl::Slider(v, pct(v)),
+                ));
             }
-            r.push(card(id + 4, '\u{E8A0}', "Scale", "", Ctl::Value(format!("{} %", m.scale))));
+            r.push(card(
+                id + 4,
+                '\u{E8A0}',
+                "Scale",
+                "",
+                Ctl::Value(format!("{} %", m.scale)),
+            ));
         }
         r.push(head("Related"));
-        r.push(card(9000, '\u{E713}', "Scale, arrangement, HDR and night light", "Opens Windows Settings", Ctl::Ext));
+        r.push(card(
+            9000,
+            '\u{E713}',
+            "Scale, arrangement, HDR and night light",
+            "Opens Windows Settings",
+            Ctl::Ext,
+        ));
         r.push(card(9001, '\u{E790}', "Color management", "", Ctl::Ext));
         r
     }
@@ -347,10 +504,14 @@ impl Page for Display {
             9001 => exec("colorcpl.exe"),
             _ => {
                 let (m, k) = ((id / 10) as usize, id % 10);
-                let Some(mon) = self.mons.get(m) else { return Go::None };
+                let Some(mon) = self.mons.get(m) else {
+                    return Go::None;
+                };
                 match (k, a) {
                     (1, Act::Choose(i)) => {
-                        let Some(&(w, ht)) = mon.res.get(i) else { return Go::None };
+                        let Some(&(w, ht)) = mon.res.get(i) else {
+                            return Go::None;
+                        };
                         // Keep the refresh rate when the new size has it.
                         let mut hz = 0;
                         let mut j = 0;
@@ -360,8 +521,16 @@ impl Page for Display {
                                 break;
                             }
                             j += 1;
-                            if (dm.dmPelsWidth, dm.dmPelsHeight) == (w, ht) && dm.dmBitsPerPel == 32 && (dm.dmDisplayFrequency == mon.cur.2 || dm.dmDisplayFrequency > hz) {
-                                hz = if dm.dmDisplayFrequency == mon.cur.2 { u32::MAX } else { hz.max(dm.dmDisplayFrequency) };
+                            if (dm.dmPelsWidth, dm.dmPelsHeight) == (w, ht)
+                                && dm.dmBitsPerPel == 32
+                                && (dm.dmDisplayFrequency == mon.cur.2
+                                    || dm.dmDisplayFrequency > hz)
+                            {
+                                hz = if dm.dmDisplayFrequency == mon.cur.2 {
+                                    u32::MAX
+                                } else {
+                                    hz.max(dm.dmDisplayFrequency)
+                                };
                             }
                         }
                         let hz = if hz == u32::MAX { mon.cur.2 } else { hz };
@@ -369,7 +538,9 @@ impl Page for Display {
                         *self = Display::new();
                     }
                     (2, Act::Choose(i)) => {
-                        let Some(&hz) = mon.rates.get(i) else { return Go::None };
+                        let Some(&hz) = mon.rates.get(i) else {
+                            return Go::None;
+                        };
                         self.apply(h, m, mon.cur.0, mon.cur.1, hz);
                         *self = Display::new();
                     }
@@ -400,7 +571,9 @@ const SUB_VIDEO: GUID = guid(0x7516b95f_f776_4464_8c53_06167f40cc99);
 const VIDEO_IDLE: GUID = guid(0x3c0bc021_c8a8_4e07_a973_6b14cbcb2b7e);
 const SUB_SLEEP: GUID = guid(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
 const STANDBY_IDLE: GUID = guid(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da);
-const TIMES: [u32; 16] = [60, 120, 180, 300, 600, 900, 1200, 1500, 1800, 2700, 3600, 7200, 10800, 14400, 18000, 0];
+const TIMES: [u32; 16] = [
+    60, 120, 180, 300, 600, 900, 1200, 1500, 1800, 2700, 3600, 7200, 10800, 14400, 18000, 0,
+];
 
 fn time_label(s: u32) -> String {
     match s {
@@ -430,13 +603,29 @@ impl Power {
             loop {
                 let mut g: GUID = zeroed();
                 let mut n = size_of::<GUID>() as u32;
-                if PowerEnumerate(null_mut(), null(), null(), ACCESS_SCHEME, i, &mut g as *mut GUID as *mut u8, &mut n) != 0 {
+                if PowerEnumerate(
+                    null_mut(),
+                    null(),
+                    null(),
+                    ACCESS_SCHEME,
+                    i,
+                    &mut g as *mut GUID as *mut u8,
+                    &mut n,
+                ) != 0
+                {
                     break;
                 }
                 i += 1;
                 let mut b = [0u16; 128];
                 let mut bn = (b.len() * 2) as u32;
-                PowerReadFriendlyName(null_mut(), &g, null(), null(), b.as_mut_ptr() as *mut u8, &mut bn);
+                PowerReadFriendlyName(
+                    null_mut(),
+                    &g,
+                    null(),
+                    null(),
+                    b.as_mut_ptr() as *mut u8,
+                    &mut bn,
+                );
                 plans.push((g, wstr(&b)));
             }
         }
@@ -449,15 +638,28 @@ impl Power {
             }
         }
         let mut st: SYSTEM_POWER_STATUS = unsafe { zeroed() };
-        let battery = (unsafe { GetSystemPowerStatus(&mut st) } != 0 && st.BatteryFlag != 128 && st.BatteryFlag != 255).then_some((st.BatteryLifePercent, st.ACLineStatus == 1));
-        Power { plans, active, battery }
+        let battery = (unsafe { GetSystemPowerStatus(&mut st) } != 0
+            && st.BatteryFlag != 128
+            && st.BatteryFlag != 255)
+            .then_some((st.BatteryLifePercent, st.ACLineStatus == 1));
+        Power {
+            plans,
+            active,
+            battery,
+        }
     }
 
     fn read(&self, sub: &GUID, set: &GUID, ac: bool) -> Option<u32> {
         use windows_sys::Win32::System::Power::*;
         let a = self.active?;
         let mut v = 0u32;
-        let r = unsafe { if ac { PowerReadACValueIndex(null_mut(), &a, sub, set, &mut v) } else { PowerReadDCValueIndex(null_mut(), &a, sub, set, &mut v) } };
+        let r = unsafe {
+            if ac {
+                PowerReadACValueIndex(null_mut(), &a, sub, set, &mut v)
+            } else {
+                PowerReadDCValueIndex(null_mut(), &a, sub, set, &mut v)
+            }
+        };
         (r == 0).then_some(v)
     }
 
@@ -487,25 +689,74 @@ impl Power {
     }
 }
 
-
 impl Page for Power {
     fn rows(&mut self) -> Vec<Row> {
         let mut r = vec![head("Power")];
-        let sel = self.plans.iter().position(|p| self.active.is_some_and(|a| guid_eq(&a, &p.0))).unwrap_or(usize::MAX);
-        r.push(card(1, '\u{E7E8}', "Power plan", "", Ctl::Choice(self.plans.iter().map(|p| p.1.clone()).collect(), sel)));
+        let sel = self
+            .plans
+            .iter()
+            .position(|p| self.active.is_some_and(|a| guid_eq(&a, &p.0)))
+            .unwrap_or(usize::MAX);
+        r.push(card(
+            1,
+            '\u{E7E8}',
+            "Power plan",
+            "",
+            Ctl::Choice(self.plans.iter().map(|p| p.1.clone()).collect(), sel),
+        ));
         if let Some((p, ac)) = self.battery {
-            r.push(card(0, '\u{E83F}', "Battery", if ac { "Plugged in" } else { "On battery" }, Ctl::Value(format!("{p} %"))));
+            r.push(card(
+                0,
+                '\u{E83F}',
+                "Battery",
+                if ac { "Plugged in" } else { "On battery" },
+                Ctl::Value(format!("{p} %")),
+            ));
         }
         r.push(head("Screen and sleep"));
-        let plug = if self.battery.is_some() { "When plugged in" } else { "" };
-        r.push(self.time_card(2, '\u{E7F4}', "Turn off my screen after", plug, self.read(&SUB_VIDEO, &VIDEO_IDLE, true)));
-        r.push(self.time_card(3, '\u{E708}', "Put my device to sleep after", plug, self.read(&SUB_SLEEP, &STANDBY_IDLE, true)));
+        let plug = if self.battery.is_some() {
+            "When plugged in"
+        } else {
+            ""
+        };
+        r.push(self.time_card(
+            2,
+            '\u{E7F4}',
+            "Turn off my screen after",
+            plug,
+            self.read(&SUB_VIDEO, &VIDEO_IDLE, true),
+        ));
+        r.push(self.time_card(
+            3,
+            '\u{E708}',
+            "Put my device to sleep after",
+            plug,
+            self.read(&SUB_SLEEP, &STANDBY_IDLE, true),
+        ));
         if self.battery.is_some() {
-            r.push(self.time_card(4, '\u{E7F4}', "Turn off my screen after", "On battery", self.read(&SUB_VIDEO, &VIDEO_IDLE, false)));
-            r.push(self.time_card(5, '\u{E708}', "Put my device to sleep after", "On battery", self.read(&SUB_SLEEP, &STANDBY_IDLE, false)));
+            r.push(self.time_card(
+                4,
+                '\u{E7F4}',
+                "Turn off my screen after",
+                "On battery",
+                self.read(&SUB_VIDEO, &VIDEO_IDLE, false),
+            ));
+            r.push(self.time_card(
+                5,
+                '\u{E708}',
+                "Put my device to sleep after",
+                "On battery",
+                self.read(&SUB_SLEEP, &STANDBY_IDLE, false),
+            ));
         }
         r.push(head("Related"));
-        r.push(card(9, '\u{E713}', "Power buttons, lid and advanced plan settings", "Opens Control Panel", Ctl::Ext));
+        r.push(card(
+            9,
+            '\u{E713}',
+            "Power buttons, lid and advanced plan settings",
+            "Opens Control Panel",
+            Ctl::Ext,
+        ));
         r
     }
 
@@ -519,8 +770,14 @@ impl Page for Power {
                 }
             }
             (2..=5, Act::Choose(i)) => {
-                let Some(&t) = TIMES.get(i) else { return Go::None };
-                let (sub, set) = if id % 2 == 0 { (SUB_VIDEO, VIDEO_IDLE) } else { (SUB_SLEEP, STANDBY_IDLE) };
+                let Some(&t) = TIMES.get(i) else {
+                    return Go::None;
+                };
+                let (sub, set) = if id % 2 == 0 {
+                    (SUB_VIDEO, VIDEO_IDLE)
+                } else {
+                    (SUB_SLEEP, STANDBY_IDLE)
+                };
                 self.write(&sub, &set, id <= 3, t);
             }
             (9, _) => exec("powercfg.cpl"),
@@ -559,11 +816,24 @@ impl Storage {
                 continue;
             }
             let (mut free, mut total, mut tf) = (0u64, 0u64, 0u64);
-            if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut tf) } == 0 || total == 0 {
+            if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut tf) } == 0
+                || total == 0
+            {
                 continue;
             }
             let mut lb = [0u16; 64];
-            unsafe { GetVolumeInformationW(w.as_ptr(), lb.as_mut_ptr(), 64, null_mut(), null_mut(), null_mut(), null_mut(), 0) };
+            unsafe {
+                GetVolumeInformationW(
+                    w.as_ptr(),
+                    lb.as_mut_ptr(),
+                    64,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    0,
+                )
+            };
             let mut label = wstr(&lb);
             if label.is_empty() {
                 label = match t {
@@ -572,7 +842,12 @@ impl Storage {
                     _ => "Local Disk".into(),
                 };
             }
-            drives.push(Drive { root, label, total, free: tf.max(free) });
+            drives.push(Drive {
+                root,
+                label,
+                total,
+                free: tf.max(free),
+            });
         }
         Storage { drives }
     }
@@ -593,9 +868,27 @@ impl Page for Storage {
             }));
         }
         r.push(head("Clean up"));
-        r.push(card(100, '\u{E74D}', "Disk Cleanup", "Temporary files, update leftovers, recycle bin", Ctl::Ext));
-        r.push(card(101, '\u{E713}', "Storage Sense", "Opens Windows Settings", Ctl::Ext));
-        r.push(card(102, '\u{E90F}', "Disk Management", "Partitions and volumes", Ctl::Ext));
+        r.push(card(
+            100,
+            '\u{E74D}',
+            "Disk Cleanup",
+            "Temporary files, update leftovers, recycle bin",
+            Ctl::Ext,
+        ));
+        r.push(card(
+            101,
+            '\u{E713}',
+            "Storage Sense",
+            "Opens Windows Settings",
+            Ctl::Ext,
+        ));
+        r.push(card(
+            102,
+            '\u{E90F}',
+            "Disk Management",
+            "Partitions and volumes",
+            Ctl::Ext,
+        ));
         r
     }
     fn act(&mut self, id: u32, _a: Act, _h: HWND) -> Go {
@@ -625,17 +918,45 @@ impl About {
     }
 }
 
-const SPEC_GLYPHS: [char; 8] = ['\u{E950}', '\u{EEA0}', '\u{E7F4}', '\u{EDA2}', '\u{E770}', '\u{E946}', '\u{E7F8}', '\u{E916}'];
+const SPEC_GLYPHS: [char; 8] = [
+    '\u{E950}', '\u{EEA0}', '\u{E7F4}', '\u{EDA2}', '\u{E770}', '\u{E946}', '\u{E7F8}', '\u{E916}',
+];
 
 impl Page for About {
     fn rows(&mut self) -> Vec<Row> {
-        let line = [self.s.model.as_str(), self.s.os.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  \u{00B7}  ");
-        let mut r = vec![card(1, '\u{E7F8}', self.s.name.clone(), line, Ctl::Buttons("Rename this PC".into(), "Copy specs".into())), head("Specifications")];
+        let line = [self.s.model.as_str(), self.s.os.as_str()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("  \u{00B7}  ");
+        let mut r = vec![
+            card(
+                1,
+                '\u{E7F8}',
+                self.s.name.clone(),
+                line,
+                Ctl::Buttons("Rename this PC".into(), "Copy specs".into()),
+            ),
+            head("Specifications"),
+        ];
         for (k, (label, val)) in self.s.rows().iter().enumerate() {
-            r.push(card(10 + k as u32, SPEC_GLYPHS[k % 8], *label, "", Ctl::Value(val.to_string())));
+            r.push(card(
+                10 + k as u32,
+                SPEC_GLYPHS[k % 8],
+                *label,
+                "",
+                Ctl::Value(val.to_string()),
+            ));
         }
         r.push(head("Related"));
-        r.push(card(3, '\u{E713}', "Advanced system settings", "Performance, environment variables, startup and recovery", Ctl::Ext));
+        r.push(card(
+            3,
+            '\u{E713}',
+            "Advanced system settings",
+            "Performance, environment variables, startup and recovery",
+            Ctl::Ext,
+        ));
         r.push(card(4, '\u{E90F}', "Device Manager", "", Ctl::Ext));
         r.push(card(5, '\u{E946}', "System Information", "", Ctl::Ext));
         r

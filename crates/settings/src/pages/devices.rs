@@ -43,7 +43,12 @@ impl Bluetooth {
         if on {
             scan(&found);
         }
-        Bluetooth { on, devs: bt::devices(false), found, last: Instant::now() }
+        Bluetooth {
+            on,
+            devs: bt::devices(false),
+            found,
+            last: Instant::now(),
+        }
     }
     fn scanning(&self) -> bool {
         self.found.lock().map(|g| g.0).unwrap_or(false)
@@ -56,35 +61,83 @@ impl Page for Bluetooth {
             self.devs = v;
         }
         let mut r = vec![if self.on {
-            card(1, '\u{E702}', "Bluetooth", "On", Ctl::Button("Add device".into()))
+            card(
+                1,
+                '\u{E702}',
+                "Bluetooth",
+                "On",
+                Ctl::Button("Add device".into()),
+            )
         } else {
-            card(2, '\u{E702}', "Bluetooth", "Off or no adapter - turn it on in Windows Settings", Ctl::Ext)
+            card(
+                2,
+                '\u{E702}',
+                "Bluetooth",
+                "Off or no adapter - turn it on in Windows Settings",
+                Ctl::Ext,
+            )
         }];
-        let paired: Vec<usize> = (0..self.devs.len()).filter(|&i| self.devs[i].paired).collect();
-        let near: Vec<usize> = (0..self.devs.len()).filter(|&i| !self.devs[i].paired).collect();
+        let paired: Vec<usize> = (0..self.devs.len())
+            .filter(|&i| self.devs[i].paired)
+            .collect();
+        let near: Vec<usize> = (0..self.devs.len())
+            .filter(|&i| !self.devs[i].paired)
+            .collect();
         r.push(head("Your devices"));
         if paired.is_empty() {
             r.push(note("No paired devices."));
         }
         for i in paired {
             let d = &self.devs[i];
-            r.push(card(100 + i as u32, bt::glyph(d.major), d.name.clone(), if d.connected { "Connected" } else { "Paired" }, Ctl::Button("Remove".into())));
+            r.push(card(
+                100 + i as u32,
+                bt::glyph(d.major),
+                d.name.clone(),
+                if d.connected { "Connected" } else { "Paired" },
+                Ctl::Button("Remove".into()),
+            ));
         }
         if self.on {
             let scanning = self.scanning();
-            r.push(head(if scanning { "Nearby  -  searching..." } else { "Nearby" }));
+            r.push(head(if scanning {
+                "Nearby  -  searching..."
+            } else {
+                "Nearby"
+            }));
             if near.is_empty() {
-                r.push(note(if scanning { "Looking for devices in pairing mode..." } else { "Nothing found. Put the device in pairing mode; it shows up here." }));
+                r.push(note(if scanning {
+                    "Looking for devices in pairing mode..."
+                } else {
+                    "Nothing found. Put the device in pairing mode; it shows up here."
+                }));
             }
             for i in near {
                 let d = &self.devs[i];
-                r.push(card(100 + i as u32, bt::glyph(d.major), d.name.clone(), "Ready to pair", Ctl::Button("Pair".into())));
+                r.push(card(
+                    100 + i as u32,
+                    bt::glyph(d.major),
+                    d.name.clone(),
+                    "Ready to pair",
+                    Ctl::Button("Pair".into()),
+                ));
             }
         }
         r.push(head("Related"));
-        r.push(card(3, '\u{E8A7}', "Send or receive files via Bluetooth", "", Ctl::Ext));
+        r.push(card(
+            3,
+            '\u{E8A7}',
+            "Send or receive files via Bluetooth",
+            "",
+            Ctl::Ext,
+        ));
         r.push(card(4, '\u{E772}', "Devices and printers", "", Ctl::Ext));
-        r.push(card(2, '\u{E713}', "More Bluetooth settings", "Opens Windows Settings", Ctl::Ext));
+        r.push(card(
+            2,
+            '\u{E713}',
+            "More Bluetooth settings",
+            "Opens Windows Settings",
+            Ctl::Ext,
+        ));
         r
     }
 
@@ -95,9 +148,16 @@ impl Page for Bluetooth {
             3 => exec("fsquirt.exe"),
             4 => exec("shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}"),
             k if k >= 100 && matches!(a, Act::Click) => {
-                let Some(d) = self.devs.get((k - 100) as usize).cloned() else { return Go::None };
+                let Some(d) = self.devs.get((k - 100) as usize).cloned() else {
+                    return Go::None;
+                };
                 if d.paired {
-                    if msg(h, &format!("Remove \"{}\"? You can pair it again later.", d.name), MB_YESNO | MB_ICONQUESTION) == IDYES {
+                    if msg(
+                        h,
+                        &format!("Remove \"{}\"? You can pair it again later.", d.name),
+                        MB_YESNO | MB_ICONQUESTION,
+                    ) == IDYES
+                    {
                         if !bt::remove(d.addr) {
                             msg(h, "Could not remove the device.", MB_ICONWARNING);
                         }
@@ -146,7 +206,10 @@ pub struct Mouse {
 
 impl Mouse {
     pub fn new() -> Self {
-        Mouse { speed: spi_get(SPI_GETMOUSESPEED).clamp(1, 20), dbl: unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } }
+        Mouse {
+            speed: spi_get(SPI_GETMOUSESPEED).clamp(1, 20),
+            dbl: unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() },
+        }
     }
 }
 
@@ -160,7 +223,16 @@ impl Page for Mouse {
     fn rows(&mut self) -> Vec<Row> {
         let swap = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
         let lines = spi_get(SPI_GETWHEELSCROLLLINES);
-        let mut opts: Vec<String> = LINES.iter().map(|&l| if l == u32::MAX { "One screen at a time".into() } else { l.to_string() }).collect();
+        let mut opts: Vec<String> = LINES
+            .iter()
+            .map(|&l| {
+                if l == u32::MAX {
+                    "One screen at a time".into()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
         let sel = LINES.iter().position(|&l| l == lines).unwrap_or_else(|| {
             opts.push(lines.to_string());
             opts.len() - 1
@@ -168,16 +240,64 @@ impl Page for Mouse {
         let sp = (self.speed - 1) as f32 / 19.0;
         let dv = (900.0 - self.dbl as f32) / 700.0;
         vec![
-            card(1, '\u{E962}', "Primary mouse button", "", Ctl::Choice(vec!["Left".into(), "Right".into()], swap as usize)),
-            card(2, '\u{E7C9}', "Mouse pointer speed", "", Ctl::Slider(sp, self.speed.to_string())),
-            card(3, '\u{E7C9}', "Enhance pointer precision", "Pointer moves further when you move the mouse fast", Ctl::Toggle(mouse_accel())),
+            card(
+                1,
+                '\u{E962}',
+                "Primary mouse button",
+                "",
+                Ctl::Choice(vec!["Left".into(), "Right".into()], swap as usize),
+            ),
+            card(
+                2,
+                '\u{E7C9}',
+                "Mouse pointer speed",
+                "",
+                Ctl::Slider(sp, self.speed.to_string()),
+            ),
+            card(
+                3,
+                '\u{E7C9}',
+                "Enhance pointer precision",
+                "Pointer moves further when you move the mouse fast",
+                Ctl::Toggle(mouse_accel()),
+            ),
             head("Scrolling"),
-            card(4, '\u{EC8F}', "Lines to scroll at a time", "", Ctl::Choice(opts, sel)),
-            card(5, '\u{EC8F}', "Scroll inactive windows when hovering over them", "", Ctl::Toggle(spi_get(SPI_GETMOUSEWHEELROUTING) == 2)),
-            card(6, '\u{E962}', "Double-click speed", "Slower to the left, faster to the right", Ctl::Slider(dv.clamp(0.0, 1.0), format!("{} ms", self.dbl))),
+            card(
+                4,
+                '\u{EC8F}',
+                "Lines to scroll at a time",
+                "",
+                Ctl::Choice(opts, sel),
+            ),
+            card(
+                5,
+                '\u{EC8F}',
+                "Scroll inactive windows when hovering over them",
+                "",
+                Ctl::Toggle(spi_get(SPI_GETMOUSEWHEELROUTING) == 2),
+            ),
+            card(
+                6,
+                '\u{E962}',
+                "Double-click speed",
+                "Slower to the left, faster to the right",
+                Ctl::Slider(dv.clamp(0.0, 1.0), format!("{} ms", self.dbl)),
+            ),
             head("Related"),
-            card(7, '\u{E713}', "Additional mouse settings", "Pointers, pointer trails, wheel", Ctl::Ext),
-            card(8, '\u{E7C9}', "Mouse pointer size and color", "Opens Windows Settings", Ctl::Ext),
+            card(
+                7,
+                '\u{E713}',
+                "Additional mouse settings",
+                "Pointers, pointer trails, wheel",
+                Ctl::Ext,
+            ),
+            card(
+                8,
+                '\u{E7C9}',
+                "Mouse pointer size and color",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
         ]
     }
 
@@ -229,24 +349,68 @@ pub struct Keyboard {
 
 impl Keyboard {
     pub fn new() -> Self {
-        Keyboard { delay: spi_get(SPI_GETKEYBOARDDELAY).min(3), rate: spi_get(SPI_GETKEYBOARDSPEED).min(31), blink: unsafe { GetCaretBlinkTime() } }
+        Keyboard {
+            delay: spi_get(SPI_GETKEYBOARDDELAY).min(3),
+            rate: spi_get(SPI_GETKEYBOARDSPEED).min(31),
+            blink: unsafe { GetCaretBlinkTime() },
+        }
     }
 }
 
 impl Page for Keyboard {
     fn rows(&mut self) -> Vec<Row> {
-        let blink = if self.blink == u32::MAX { 1200 } else { self.blink.clamp(200, 1200) };
+        let blink = if self.blink == u32::MAX {
+            1200
+        } else {
+            self.blink.clamp(200, 1200)
+        };
         let delays = ["Short", "Medium short", "Medium long", "Long"];
         vec![
             head("Character repeat"),
-            card(1, '\u{E765}', "Repeat delay", "Time before a held key starts repeating", Ctl::Slider(self.delay as f32 / 3.0, delays[self.delay as usize].into())),
-            card(2, '\u{E765}', "Repeat rate", "How fast a held key repeats", Ctl::Slider(self.rate as f32 / 31.0, self.rate.to_string())),
+            card(
+                1,
+                '\u{E765}',
+                "Repeat delay",
+                "Time before a held key starts repeating",
+                Ctl::Slider(self.delay as f32 / 3.0, delays[self.delay as usize].into()),
+            ),
+            card(
+                2,
+                '\u{E765}',
+                "Repeat rate",
+                "How fast a held key repeats",
+                Ctl::Slider(self.rate as f32 / 31.0, self.rate.to_string()),
+            ),
             head("Text cursor"),
-            card(3, '\u{E8D2}', "Cursor blink rate", "Slower to the left, faster to the right", Ctl::Slider((1200 - blink) as f32 / 1000.0, format!("{blink} ms"))),
-            card(4, '\u{E8D2}', "Underline access keys", "Shows the shortcut letters in menus and dialogs", Ctl::Toggle(spi_get(SPI_GETKEYBOARDCUES) != 0)),
+            card(
+                3,
+                '\u{E8D2}',
+                "Cursor blink rate",
+                "Slower to the left, faster to the right",
+                Ctl::Slider((1200 - blink) as f32 / 1000.0, format!("{blink} ms")),
+            ),
+            card(
+                4,
+                '\u{E8D2}',
+                "Underline access keys",
+                "Shows the shortcut letters in menus and dialogs",
+                Ctl::Toggle(spi_get(SPI_GETKEYBOARDCUES) != 0),
+            ),
             head("Related"),
-            card(5, '\u{E8D3}', "Languages and keyboard layouts", "Opens Windows Settings", Ctl::Ext),
-            card(6, '\u{E8D3}', "Typing (autocorrect, suggestions)", "Opens Windows Settings", Ctl::Ext),
+            card(
+                5,
+                '\u{E8D3}',
+                "Languages and keyboard layouts",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
+            card(
+                6,
+                '\u{E8D3}',
+                "Typing (autocorrect, suggestions)",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
             card(7, '\u{E713}', "Classic keyboard settings", "", Ctl::Ext),
         ]
     }
@@ -269,7 +433,12 @@ impl Page for Keyboard {
                 self.blink = (1200.0 - v * 1000.0).round() as u32;
                 if done {
                     unsafe { SetCaretBlinkTime(self.blink) };
-                    common::reg::set_sz(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, r"Control Panel\Desktop", "CursorBlinkRate", &self.blink.to_string());
+                    common::reg::set_sz(
+                        windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
+                        r"Control Panel\Desktop",
+                        "CursorBlinkRate",
+                        &self.blink.to_string(),
+                    );
                 }
             }
             (4, Act::Toggle(on)) => {

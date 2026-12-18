@@ -7,8 +7,9 @@ use windows::core::{Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCapture, eMultimedia, eRender, AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
-    ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eCapture, eMultimedia, eRender, AudioSessionStateExpired, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 
@@ -51,7 +52,12 @@ pub struct AppVol {
 impl AppVol {
     pub fn level(&self) -> (f32, bool) {
         let v = &self.vols[0];
-        unsafe { (v.GetMasterVolume().unwrap_or(0.0), v.GetMute().map(|b| b.as_bool()).unwrap_or(false)) }
+        unsafe {
+            (
+                v.GetMasterVolume().unwrap_or(0.0),
+                v.GetMute().map(|b| b.as_bool()).unwrap_or(false),
+            )
+        }
     }
     pub fn set(&self, level: f32) {
         for v in &self.vols {
@@ -82,7 +88,14 @@ unsafe fn dev_id(d: &IMMDevice) -> Vec<u16> {
 unsafe fn dev_name(d: &IMMDevice) -> String {
     d.OpenPropertyStore(STGM_READ)
         .and_then(|s| s.GetValue(&PKEY_Device_FriendlyName))
-        .map(|v| v.to_string().split_whitespace().collect::<Vec<_>>().join(" ").replace("( ", "(").replace(" )", ")"))
+        .map(|v| {
+            v.to_string()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("( ", "(")
+                .replace(" )", ")")
+        })
         .unwrap_or_else(|_| "Audio device".into())
 }
 
@@ -101,7 +114,10 @@ pub fn devices(capture: bool) -> (Vec<Device>, Vec<u16>) {
             let col = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
             for i in 0..col.GetCount()? {
                 let d = col.Item(i)?;
-                out.push(Device { id: dev_id(&d), name: dev_name(&d) });
+                out.push(Device {
+                    id: dev_id(&d),
+                    name: dev_name(&d),
+                });
             }
             def = dev_id(&en.GetDefaultAudioEndpoint(flow, eMultimedia)?);
             Ok(())
@@ -134,9 +150,14 @@ fn process_name(pid: u32) -> String {
     if p.is_empty() {
         return format!("Process {pid}");
     }
-    let stem = std::path::Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(p);
+    let stem = std::path::Path::new(&p)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or(p);
     let mut c = stem.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 /// Apps playing on the default output device, by name; System sounds last.
@@ -149,15 +170,29 @@ pub fn sessions() -> Vec<AppVol> {
             let se = sm.GetSessionEnumerator()?;
             for i in 0..se.GetCount()? {
                 let Ok(c) = se.GetSession(i) else { continue };
-                if c.GetState().map(|s| s == AudioSessionStateExpired).unwrap_or(true) {
+                if c.GetState()
+                    .map(|s| s == AudioSessionStateExpired)
+                    .unwrap_or(true)
+                {
                     continue;
                 }
-                let Ok(c2) = c.cast::<IAudioSessionControl2>() else { continue };
-                let Ok(v) = c.cast::<ISimpleAudioVolume>() else { continue };
-                let name = if c2.IsSystemSoundsSession() == HRESULT(0) { "System sounds".to_string() } else { process_name(c2.GetProcessId().unwrap_or(0)) };
+                let Ok(c2) = c.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                let Ok(v) = c.cast::<ISimpleAudioVolume>() else {
+                    continue;
+                };
+                let name = if c2.IsSystemSoundsSession() == HRESULT(0) {
+                    "System sounds".to_string()
+                } else {
+                    process_name(c2.GetProcessId().unwrap_or(0))
+                };
                 match apps.iter_mut().find(|a| a.name == name) {
                     Some(a) => a.vols.push(v),
-                    None => apps.push(AppVol { name, vols: vec![v] }),
+                    None => apps.push(AppVol {
+                        name,
+                        vols: vec![v],
+                    }),
                 }
             }
             Ok(())
@@ -173,14 +208,22 @@ pub fn sessions() -> Vec<AppVol> {
 /// Volume of the default output (or input) device.
 pub fn endpoint(capture: bool) -> Option<IAudioEndpointVolume> {
     unsafe {
-        let d = enumerator().ok()?.GetDefaultAudioEndpoint(if capture { eCapture } else { eRender }, eMultimedia).ok()?;
+        let d = enumerator()
+            .ok()?
+            .GetDefaultAudioEndpoint(if capture { eCapture } else { eRender }, eMultimedia)
+            .ok()?;
         d.Activate(CLSCTX_ALL, None).ok()
     }
 }
 
 pub fn level(capture: bool) -> Option<(f32, bool)> {
     let e = endpoint(capture)?;
-    unsafe { Some((e.GetMasterVolumeLevelScalar().ok()?, e.GetMute().ok()?.as_bool())) }
+    unsafe {
+        Some((
+            e.GetMasterVolumeLevelScalar().ok()?,
+            e.GetMute().ok()?.as_bool(),
+        ))
+    }
 }
 
 pub fn set_level(capture: bool, v: f32) {

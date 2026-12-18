@@ -32,9 +32,14 @@ impl Page for AppsInline {
     fn act(&mut self, id: u32, a: Act, h: HWND) -> Go {
         match (id, a) {
             (1, Act::Toggle(on)) => {
-                let ok = common::shell::sibling("tb-files.exe").is_some_and(|f| common::assoc::set_default(on, &f));
+                let ok = common::shell::sibling("tb-files.exe")
+                    .is_some_and(|f| common::assoc::set_default(on, &f));
                 if !ok {
-                    msg(h, "Could not change the default folder handler (tb-files.exe missing?).", 0x30);
+                    msg(
+                        h,
+                        "Could not change the default folder handler (tb-files.exe missing?).",
+                        0x30,
+                    );
                 }
                 Go::Refresh
             }
@@ -75,18 +80,57 @@ impl Page for Access {
         let width = spi_get(SPI_GETCARETWIDTH).clamp(1, 20);
         vec![
             head("Vision"),
-            card(1, '\u{E916}', "Animation effects", "Windows and menus animate when they open and close", Ctl::Toggle(spi_get(SPI_GETCLIENTAREAANIMATION) != 0)),
-            card(2, '\u{EC8F}', "Always show scroll bars", "", Ctl::Toggle(reg::dw(HKCU, ACCESS, "DynamicScrollbars") == Some(0))),
-            card(3, '\u{E8D2}', "Text cursor thickness", "", Ctl::Slider((width - 1) as f32 / 19.0, width.to_string())),
+            card(
+                1,
+                '\u{E916}',
+                "Animation effects",
+                "Windows and menus animate when they open and close",
+                Ctl::Toggle(spi_get(SPI_GETCLIENTAREAANIMATION) != 0),
+            ),
+            card(
+                2,
+                '\u{EC8F}',
+                "Always show scroll bars",
+                "",
+                Ctl::Toggle(reg::dw(HKCU, ACCESS, "DynamicScrollbars") == Some(0)),
+            ),
+            card(
+                3,
+                '\u{E8D2}',
+                "Text cursor thickness",
+                "",
+                Ctl::Slider((width - 1) as f32 / 19.0, width.to_string()),
+            ),
             card(
                 4,
                 '\u{E7E7}',
                 "Dismiss notifications after this amount of time",
                 "",
-                Ctl::Choice(DURATIONS.iter().map(|d| if *d < 60 { format!("{d} seconds") } else { format!("{} minute{}", d / 60, if *d == 60 { "" } else { "s" }) }).collect(), DURATIONS.iter().position(|&d| d == dur).unwrap_or(usize::MAX)),
+                Ctl::Choice(
+                    DURATIONS
+                        .iter()
+                        .map(|d| {
+                            if *d < 60 {
+                                format!("{d} seconds")
+                            } else {
+                                format!("{} minute{}", d / 60, if *d == 60 { "" } else { "s" })
+                            }
+                        })
+                        .collect(),
+                    DURATIONS
+                        .iter()
+                        .position(|&d| d == dur)
+                        .unwrap_or(usize::MAX),
+                ),
             ),
             head("Interaction"),
-            card(5, '\u{E765}', "Sticky keys", "Press Shift, Ctrl, Alt or Windows one at a time for shortcuts", Ctl::Toggle(sticky().dwFlags & 1 != 0)),
+            card(
+                5,
+                '\u{E765}',
+                "Sticky keys",
+                "Press Shift, Ctrl, Alt or Windows one at a time for shortcuts",
+                Ctl::Toggle(sticky().dwFlags & 1 != 0),
+            ),
         ]
     }
     fn act(&mut self, id: u32, a: Act, _h: HWND) -> Go {
@@ -109,10 +153,19 @@ impl Page for Access {
                 }
             }
             (5, Act::Toggle(on)) => {
-                use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETSTICKYKEYS};
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETSTICKYKEYS,
+                };
                 let mut s = sticky();
                 s.dwFlags = if on { s.dwFlags | 1 } else { s.dwFlags & !1 };
-                unsafe { SystemParametersInfoW(SPI_SETSTICKYKEYS, s.cbSize, &mut s as *mut _ as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
+                unsafe {
+                    SystemParametersInfoW(
+                        SPI_SETSTICKYKEYS,
+                        s.cbSize,
+                        &mut s as *mut _ as _,
+                        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+                    )
+                };
             }
             _ => return Go::None,
         }
@@ -124,8 +177,13 @@ impl Page for Access {
 
 struct Privacy;
 
-const CONSENT: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
-const CAPS: [(&str, &str, char); 3] = [("location", "Location", '\u{E81D}'), ("webcam", "Camera", '\u{E722}'), ("microphone", "Microphone", '\u{E720}')];
+const CONSENT: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+const CAPS: [(&str, &str, char); 3] = [
+    ("location", "Location", '\u{E81D}'),
+    ("webcam", "Camera", '\u{E722}'),
+    ("microphone", "Microphone", '\u{E720}'),
+];
 
 fn allowed(root: windows_sys::Win32::System::Registry::HKEY, key: &str) -> bool {
     reg::sz(root, key, "Value") != "Deny"
@@ -138,14 +196,20 @@ impl Page for Privacy {
             let k = format!(r"{CONSENT}\{cap}");
             let sys = allowed(HKLM, &k);
             let on = sys && allowed(HKCU, &k) && allowed(HKCU, &format!(r"{k}\NonPackaged"));
-            let sub = if sys { format!("Let apps use your {}", label.to_lowercase()) } else { "Turned off for this PC by an administrator".into() };
+            let sub = if sys {
+                format!("Let apps use your {}", label.to_lowercase())
+            } else {
+                "Turned off for this PC by an administrator".into()
+            };
             r.push(card(1 + i as u32, *g, *label, sub, Ctl::Toggle(on)));
         }
         r
     }
     fn act(&mut self, id: u32, a: Act, h: HWND) -> Go {
         let Act::Toggle(on) = a else { return Go::None };
-        let Some((cap, _, _)) = CAPS.get(id.wrapping_sub(1) as usize) else { return Go::None };
+        let Some((cap, _, _)) = CAPS.get(id.wrapping_sub(1) as usize) else {
+            return Go::None;
+        };
         let k = format!(r"{CONSENT}\{cap}");
         if !allowed(HKLM, &k) && on {
             msg(h, "An administrator turned this off for the whole PC. Change it in Windows Settings as administrator.", 0x30);
@@ -172,7 +236,8 @@ fn account_type() -> &'static str {
         }
         let mut t = 0i32;
         let mut n = 0u32;
-        let ok = GetTokenInformation(tok, TokenElevationType, &mut t as *mut i32 as _, 4, &mut n) != 0;
+        let ok =
+            GetTokenInformation(tok, TokenElevationType, &mut t as *mut i32 as _, 4, &mut n) != 0;
         windows_sys::Win32::Foundation::CloseHandle(tok);
         match (ok, t) {
             (true, 2 | 3) => "Administrator",
@@ -187,14 +252,56 @@ impl Page for Info {
         let user = std::env::var("USERNAME").unwrap_or_default();
         let dom = std::env::var("USERDOMAIN").unwrap_or_default();
         vec![
-            card(0, '\u{E77B}', user, format!("Local account on {dom}  \u{00B7}  {}", account_type()), Ctl::None),
+            card(
+                0,
+                '\u{E77B}',
+                user,
+                format!("Local account on {dom}  \u{00B7}  {}", account_type()),
+                Ctl::None,
+            ),
             head("Account settings"),
-            card(1, '\u{E713}', "Account picture and Microsoft account", "Opens Windows Settings", Ctl::Ext),
-            card(2, '\u{E8D7}', "Sign-in options", "Password, PIN, Windows Hello", Ctl::Ext),
-            card(3, '\u{E716}', "Other users", "Opens Windows Settings", Ctl::Ext),
-            card(4, '\u{E77B}', "Advanced user accounts", "Users, groups, automatic sign-in (netplwiz)", Ctl::Ext),
-            card(5, '\u{E8D7}', "Credential Manager", "Saved passwords for websites, network shares", Ctl::Ext),
-            card(6, '\u{E7BA}', "User Account Control", "When Windows asks before changes", Ctl::Ext),
+            card(
+                1,
+                '\u{E713}',
+                "Account picture and Microsoft account",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
+            card(
+                2,
+                '\u{E8D7}',
+                "Sign-in options",
+                "Password, PIN, Windows Hello",
+                Ctl::Ext,
+            ),
+            card(
+                3,
+                '\u{E716}',
+                "Other users",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
+            card(
+                4,
+                '\u{E77B}',
+                "Advanced user accounts",
+                "Users, groups, automatic sign-in (netplwiz)",
+                Ctl::Ext,
+            ),
+            card(
+                5,
+                '\u{E8D7}',
+                "Credential Manager",
+                "Saved passwords for websites, network shares",
+                Ctl::Ext,
+            ),
+            card(
+                6,
+                '\u{E7BA}',
+                "User Account Control",
+                "When Windows asks before changes",
+                Ctl::Ext,
+            ),
         ]
     }
     fn act(&mut self, id: u32, _a: Act, _h: HWND) -> Go {
@@ -230,14 +337,28 @@ fn fmt_now(date: bool) -> String {
         let mut now = zeroed();
         GetLocalTime(&mut now);
         let mut b = [0u16; 128];
-        let n = if date { GetDateFormatEx(null(), DATE_LONGDATE, &now, null(), b.as_mut_ptr(), 128, null()) } else { GetTimeFormatEx(null(), 0, &now, null(), b.as_mut_ptr(), 128) };
+        let n = if date {
+            GetDateFormatEx(
+                null(),
+                DATE_LONGDATE,
+                &now,
+                null(),
+                b.as_mut_ptr(),
+                128,
+                null(),
+            )
+        } else {
+            GetTimeFormatEx(null(), 0, &now, null(), b.as_mut_ptr(), 128)
+        };
         String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize])
     }
 }
 
 /// (key name, display name, bias) of every time zone, west to east.
 fn zones() -> Vec<(String, String, i32)> {
-    use windows_sys::Win32::System::Time::{EnumDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION};
+    use windows_sys::Win32::System::Time::{
+        EnumDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION,
+    };
     let mut out = Vec::new();
     let mut i = 0;
     loop {
@@ -247,15 +368,25 @@ fn zones() -> Vec<(String, String, i32)> {
         }
         i += 1;
         let key = common::pwstr(z.TimeZoneKeyName.as_ptr());
-        let disp = reg::sz(HKLM, &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones\{key}"), "Display");
-        out.push((key.clone(), if disp.is_empty() { key } else { disp }, z.Bias));
+        let disp = reg::sz(
+            HKLM,
+            &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones\{key}"),
+            "Display",
+        );
+        out.push((
+            key.clone(),
+            if disp.is_empty() { key } else { disp },
+            z.Bias,
+        ));
     }
     out.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)));
     out
 }
 
 fn current_zone() -> String {
-    use windows_sys::Win32::System::Time::{GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION};
+    use windows_sys::Win32::System::Time::{
+        GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION,
+    };
     let mut z: DYNAMIC_TIME_ZONE_INFORMATION = unsafe { zeroed() };
     unsafe { GetDynamicTimeZoneInformation(&mut z) };
     common::pwstr(z.TimeZoneKeyName.as_ptr())
@@ -265,10 +396,18 @@ fn current_zone() -> String {
 fn set_zone(key: &str) -> bool {
     use windows_sys::Win32::Security::*;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    use windows_sys::Win32::System::Time::{EnumDynamicTimeZoneInformation, SetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION};
+    use windows_sys::Win32::System::Time::{
+        EnumDynamicTimeZoneInformation, SetDynamicTimeZoneInformation,
+        DYNAMIC_TIME_ZONE_INFORMATION,
+    };
     unsafe {
         let mut tok = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut tok) != 0 {
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut tok,
+        ) != 0
+        {
             let mut tp: TOKEN_PRIVILEGES = zeroed();
             let name = wide("SeTimeZonePrivilege");
             if LookupPrivilegeValueW(null(), name.as_ptr(), &mut tp.Privileges[0].Luid) != 0 {
@@ -295,16 +434,50 @@ fn set_zone(key: &str) -> bool {
 impl Page for DateTime {
     fn rows(&mut self) -> Vec<Row> {
         let cur = current_zone();
-        let sel = self.zones.iter().position(|z| z.0 == cur).unwrap_or(usize::MAX);
+        let sel = self
+            .zones
+            .iter()
+            .position(|z| z.0 == cur)
+            .unwrap_or(usize::MAX);
         vec![
             Row::Big(fmt_now(false)),
             note(fmt_now(true)),
-            card(1, '\u{E909}', "Time zone", "", Ctl::Choice(self.zones.iter().map(|z| z.1.clone()).collect(), sel)),
-            card(2, '\u{E895}', "Set the time automatically, sync now", "Opens Windows Settings", Ctl::Ext),
+            card(
+                1,
+                '\u{E909}',
+                "Time zone",
+                "",
+                Ctl::Choice(self.zones.iter().map(|z| z.1.clone()).collect(), sel),
+            ),
+            card(
+                2,
+                '\u{E895}',
+                "Set the time automatically, sync now",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
             head("Related"),
-            card(3, '\u{E775}', "Date, time and number formats", "Region (Control Panel)", Ctl::Ext),
-            card(4, '\u{E8C1}', "Language & region", "Opens Windows Settings", Ctl::Ext),
-            card(5, '\u{E787}', "Additional clocks, internet time", "Date and Time (Control Panel)", Ctl::Ext),
+            card(
+                3,
+                '\u{E775}',
+                "Date, time and number formats",
+                "Region (Control Panel)",
+                Ctl::Ext,
+            ),
+            card(
+                4,
+                '\u{E8C1}',
+                "Language & region",
+                "Opens Windows Settings",
+                Ctl::Ext,
+            ),
+            card(
+                5,
+                '\u{E787}',
+                "Additional clocks, internet time",
+                "Date and Time (Control Panel)",
+                Ctl::Ext,
+            ),
         ]
     }
     fn act(&mut self, id: u32, a: Act, h: HWND) -> Go {

@@ -11,9 +11,15 @@
 use crate::wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-use windows_sys::Win32::System::Registry::{RegCloseKey, RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_VOLATILE};
-use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetShellWindow, GetWindowThreadProcessId, ShowWindowAsync, SW_HIDE};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_VOLATILE,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetShellWindow, GetWindowThreadProcessId, ShowWindowAsync, SW_HIDE,
+};
 
 pub const EXE: &str = "shellappruntime.exe";
 
@@ -58,7 +64,9 @@ pub fn windows_of_class(class: &str) -> Vec<HWND> {
 /// Is there a window of `class` that belongs to explorer.exe (dev mode: Explorer is the shell)?
 /// Windows of ShellAppRuntime with the same class do not count.
 pub fn explorer_has(class: &str) -> bool {
-    windows_of_class(class).into_iter().any(|h| owner_exe(h).as_deref() == Some("explorer.exe"))
+    windows_of_class(class)
+        .into_iter()
+        .any(|h| owner_exe(h).as_deref() == Some("explorer.exe"))
 }
 
 /// Hide ShellAppRuntime's own desktop/taskbar windows (we draw ours).
@@ -79,10 +87,24 @@ pub fn shell_window_owner() -> Option<String> {
 /// Explorer remembers per logon session that the Run keys ran; ShellAppRuntime checks the
 /// same volatile key. Our host runs them, so mark them done before starting it.
 pub fn mark_run_done() {
-    let path = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{}\RunStuffHasBeenRun", crate::session_id()));
+    let path = wide(&format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{}\RunStuffHasBeenRun",
+        crate::session_id()
+    ));
     unsafe {
         let mut k: HKEY = null_mut();
-        if RegCreateKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, null_mut(), REG_OPTION_VOLATILE, KEY_WRITE, std::ptr::null(), &mut k, null_mut()) == 0 {
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            null_mut(),
+            REG_OPTION_VOLATILE,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut k,
+            null_mut(),
+        ) == 0
+        {
             RegCloseKey(k);
         }
     }

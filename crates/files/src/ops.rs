@@ -7,11 +7,16 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_COPY_ALLOWED};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::UI::Shell::{DragQueryFileW, ShellExecuteExW, DROPFILES, HDROP, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_YESNO, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::Shell::{
+    DragQueryFileW, ShellExecuteExW, DROPFILES, HDROP, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, IDYES, MB_ICONWARNING, MB_YESNO, SW_SHOWNORMAL,
+};
 
 const CF_HDROP: u32 = 15;
 const DROPEFFECT_COPY: u32 = 1;
@@ -39,7 +44,11 @@ fn verb(h: HWND, p: &Path, v: Option<&str>) {
     let vw = v.map(wide);
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    sei.fMask = if v.is_some() { SEE_MASK_INVOKEIDLIST } else { 0 };
+    sei.fMask = if v.is_some() {
+        SEE_MASK_INVOKEIDLIST
+    } else {
+        0
+    };
     sei.hwnd = h;
     sei.lpVerb = vw.as_ref().map_or(null(), |v| v.as_ptr());
     sei.lpFile = f.as_ptr();
@@ -93,13 +102,22 @@ pub fn set_clipboard(h: HWND, paths: &[PathBuf], cut: bool) {
             return;
         }
         let m = GlobalLock(g) as *mut u8;
-        let df = DROPFILES { pFiles: head as u32, pt: POINT { x: 0, y: 0 }, fNC: 0, fWide: 1 };
+        let df = DROPFILES {
+            pFiles: head as u32,
+            pt: POINT { x: 0, y: 0 },
+            fNC: 0,
+            fWide: 1,
+        };
         std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, m, head);
         std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, m.add(head), list.len() * 2);
         GlobalUnlock(g);
         let ge = GlobalAlloc(GMEM_MOVEABLE, 4);
         if !ge.is_null() {
-            *(GlobalLock(ge) as *mut u32) = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+            *(GlobalLock(ge) as *mut u32) = if cut {
+                DROPEFFECT_MOVE
+            } else {
+                DROPEFFECT_COPY
+            };
             GlobalUnlock(ge);
         }
         if OpenClipboard(h) != 0 {
@@ -110,7 +128,10 @@ pub fn set_clipboard(h: HWND, paths: &[PathBuf], cut: bool) {
             }
             CloseClipboard();
             if let Ok(mut g) = CUT.lock() {
-                *g = (windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber(), if cut { paths.to_vec() } else { Vec::new() });
+                *g = (
+                    windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber(),
+                    if cut { paths.to_vec() } else { Vec::new() },
+                );
             }
         }
     }
@@ -156,7 +177,9 @@ pub fn get_clipboard(h: HWND) -> Option<(Vec<PathBuf>, bool)> {
 }
 
 fn fileops(args: Vec<String>) {
-    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("tb-fileops.exe")));
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("tb-fileops.exe")));
     if let Some(exe) = exe {
         let _ = std::process::Command::new(exe).args(args).spawn();
     }
@@ -168,7 +191,10 @@ pub fn transfer(sources: &[PathBuf], dest: &Path, mv: bool) {
         return;
     }
     // Into the folder they came from: a move does nothing, a copy keeps both (like Explorer).
-    let here = |p: &PathBuf| p.parent().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(dest.as_os_str()));
+    let here = |p: &PathBuf| {
+        p.parent()
+            .is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(dest.as_os_str()))
+    };
     let (same, other): (Vec<&PathBuf>, Vec<&PathBuf>) = sources.iter().partition(|p| here(p));
     if !same.is_empty() && !mv {
         let mut a = vec!["copy".to_string(), "--ui".into(), "--keep-both".into()];
@@ -179,7 +205,11 @@ pub fn transfer(sources: &[PathBuf], dest: &Path, mv: bool) {
     if other.is_empty() {
         return;
     }
-    let mut a = vec![if mv { "move" } else { "copy" }.to_string(), "--ui".into(), "--ask".into()];
+    let mut a = vec![
+        if mv { "move" } else { "copy" }.to_string(),
+        "--ui".into(),
+        "--ask".into(),
+    ];
     a.extend(other.iter().map(|p| p.to_string_lossy().into_owned()));
     a.push(dest.to_string_lossy().into_owned());
     fileops(a);
@@ -192,17 +222,35 @@ pub fn delete(h: HWND, paths: &[PathBuf], permanent: bool) {
     }
     if permanent {
         let what = if paths.len() == 1 {
-            format!("\"{}\"", paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            format!(
+                "\"{}\"",
+                paths[0]
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            )
         } else {
             format!("these {} items", paths.len())
         };
-        let msg = wide(&format!("Are you sure you want to permanently delete {what}?"));
+        let msg = wide(&format!(
+            "Are you sure you want to permanently delete {what}?"
+        ));
         let title = wide("Delete");
-        if unsafe { MessageBoxW(h, msg.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING) } != IDYES {
+        if unsafe { MessageBoxW(h, msg.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING) }
+            != IDYES
+        {
             return;
         }
     }
-    let mut a = vec![if permanent { "delete-permanent" } else { "delete" }.to_string(), "--ui".into()];
+    let mut a = vec![
+        if permanent {
+            "delete-permanent"
+        } else {
+            "delete"
+        }
+        .to_string(),
+        "--ui".into(),
+    ];
     a.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
     fileops(a);
 }
@@ -211,7 +259,10 @@ pub fn delete(h: HWND, paths: &[PathBuf], permanent: bool) {
 pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, String> {
     let n = new_name.trim();
     if n.is_empty() || n.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-        return Err("A file name can't contain any of the following characters:\n\\ / : * ? \" < > |".into());
+        return Err(
+            "A file name can't contain any of the following characters:\n\\ / : * ? \" < > |"
+                .into(),
+        );
     }
     let to = from.with_file_name(n);
     if to == from {
@@ -227,7 +278,11 @@ pub fn rename(from: &Path, new_name: &str) -> Result<PathBuf, String> {
 /// Creates "New folder" / "New folder (2)" ... and returns its name.
 pub fn new_folder(dir: &Path) -> Option<String> {
     for i in 1..1000 {
-        let name = if i == 1 { "New folder".to_string() } else { format!("New folder ({i})") };
+        let name = if i == 1 {
+            "New folder".to_string()
+        } else {
+            format!("New folder ({i})")
+        };
         match std::fs::create_dir(dir.join(&name)) {
             Ok(()) => return Some(name),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

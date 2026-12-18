@@ -9,13 +9,21 @@ use common::wide;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{GetLastError, FILETIME};
+use windows_sys::Win32::NetworkManagement::WNet::{
+    WNetAddConnection2W, WNetCancelConnection2W, CONNECT_UPDATE_PROFILE, NETRESOURCEW,
+    RESOURCETYPE_DISK,
+};
 use windows_sys::Win32::Networking::WinInet::*;
-use windows_sys::Win32::NetworkManagement::WNet::{WNetAddConnection2W, WNetCancelConnection2W, CONNECT_UPDATE_PROFILE, NETRESOURCEW, RESOURCETYPE_DISK};
-use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_DOMAIN_PASSWORD, CRED_TYPE_GENERIC};
+use windows_sys::Win32::Security::Credentials::{
+    CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+    CRED_TYPE_DOMAIN_PASSWORD, CRED_TYPE_GENERIC,
+};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
 
 pub fn is_ftp(p: &Path) -> bool {
-    p.to_string_lossy().get(..6).is_some_and(|s| s.eq_ignore_ascii_case("ftp://"))
+    p.to_string_lossy()
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("ftp://"))
 }
 
 /// `\\host` (no share): lists the host's shares.
@@ -33,14 +41,30 @@ fn err_text(code: u32) -> String {
 
 /// Disk shares of `host` (hidden `$` shares left out).
 pub fn shares(host: &str) -> Result<Vec<Entry>, String> {
-    use windows_sys::Win32::NetworkManagement::NetManagement::{NetApiBufferFree, MAX_PREFERRED_LENGTH};
+    use windows_sys::Win32::NetworkManagement::NetManagement::{
+        NetApiBufferFree, MAX_PREFERRED_LENGTH,
+    };
     use windows_sys::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1};
     let server = wide(&format!(r"\\{host}"));
     let mut buf: *mut u8 = null_mut();
     let (mut read, mut total, mut resume) = (0u32, 0u32, 0u32);
-    let r = unsafe { NetShareEnum(server.as_ptr(), 1, &mut buf, MAX_PREFERRED_LENGTH, &mut read, &mut total, &mut resume) };
+    let r = unsafe {
+        NetShareEnum(
+            server.as_ptr(),
+            1,
+            &mut buf,
+            MAX_PREFERRED_LENGTH,
+            &mut read,
+            &mut total,
+            &mut resume,
+        )
+    };
     if r != 0 {
-        let pre = if crate::model::is_auth(r) { crate::model::AUTH } else { "" };
+        let pre = if crate::model::is_auth(r) {
+            crate::model::AUTH
+        } else {
+            ""
+        };
         return Err(format!("{pre}{}", err_text(r)));
     }
     let mut v = Vec::new();
@@ -67,7 +91,13 @@ unsafe fn pwstr(p: *const u16) -> String {
 
 /// Connects `remote` (`\\host\share` or a WebDAV `https://...` URL). `letter` like "Z:"
 /// maps a drive (Windows-wide); None only opens the session. `persist`: reconnect at sign-in.
-pub fn connect(remote: &str, letter: Option<&str>, user: &str, pass: &str, persist: bool) -> Result<(), String> {
+pub fn connect(
+    remote: &str,
+    letter: Option<&str>,
+    user: &str,
+    pass: &str,
+    persist: bool,
+) -> Result<(), String> {
     let r = wide(remote);
     let l = letter.map(wide);
     let mut nr: NETRESOURCEW = unsafe { std::mem::zeroed() };
@@ -76,7 +106,14 @@ pub fn connect(remote: &str, letter: Option<&str>, user: &str, pass: &str, persi
     nr.lpLocalName = l.as_ref().map_or(null_mut(), |l| l.as_ptr() as *mut u16);
     let (u, p) = (wide(user), wide(pass));
     let flags = if persist { CONNECT_UPDATE_PROFILE } else { 0 };
-    let e = unsafe { WNetAddConnection2W(&nr, if pass.is_empty() { null() } else { p.as_ptr() }, if user.is_empty() { null() } else { u.as_ptr() }, flags) };
+    let e = unsafe {
+        WNetAddConnection2W(
+            &nr,
+            if pass.is_empty() { null() } else { p.as_ptr() },
+            if user.is_empty() { null() } else { u.as_ptr() },
+            flags,
+        )
+    };
     match e {
         0 => Ok(()),
         1219 => Ok(()), // ERROR_SESSION_CREDENTIAL_CONFLICT: already connected as someone
@@ -97,7 +134,13 @@ pub fn host_of(url: &str) -> String {
     let s = url.trim_start_matches('\\');
     let s = s.split_once("://").map_or(s, |(_, r)| r);
     let s = s.rsplit_once('@').map_or(s, |(_, r)| r);
-    s.split(['\\', '/']).next().unwrap_or("").split(':').next().unwrap_or("").to_string()
+    s.split(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Saves a credential: SMB hosts as a Windows domain credential (used automatically by
@@ -107,7 +150,11 @@ pub fn save_cred(target: &str, smb: bool, user: &str, pass: &str) -> bool {
     let u = wide(user);
     let blob: Vec<u8> = pass.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut c: CREDENTIALW = unsafe { std::mem::zeroed() };
-    c.Type = if smb { CRED_TYPE_DOMAIN_PASSWORD } else { CRED_TYPE_GENERIC };
+    c.Type = if smb {
+        CRED_TYPE_DOMAIN_PASSWORD
+    } else {
+        CRED_TYPE_GENERIC
+    };
     c.TargetName = t.as_ptr() as *mut u16;
     c.UserName = u.as_ptr() as *mut u16;
     c.CredentialBlobSize = blob.len() as u32;
@@ -127,7 +174,10 @@ pub fn read_cred(target: &str) -> Option<(String, String)> {
         let c = &*p;
         let user = pwstr(c.UserName);
         let b = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-        let w: Vec<u16> = b.chunks_exact(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect();
+        let w: Vec<u16> = b
+            .chunks_exact(2)
+            .map(|x| u16::from_le_bytes([x[0], x[1]]))
+            .collect();
         CredFree(p as _);
         Some((user, String::from_utf16_lossy(&w)))
     }
@@ -136,7 +186,11 @@ pub fn read_cred(target: &str) -> Option<(String, String)> {
 /// Drive letters not in use, Z: first (like Explorer's Map network drive).
 pub fn free_letters() -> Vec<String> {
     let used = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
-    (b'D'..=b'Z').rev().filter(|c| used & (1 << (c - b'A')) == 0).map(|c| format!("{}:", c as char)).collect()
+    (b'D'..=b'Z')
+        .rev()
+        .filter(|c| used & (1 << (c - b'A')) == 0)
+        .map(|c| format!("{}:", c as char))
+        .collect()
 }
 
 // ---------- FTP ----------
@@ -166,15 +220,32 @@ pub fn parse_ftp(url: &str) -> Option<Ftp> {
     if host.is_empty() {
         return None;
     }
-    let path = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
-    Some(Ftp { host, port, user, path })
+    let path = if path.len() > 1 {
+        path.trim_end_matches('/').to_string()
+    } else {
+        path
+    };
+    Some(Ftp {
+        host,
+        port,
+        user,
+        path,
+    })
 }
 
 impl Ftp {
     /// `ftp://[user@]host[:port]` (no path).
     pub fn root(&self) -> String {
-        let u = if self.user.is_empty() { String::new() } else { format!("{}@", self.user) };
-        let p = if self.port == 21 { String::new() } else { format!(":{}", self.port) };
+        let u = if self.user.is_empty() {
+            String::new()
+        } else {
+            format!("{}@", self.user)
+        };
+        let p = if self.port == 21 {
+            String::new()
+        } else {
+            format!(":{}", self.port)
+        };
         format!("ftp://{u}{}{p}", self.host)
     }
     pub fn url(&self, path: &str) -> String {
@@ -197,7 +268,11 @@ pub fn ftp_parent(p: &Path) -> Option<PathBuf> {
     if f.path == "/" {
         return None;
     }
-    let up = f.path.rsplit_once('/').map(|(a, _)| if a.is_empty() { "/" } else { a }).unwrap_or("/");
+    let up = f
+        .path
+        .rsplit_once('/')
+        .map(|(a, _)| if a.is_empty() { "/" } else { a })
+        .unwrap_or("/");
     Some(PathBuf::from(f.url(up)))
 }
 
@@ -217,7 +292,9 @@ fn last_err() -> String {
         let mut buf = vec![0u16; 1024];
         let mut n = buf.len() as u32;
         unsafe { InternetGetLastResponseInfoW(&mut code, buf.as_mut_ptr(), &mut n) };
-        return String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())]).trim().to_string();
+        return String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())])
+            .trim()
+            .to_string();
     }
     match e {
         12014 => "The user name or password is wrong.".into(),
@@ -232,21 +309,48 @@ fn last_err() -> String {
 /// credential store).
 fn session(f: &Ftp) -> Result<(Handle, Handle), String> {
     let agent = wide("Taskbar Files");
-    let inet = Handle(unsafe { InternetOpenW(agent.as_ptr(), INTERNET_OPEN_TYPE_PRECONFIG, null(), null(), 0) });
+    let inet = Handle(unsafe {
+        InternetOpenW(
+            agent.as_ptr(),
+            INTERNET_OPEN_TYPE_PRECONFIG,
+            null(),
+            null(),
+            0,
+        )
+    });
     if inet.0.is_null() {
         return Err(last_err());
     }
     let timeout: u32 = 15000;
-    unsafe { InternetSetOptionW(inet.0, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout as *const u32 as _, 4) };
-    let pass = if f.user.is_empty() { String::new() } else { read_cred(&f.cred_target()).map(|c| c.1).unwrap_or_default() };
+    unsafe {
+        InternetSetOptionW(
+            inet.0,
+            INTERNET_OPTION_CONNECT_TIMEOUT,
+            &timeout as *const u32 as _,
+            4,
+        )
+    };
+    let pass = if f.user.is_empty() {
+        String::new()
+    } else {
+        read_cred(&f.cred_target()).map(|c| c.1).unwrap_or_default()
+    };
     let (h, u, p) = (wide(&f.host), wide(&f.user), wide(&pass));
     let conn = Handle(unsafe {
         InternetConnectW(
             inet.0,
             h.as_ptr(),
             f.port,
-            if f.user.is_empty() { null() } else { u.as_ptr() },
-            if f.user.is_empty() { null() } else { p.as_ptr() },
+            if f.user.is_empty() {
+                null()
+            } else {
+                u.as_ptr()
+            },
+            if f.user.is_empty() {
+                null()
+            } else {
+                p.as_ptr()
+            },
             INTERNET_SERVICE_FTP,
             INTERNET_FLAG_PASSIVE,
             0,
@@ -271,7 +375,11 @@ pub fn ftp_list(url: &Path) -> Result<Vec<Entry>, String> {
     let mut v = Vec::new();
     if find.is_null() {
         // ERROR_NO_MORE_FILES: empty folder.
-        return if unsafe { GetLastError() } == 18 { Ok(v) } else { Err(last_err()) };
+        return if unsafe { GetLastError() } == 18 {
+            Ok(v)
+        } else {
+            Err(last_err())
+        };
     }
     let find = Handle(find);
     loop {
@@ -294,7 +402,18 @@ pub fn ftp_get(url: &Path, local: &Path) -> Result<(), String> {
     let f = parse_ftp(&url.to_string_lossy()).ok_or("Not a valid FTP address.")?;
     let (_i, c) = session(&f)?;
     let (r, l) = (wide(&f.path), wide(&local.to_string_lossy()));
-    if unsafe { FtpGetFileW(c.0, r.as_ptr(), l.as_ptr(), 0, 0x80, FTP_TRANSFER_TYPE_BINARY | INTERNET_FLAG_RELOAD, 0) } == 0 {
+    if unsafe {
+        FtpGetFileW(
+            c.0,
+            r.as_ptr(),
+            l.as_ptr(),
+            0,
+            0x80,
+            FTP_TRANSFER_TYPE_BINARY | INTERNET_FLAG_RELOAD,
+            0,
+        )
+    } == 0
+    {
         return Err(last_err());
     }
     Ok(())
@@ -305,8 +424,14 @@ pub fn ftp_put(dir: &Path, files: &[PathBuf]) -> Result<(), String> {
     let f = parse_ftp(&dir.to_string_lossy()).ok_or("Not a valid FTP address.")?;
     let (_i, c) = session(&f)?;
     for p in files.iter().filter(|p| p.is_file()) {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let (l, r) = (wide(&p.to_string_lossy()), wide(&format!("{}/{}", f.path.trim_end_matches('/'), name)));
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (l, r) = (
+            wide(&p.to_string_lossy()),
+            wide(&format!("{}/{}", f.path.trim_end_matches('/'), name)),
+        );
         if unsafe { FtpPutFileW(c.0, l.as_ptr(), r.as_ptr(), FTP_TRANSFER_TYPE_BINARY, 0) } == 0 {
             return Err(last_err());
         }
@@ -338,13 +463,23 @@ pub fn ftp_rename(url: &Path, new_name: &str) -> Result<PathBuf, String> {
 
 /// Deletes files and (empty) folders.
 pub fn ftp_delete(items: &[(PathBuf, bool)]) -> Result<(), String> {
-    let Some(first) = items.first() else { return Ok(()) };
+    let Some(first) = items.first() else {
+        return Ok(());
+    };
     let f = parse_ftp(&first.0.to_string_lossy()).ok_or("Not a valid FTP address.")?;
     let (_i, c) = session(&f)?;
     for (u, dir) in items {
-        let Some(x) = parse_ftp(&u.to_string_lossy()) else { continue };
+        let Some(x) = parse_ftp(&u.to_string_lossy()) else {
+            continue;
+        };
         let r = wide(&x.path);
-        let ok = unsafe { if *dir { FtpRemoveDirectoryW(c.0, r.as_ptr()) } else { FtpDeleteFileW(c.0, r.as_ptr()) } };
+        let ok = unsafe {
+            if *dir {
+                FtpRemoveDirectoryW(c.0, r.as_ptr())
+            } else {
+                FtpDeleteFileW(c.0, r.as_ptr())
+            }
+        };
         if ok == 0 {
             return Err(last_err());
         }
@@ -359,22 +494,35 @@ pub fn add_windows_location(name: &str, url: &str) -> Result<(), String> {
     use windows::core::{Interface, HSTRING};
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{IShellLinkW, SHParseDisplayName, ShellLink};
-    let base = PathBuf::from(std::env::var_os("APPDATA").ok_or("No APPDATA")?).join(r"Microsoft\Windows\Network Shortcuts").join(name);
+    let base = PathBuf::from(std::env::var_os("APPDATA").ok_or("No APPDATA")?)
+        .join(r"Microsoft\Windows\Network Shortcuts")
+        .join(name);
     unsafe {
         let mut pidl = null_mut();
-        SHParseDisplayName(&HSTRING::from(url), None, &mut pidl, 0, None).map_err(|e| format!("Windows can't open '{url}': {}", e.message()))?;
-        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+        SHParseDisplayName(&HSTRING::from(url), None, &mut pidl, 0, None)
+            .map_err(|e| format!("Windows can't open '{url}': {}", e.message()))?;
+        let sl: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
         let r = sl.SetIDList(pidl);
         windows::Win32::System::Com::CoTaskMemFree(Some(pidl as _));
         r.map_err(|e| e.message())?;
         std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
         let pf: IPersistFile = sl.cast().map_err(|e| e.message())?;
-        pf.Save(&HSTRING::from(base.join("target.lnk").to_string_lossy().as_ref()), true).map_err(|e| e.message())?;
+        pf.Save(
+            &HSTRING::from(base.join("target.lnk").to_string_lossy().as_ref()),
+            true,
+        )
+        .map_err(|e| e.message())?;
     }
     let ini = "[.ShellClassInfo]\r\nCLSID2={0AFACED1-E828-11D1-9187-B532F1E9575D}\r\nFlags=2\r\n";
     std::fs::write(base.join("desktop.ini"), ini).map_err(|e| e.to_string())?;
     // A "network location" folder is read-only + has desktop.ini (system, hidden).
-    let set = |p: &Path, a: u32| unsafe { windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide(&p.to_string_lossy()).as_ptr(), a) };
+    let set = |p: &Path, a: u32| unsafe {
+        windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(
+            wide(&p.to_string_lossy()).as_ptr(),
+            a,
+        )
+    };
     set(&base.join("desktop.ini"), 0x2 | 0x4);
     set(&base, 0x1);
     Ok(())
@@ -386,14 +534,26 @@ mod tests {
     #[test]
     fn ftp_urls() {
         let f = parse_ftp("ftp://jey@nas:2121/a/b/").unwrap();
-        assert_eq!((f.host.as_str(), f.port, f.user.as_str(), f.path.as_str()), ("nas", 2121, "jey", "/a/b"));
+        assert_eq!(
+            (f.host.as_str(), f.port, f.user.as_str(), f.path.as_str()),
+            ("nas", 2121, "jey", "/a/b")
+        );
         assert_eq!(f.url("/x"), "ftp://jey@nas:2121/x");
         let r = parse_ftp("ftp://host").unwrap();
         assert_eq!((r.path.as_str(), r.port), ("/", 21));
-        assert_eq!(ftp_parent(Path::new("ftp://h/a/b")).unwrap(), PathBuf::from("ftp://h/a"));
-        assert_eq!(ftp_parent(Path::new("ftp://h/a")).unwrap(), PathBuf::from("ftp://h/"));
+        assert_eq!(
+            ftp_parent(Path::new("ftp://h/a/b")).unwrap(),
+            PathBuf::from("ftp://h/a")
+        );
+        assert_eq!(
+            ftp_parent(Path::new("ftp://h/a")).unwrap(),
+            PathBuf::from("ftp://h/")
+        );
         assert!(ftp_parent(Path::new("ftp://h/")).is_none());
-        assert_eq!(ftp_join(Path::new("ftp://h/"), "x"), PathBuf::from("ftp://h/x"));
+        assert_eq!(
+            ftp_join(Path::new("ftp://h/"), "x"),
+            PathBuf::from("ftp://h/x")
+        );
     }
     #[test]
     fn hosts() {

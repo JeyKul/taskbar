@@ -2,6 +2,7 @@
 //! common `Start Menu\Programs` folders, merged by name, with lazily loaded small icons.
 //! Rebuilt on every open (cheap, always current). Icons are drawn via HBMMENU_CALLBACK.
 
+use crate::lnk;
 use common::wide;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -12,14 +13,14 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{HBITMAP, HDC};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
-use crate::lnk;
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, EWX_LOGOFF};
 use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, DrawIconEx, PrivateExtractIconsW, SetMenuItemInfoW, DI_NORMAL, HICON, HMENU,
-    MENUITEMINFOW, MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MIIM_ID,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, DrawIconEx, PrivateExtractIconsW,
+    SetMenuItemInfoW, DI_NORMAL, HICON, HMENU, MENUITEMINFOW, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MIIM_BITMAP, MIIM_ID,
 };
 
 const ID_RUN: usize = 1;
@@ -98,7 +99,9 @@ pub fn programs_dirs() -> Vec<PathBuf> {
 
 pub fn hidden(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
-    std::fs::metadata(p).map(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0).unwrap_or(true)
+    std::fs::metadata(p)
+        .map(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+        .unwrap_or(true)
 }
 
 fn set_item(menu: HMENU, pos: u32, id: Option<usize>) {
@@ -120,7 +123,9 @@ fn build(dirs: &[PathBuf], entries: &mut Vec<PathBuf>) -> HMENU {
     let mut folders: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
     let mut files: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
     for d in dirs {
-        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        let Ok(rd) = std::fs::read_dir(d) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
@@ -128,11 +133,20 @@ fn build(dirs: &[PathBuf], entries: &mut Vec<PathBuf>) -> HMENU {
                 continue;
             }
             if p.is_dir() {
-                folders.entry(name.to_lowercase()).or_insert_with(|| (name.clone(), Vec::new())).1.push(p);
+                folders
+                    .entry(name.to_lowercase())
+                    .or_insert_with(|| (name.clone(), Vec::new()))
+                    .1
+                    .push(p);
             } else {
-                let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let ext = p
+                    .extension()
+                    .map(|x| x.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
                 let disp = if ext == "lnk" || ext == "url" {
-                    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name)
+                    p.file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or(name)
                 } else {
                     name
                 };
@@ -159,7 +173,12 @@ fn build(dirs: &[PathBuf], entries: &mut Vec<PathBuf>) -> HMENU {
             pos += 1;
         }
         if pos == 0 {
-            AppendMenuW(menu, MF_STRING | 0x0001 /* MF_GRAYED */, 0, wide("(Empty)").as_ptr());
+            AppendMenuW(
+                menu,
+                MF_STRING | 0x0001, /* MF_GRAYED */
+                0,
+                wide("(Empty)").as_ptr(),
+            );
         }
         menu
     }
@@ -173,11 +192,31 @@ pub fn build_root() -> HMENU {
         let root = CreatePopupMenu();
         let settings = CreatePopupMenu();
         AppendMenuW(settings, MF_STRING, ID_SETTINGS, wide("Settings").as_ptr());
-        AppendMenuW(settings, MF_STRING, ID_CONTROL, wide("Control Panel").as_ptr());
-        AppendMenuW(settings, MF_STRING, ID_TASKMGR, wide("Task Manager").as_ptr());
+        AppendMenuW(
+            settings,
+            MF_STRING,
+            ID_CONTROL,
+            wide("Control Panel").as_ptr(),
+        );
+        AppendMenuW(
+            settings,
+            MF_STRING,
+            ID_TASKMGR,
+            wide("Task Manager").as_ptr(),
+        );
 
-        AppendMenuW(root, MF_POPUP, programs as usize, wide("&Programs").as_ptr());
-        AppendMenuW(root, MF_POPUP, settings as usize, wide("&Settings").as_ptr());
+        AppendMenuW(
+            root,
+            MF_POPUP,
+            programs as usize,
+            wide("&Programs").as_ptr(),
+        );
+        AppendMenuW(
+            root,
+            MF_POPUP,
+            settings as usize,
+            wide("&Settings").as_ptr(),
+        );
         AppendMenuW(root, MF_STRING, ID_CMD, wide("&Command Prompt").as_ptr());
         AppendMenuW(root, MF_STRING, ID_RUN, wide("&Run...").as_ptr());
         AppendMenuW(root, MF_SEPARATOR, 0, null());
@@ -185,7 +224,13 @@ pub fn build_root() -> HMENU {
         AppendMenuW(root, MF_STRING, ID_RESTART, wide("R&estart").as_ptr());
         AppendMenuW(root, MF_STRING, ID_SHUTDOWN, wide("Sh&ut down").as_ptr());
         let n = entries.len();
-        OPEN.with(|o| *o.borrow_mut() = Some(Open { root, entries, icons: vec![None; n] }));
+        OPEN.with(|o| {
+            *o.borrow_mut() = Some(Open {
+                root,
+                entries,
+                icons: vec![None; n],
+            })
+        });
         root
     }
 }
@@ -209,7 +254,8 @@ fn icon(id: u32, size: i32) -> Option<HICON> {
 fn expand(s: &str) -> Option<Vec<u16>> {
     let src = wide(s);
     let mut buf = vec![0u16; 1024];
-    let n = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let n = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+        as usize;
     if n == 0 || n > buf.len() {
         return None;
     }
@@ -220,7 +266,8 @@ fn expand(s: &str) -> Option<Vec<u16>> {
 fn extract(file: &str, index: i32, size: i32) -> Option<HICON> {
     let f = expand(file)?;
     let mut h: HICON = null_mut();
-    let n = unsafe { PrivateExtractIconsW(f.as_ptr(), index, size, size, &mut h, null_mut(), 1, 0) };
+    let n =
+        unsafe { PrivateExtractIconsW(f.as_ptr(), index, size, size, &mut h, null_mut(), 1, 0) };
     (n == 1 && !h.is_null()).then_some(h)
 }
 
@@ -255,7 +302,15 @@ pub fn file_icon(path: &Path, size: i32) -> HICON {
 fn shell_icon(path: &Path) -> HICON {
     let mut fi: SHFILEINFOW = unsafe { zeroed() };
     let w = wide(&path.to_string_lossy());
-    unsafe { SHGetFileInfoW(w.as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON) };
+    unsafe {
+        SHGetFileInfoW(
+            w.as_ptr(),
+            0,
+            &mut fi,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_SMALLICON,
+        )
+    };
     fi.hIcon
 }
 
@@ -278,7 +333,19 @@ pub fn draw(di: &DrawItem, dpi: u32) -> bool {
     let s = (16 * dpi / 96) as i32;
     if let Some(ic) = icon(di.item_id, s) {
         let r = di.rc_item;
-        unsafe { DrawIconEx(di.hdc, r.left, r.top + (r.bottom - r.top - s) / 2, ic, s, s, 0, null_mut(), DI_NORMAL) };
+        unsafe {
+            DrawIconEx(
+                di.hdc,
+                r.left,
+                r.top + (r.bottom - r.top - s) / 2,
+                ic,
+                s,
+                s,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            )
+        };
     }
     true
 }
@@ -306,7 +373,9 @@ pub fn run_dialog(owner: HWND) {
 pub fn run(owner: HWND, cmd: usize) {
     let target = OPEN.with(|o| {
         let open = o.borrow_mut().take();
-        let t = cmd.checked_sub(ID_FIRST_ENTRY).and_then(|i| open.as_ref()?.entries.get(i).cloned());
+        let t = cmd
+            .checked_sub(ID_FIRST_ENTRY)
+            .and_then(|i| open.as_ref()?.entries.get(i).cloned());
         drop(open);
         t
     });
@@ -326,7 +395,9 @@ pub fn run(owner: HWND, cmd: usize) {
             let _ = Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
         }
         ID_SHUTDOWN => {
-            let _ = Command::new("shutdown.exe").args(["/s", "/hybrid", "/t", "0"]).spawn();
+            let _ = Command::new("shutdown.exe")
+                .args(["/s", "/hybrid", "/t", "0"])
+                .spawn();
         }
         _ => {
             if let Some(p) = target {

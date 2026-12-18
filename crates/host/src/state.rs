@@ -14,7 +14,10 @@ impl Store {
         let root = common::data_dir();
         let dir = root.join("state");
         let _ = fs::create_dir_all(&dir);
-        Store { dir, journal: root.join("journal") }
+        Store {
+            dir,
+            journal: root.join("journal"),
+        }
     }
 
     fn path(&self, key: &str) -> io::Result<PathBuf> {
@@ -52,6 +55,8 @@ impl Store {
 
     /// fileops left unfinished jobs.
     pub fn journal_pending(&self) -> bool {
-        fs::read_dir(&self.journal).map(|mut d| d.next().is_some()).unwrap_or(false)
+        fs::read_dir(&self.journal)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false)
     }
 }

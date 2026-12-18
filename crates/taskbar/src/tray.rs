@@ -7,10 +7,12 @@
 use std::collections::HashSet;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, POINT};
-use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CopyIcon, DestroyIcon, GetWindowThreadProcessId, IsWindow, PostMessageW, HICON,
-    WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER,
+    AllowSetForegroundWindow, CopyIcon, DestroyIcon, GetWindowThreadProcessId, IsWindow,
+    PostMessageW, HICON, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WM_USER,
 };
 
 pub const SIGNATURE: u32 = 0x3475_3423;
@@ -79,7 +81,10 @@ impl Nid<'_> {
     }
     fn wstr(&self, o: usize, chars: usize) -> Option<String> {
         let b = self.0.get(o..o + chars * 2)?;
-        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u: Vec<u16> = b
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
         let end = u.iter().position(|&c| c == 0).unwrap_or(u.len());
         Some(String::from_utf16_lossy(&u[..end]))
     }
@@ -96,7 +101,11 @@ pub static TRAY_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32:
 
 fn tray_px() -> i32 {
     match TRAY_PX.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON) },
+        0 => unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+                windows_sys::Win32::UI::WindowsAndMessaging::SM_CXSMICON,
+            )
+        },
         n => n,
     }
 }
@@ -122,7 +131,9 @@ unsafe extern "system" fn owner_exited(ctx: *mut core::ffi::c_void, _timeout: u8
 /// Wait (no polling) for the owner's process to end, so its icons go away even when
 /// it never sent NIM_DELETE (crash, kill).
 fn watch_owner(hwnd: HWND) {
-    use windows_sys::Win32::System::Threading::{RegisterWaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE, WT_EXECUTEONLYONCE};
+    use windows_sys::Win32::System::Threading::{
+        RegisterWaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE, WT_EXECUTEONLYONCE,
+    };
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     let Ok(mut w) = WATCHED.lock() else { return };
@@ -135,7 +146,15 @@ fn watch_owner(hwnd: HWND) {
             return;
         }
         let mut wait = null_mut();
-        if RegisterWaitForSingleObject(&mut wait, p, Some(owner_exited), pid as usize as _, INFINITE, WT_EXECUTEONLYONCE) == 0 {
+        if RegisterWaitForSingleObject(
+            &mut wait,
+            p,
+            Some(owner_exited),
+            pid as usize as _,
+            INFINITE,
+            WT_EXECUTEONLYONCE,
+        ) == 0
+        {
             CloseHandle(p);
             return;
         }
@@ -165,7 +184,11 @@ fn apply(t: &mut TrayIcon, nid: &Nid, flags: u32) {
         // Own a copy: the app may DestroyIcon right after the call.
         let h = nid.u32(O_ICON).unwrap_or(0) as i32 as isize as HICON;
         // Resampled to the tray size once here (smooth), else a plain copy.
-        let c = if h.is_null() { null_mut() } else { crate::sys::fit_icon(h, tray_px()).unwrap_or_else(|| unsafe { CopyIcon(h) }) };
+        let c = if h.is_null() {
+            null_mut()
+        } else {
+            crate::sys::fit_icon(h, tray_px()).unwrap_or_else(|| unsafe { CopyIcon(h) })
+        };
         if !t.icon.is_null() {
             unsafe { DestroyIcon(t.icon) };
         }
@@ -175,7 +198,10 @@ fn apply(t: &mut TrayIcon, nid: &Nid, flags: u32) {
         t.tip = nid.wstr(O_TIP, 128).unwrap_or_default();
     }
     if flags & NIF_STATE != 0 {
-        let (st, mask) = (nid.u32(O_STATE).unwrap_or(0), nid.u32(O_STATEMASK).unwrap_or(0));
+        let (st, mask) = (
+            nid.u32(O_STATE).unwrap_or(0),
+            nid.u32(O_STATEMASK).unwrap_or(0),
+        );
         if mask & NIS_HIDDEN != 0 {
             t.hidden = st & NIS_HIDDEN != 0;
         }
@@ -184,17 +210,24 @@ fn apply(t: &mut TrayIcon, nid: &Nid, flags: u32) {
 
 /// Handle one WM_COPYDATA (dwData = 1) payload. Return value goes back to Shell_NotifyIcon.
 pub fn handle(list: &mut Vec<TrayIcon>, data: &[u8]) -> bool {
-    if data.len() < 8 + O_ICON + 4 || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != SIGNATURE {
+    if data.len() < 8 + O_ICON + 4
+        || u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != SIGNATURE
+    {
         return false;
     }
     let msg = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
     let rest = &data[8..];
     let cb = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
     let nid = Nid(&rest[..cb.clamp(O_ICON + 4, rest.len())]);
-    let (Some(hwnd), Some(id), Some(flags)) = (nid.u32(O_HWND), nid.u32(O_ID), nid.u32(O_FLAGS)) else {
+    let (Some(hwnd), Some(id), Some(flags)) = (nid.u32(O_HWND), nid.u32(O_ID), nid.u32(O_FLAGS))
+    else {
         return false;
     };
-    let guid = if flags & NIF_GUID != 0 { nid.guid() } else { None };
+    let guid = if flags & NIF_GUID != 0 {
+        nid.guid()
+    } else {
+        None
+    };
     // Icons whose owner window is gone are ghosts: drop them before matching.
     if !cfg!(test) {
         list.retain(|t| t.alive()); // tests use made-up window handles
@@ -203,14 +236,32 @@ pub fn handle(list: &mut Vec<TrayIcon>, data: &[u8]) -> bool {
     // both forms must not end up with two icons.
     let pos = guid
         .and_then(|g| list.iter().position(|t| t.guid == Some(g)))
-        .or_else(|| list.iter().position(|t| t.hwnd == hwnd && t.id == id && (guid.is_none() || t.guid.is_none())));
+        .or_else(|| {
+            list.iter()
+                .position(|t| t.hwnd == hwnd && t.id == id && (guid.is_none() || t.guid.is_none()))
+        });
     match (msg, pos) {
         (NIM_ADD, None) => {
             let key = match guid {
                 Some(g) => g.iter().map(|b| format!("{b:02x}")).collect(),
-                None => format!("{}#{id}", exe_of(hwnd as i32 as isize as HWND).unwrap_or_default().to_lowercase()),
+                None => format!(
+                    "{}#{id}",
+                    exe_of(hwnd as i32 as isize as HWND)
+                        .unwrap_or_default()
+                        .to_lowercase()
+                ),
             };
-            let mut t = TrayIcon { hwnd, id, guid, callback: 0, icon: null_mut(), tip: String::new(), hidden: false, version: 0, key };
+            let mut t = TrayIcon {
+                hwnd,
+                id,
+                guid,
+                callback: 0,
+                icon: null_mut(),
+                tip: String::new(),
+                hidden: false,
+                version: 0,
+                key,
+            };
             apply(&mut t, &nid, flags);
             list.push(t);
             watch_owner(hwnd as i32 as isize as HWND);
@@ -264,7 +315,12 @@ fn hidden_file() -> std::path::PathBuf {
 
 /// Keys of icons the user moved into the overflow popup.
 pub fn load_hidden() -> HashSet<String> {
-    std::fs::read_to_string(hidden_file()).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
+    std::fs::read_to_string(hidden_file())
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 pub fn save_hidden(set: &HashSet<String>) {
@@ -293,7 +349,10 @@ pub fn notify(t: &TrayIcon, mouse: u32, pt: POINT) {
         }
         let post = |m: u32| {
             let (wp, lp) = if t.version >= 4 {
-                (makelong(pt.x, pt.y) as usize, makelong(m as i32, t.id as i32) as isize)
+                (
+                    makelong(pt.x, pt.y) as usize,
+                    makelong(m as i32, t.id as i32) as isize,
+                )
             } else {
                 (t.id as usize, m as isize)
             };
@@ -333,9 +392,12 @@ mod tests {
     #[test]
     fn add_modify_delete() {
         let mut l = Vec::new();
-        assert!(handle(&mut l, &frame(NIM_ADD, 10, 1, NIF_MESSAGE | NIF_TIP)));
+        assert!(handle(
+            &mut l,
+            &frame(NIM_ADD, 10, 1, NIF_MESSAGE | NIF_TIP)
+        ));
         assert!(handle(&mut l, &frame(NIM_ADD, 10, 1, 0))); // re-add = modify
-    assert_eq!(l.len(), 1);
+        assert_eq!(l.len(), 1);
         assert_eq!(l[0].tip, "hi");
         assert_eq!(l[0].callback, 0x8001);
         assert!(handle(&mut l, &frame(NIM_MODIFY, 10, 1, NIF_STATE)));

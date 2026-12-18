@@ -6,8 +6,8 @@ use common::slog;
 use std::path::PathBuf;
 use std::thread;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-    REG_EXPAND_SZ, REG_SZ,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY,
+    KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ,
 };
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -68,7 +68,9 @@ fn approved(sub: &str, name: &str) -> bool {
 
 /// RunOnce: delete before run, or after run for names starting with '!'.
 fn run_once(root: HKEY, wait: bool) {
-    let Some(k) = Key::open(root, RUNONCE, KEY_READ | KEY_SET_VALUE) else { return };
+    let Some(k) = Key::open(root, RUNONCE, KEY_READ | KEY_SET_VALUE) else {
+        return;
+    };
     let mut vals = k.values();
     vals.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, ty, data) in vals {
@@ -88,7 +90,9 @@ fn run_once(root: HKEY, wait: bool) {
 }
 
 fn run_key(root: HKEY, wow: u32, approved_sub: &str) {
-    let Some(k) = Key::open(root, RUN, KEY_READ | wow) else { return };
+    let Some(k) = Key::open(root, RUN, KEY_READ | wow) else {
+        return;
+    };
     for (name, ty, data) in k.values() {
         if name.is_empty() || !is_string(ty) {
             continue;
@@ -103,7 +107,9 @@ fn run_key(root: HKEY, wow: u32, approved_sub: &str) {
 }
 
 fn folder(dir: PathBuf) {
-    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.eq_ignore_ascii_case("desktop.ini") || !approved("StartupFolder", &name) {

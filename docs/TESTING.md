@@ -208,3 +208,9 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 | 2026-12-18 | (this) | Aero on, light and dark, accent-on-title-bars on and off: Settings and Files over a colourful wallpaper; click another window with 'Fade to solid' and with 'Keep glass'; RDP | wallpaper blurred behind (not one flat colour); fade -> solid / keep -> still glass; sidebar fully drawn; RDP solid |
 | 2026-12-18 | proto/shader-backdrop | look.ini: aero=1, shader=aero (or liquid); open Settings, drag it over windows and between monitors, play a video behind it | blurred backdrop follows smoothly, no lag on drag, no yellow capture border; report RAM and GPU % in Task Manager |
 | 2026-12-18 | proto/shader-backdrop | look.ini aero=1 + shader=aero/liquid; open Settings (tb-compositor starts), drag across monitors, resize, play a video behind; kill tb-compositor; close Settings and wait 30 s | backdrop follows, no lag; after kill: normal glass; compositor exits; report RAM of both and GPU % |
+
+### Shader backdrops in Files and the copy window (branch proto/shader-backdrop)
+1. look.ini: `aero=1`, `shader=aero`. Open Files and Settings, start a big copy. Expect: accent-tinted blurred glass, a soft diagonal sheen that stays put as you move the window (moves slightly).
+2. `shader=liquid`: glass looks like a lens, the edges magnify the background.
+3. Several Files windows at once: each gets its own backdrop. Report tb-compositor RAM (`tools/mem.ps1`).
+4. End tb-compositor in Task Manager: every window falls back to normal glass, nothing crashes.

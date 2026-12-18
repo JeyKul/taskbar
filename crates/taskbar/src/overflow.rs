@@ -47,13 +47,21 @@ impl St {
         let (c, pad) = (self.cell(), self.s(6));
         let x = pad + (k % COLS) as i32 * c;
         let y = pad + (k / COLS) as i32 * c;
-        RECT { left: x, top: y, right: x + c, bottom: y + c }
+        RECT {
+            left: x,
+            top: y,
+            right: x + c,
+            bottom: y + c,
+        }
     }
     fn size(&self) -> (i32, i32) {
         let n = self.items.len().max(1);
         let cols = n.min(COLS) as i32;
         let rows = n.div_ceil(COLS) as i32;
-        (cols * self.cell() + 2 * self.s(6), rows * self.cell() + 2 * self.s(6))
+        (
+            cols * self.cell() + 2 * self.s(6),
+            rows * self.cell() + 2 * self.s(6),
+        )
     }
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
         (0..self.items.len()).find(|&k| {
@@ -77,13 +85,34 @@ fn create(dpi: u32) -> bool {
             ..zeroed()
         };
         RegisterClassExW(&wc);
-        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.as_ptr(), wide("Hidden icons").as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            cls.as_ptr(),
+            wide("Hidden icons").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
         if h.is_null() {
             return false;
         }
         let corner: u32 = 2;
         DwmSetWindowAttribute(h, 33, &corner as *const _ as _, 4);
-        ST.with(|c| *c.borrow_mut() = Some(St { h, dpi, items: Vec::new(), hot: None, drag: None }));
+        ST.with(|c| {
+            *c.borrow_mut() = Some(St {
+                h,
+                dpi,
+                items: Vec::new(),
+                hot: None,
+                drag: None,
+            })
+        });
         true
     }
 }
@@ -119,7 +148,11 @@ pub fn toggle(chev: RECT, bottom: bool, dpi: u32) {
     };
     let gap = dpi as i32 * 8 / 96;
     let x = (chev.left + chev.right) / 2 - w / 2;
-    let y = if bottom { chev.top - ht - gap } else { chev.bottom + gap };
+    let y = if bottom {
+        chev.top - ht - gap
+    } else {
+        chev.bottom + gap
+    };
     unsafe {
         common::anim::fade_in(h, 120);
         SetWindowPos(h, HWND_TOPMOST, x, y, w, ht, SWP_SHOWWINDOW);
@@ -139,7 +172,15 @@ fn refresh_or_hide() {
         (s.h, w, ht)
     }) {
         unsafe {
-            SetWindowPos(h, null_mut(), 0, 0, w, ht, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(
+                h,
+                null_mut(),
+                0,
+                0,
+                w,
+                ht,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             InvalidateRect(h, null(), 0);
         }
     }
@@ -154,7 +195,12 @@ fn fill(dc: HDC, r: &RECT, c: u32) {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let xy = || ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+    let xy = || {
+        (
+            (lp & 0xFFFF) as i16 as i32,
+            ((lp >> 16) & 0xFFFF) as i16 as i32,
+        )
+    };
     let t = &W7_FLAT;
     match m {
         WM_ERASEBKGND => return 1,
@@ -170,9 +216,28 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     let r = s.cell_rect(k);
                     if s.hot == Some(k) {
                         let p = s.s(2);
-                        fill(dc, &RECT { left: r.left + p, top: r.top + p, right: r.right - p, bottom: r.bottom - p }, t.hover);
+                        fill(
+                            dc,
+                            &RECT {
+                                left: r.left + p,
+                                top: r.top + p,
+                                right: r.right - p,
+                                bottom: r.bottom - p,
+                            },
+                            t.hover,
+                        );
                     }
-                    DrawIconEx(dc, r.left + (r.right - r.left - ic) / 2, r.top + (r.bottom - r.top - ic) / 2, *icon, ic, ic, 0, null_mut(), DI_NORMAL);
+                    DrawIconEx(
+                        dc,
+                        r.left + (r.right - r.left - ic) / 2,
+                        r.top + (r.bottom - r.top - ic) / 2,
+                        *icon,
+                        ic,
+                        ic,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
                 }
             });
             EndPaint(h, &ps);
@@ -237,7 +302,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_RBUTTONUP => {
             let (x, y) = xy();
-            if let Some(Some(i)) = with(|s| s.hit(x, y).and_then(|k| s.items.get(k)).map(|it| it.0)) {
+            if let Some(Some(i)) = with(|s| s.hit(x, y).and_then(|k| s.items.get(k)).map(|it| it.0))
+            {
                 hide();
                 bar::tray_click(i, WM_RBUTTONDOWN);
                 bar::tray_click(i, WM_RBUTTONUP);

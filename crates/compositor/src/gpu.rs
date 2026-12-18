@@ -5,24 +5,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::core::{Interface, PCSTR};
 use windows::Foundation::TypedEventHandler;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_DRIVER_TYPE_HARDWARE, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
+use windows::Win32::Graphics::Direct3D::{
+    ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE,
+};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
 
 pub type Result<T> = windows::core::Result<T>;
 
-/// Downscale before blurring: cheap, and a wide blur for free.
-const DOWN: u32 = 4;
+/// Downscale before blurring (the blur sigma is given in full-size px and scaled).
+const DOWN: u32 = 2;
 
 const HEADER: &str = r#"
 cbuffer P : register(b0) {
@@ -30,14 +41,18 @@ cbuffer P : register(b0) {
     float4 Size;   // output w, h; capture w, h (px)
     float4 Misc;   // time (s), focus (1 = active), dark (1/0), scale (dpi / 96)
     float4 Mouse;  // cursor in output px: x, y; inside (1/0); 0
-    float4 Dir;    // blur passes: texel step x, y
+    float4 Dir;    // blur passes: texel step x, y; sigma (low-res px); 0
+    float4 Tint;   // accent colour rgb (0..1); glass tint setting (0..1)
+    float4 Screen; // window client in the virtual desktop: x, y; desktop w, h (px)
+    float4 Desk;   // desktop origin x, y; 0; 0
 };
 Texture2D Src : register(t0);     // the monitor (raw)
-Texture2D Blur : register(t1);    // window region, blurred, 1/4 size
+Texture2D Blur : register(t1);    // window region, blurred, 1/2 size
 Texture2D Content : register(t2); // the app's own pixels (premultiplied)
 SamplerState Lin : register(s0);
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 float2 screen_uv(float2 uv) { return (Region.xy + uv * Region.zw) / Size.zw; }
+float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 "#;
 
 const VS: &str = r#"
@@ -49,9 +64,10 @@ V vs(uint id : SV_VertexID) {
 }
 "#;
 
+/// Capture -> half-size copy of the window's region (box filter).
 const DOWNSAMPLE: &str = r#"
 float4 main(V i) : SV_Target {
-    float2 t = 1.0 / Size.zw;
+    float2 t = 0.5 / Size.zw;
     float2 u = screen_uv(i.uv);
     float4 c = Src.Sample(Lin, u + t * float2(-1, -1)) + Src.Sample(Lin, u + t * float2(1, -1))
              + Src.Sample(Lin, u + t * float2(-1, 1)) + Src.Sample(Lin, u + t * float2(1, 1));
@@ -59,11 +75,14 @@ float4 main(V i) : SV_Target {
 }
 "#;
 
+/// One direction of a Gaussian, radius ceil(2.3 sigma) taps each side.
 const BLUR: &str = r#"
 float4 main(V i) : SV_Target {
+    float s = max(Dir.z, 0.3);
+    int r = min((int)ceil(s * 2.3), 32);
     float4 c = 0; float w = 0;
-    [unroll] for (int k = -8; k <= 8; k++) {
-        float g = exp(-(k * k) / 32.0);
+    [loop] for (int k = -r; k <= r; k++) {
+        float g = exp(-(k * k) / (2 * s * s));
         c += Src.Sample(Lin, i.uv + Dir.xy * k) * g; w += g;
     }
     return c / w;
@@ -75,40 +94,59 @@ const CONTENT: &str = r#"
 float4 main(V i) : SV_Target { return Content.Sample(Lin, i.uv); }
 "#;
 
+/// Windows 7 Aero, the way Win7 (and OpenGlass, reimplemented from its description)
+/// composes it: blur * blur balance + luminance * afterglow + colour * colour balance;
+/// inactive windows carry 40% of the colour and more blur. Plus the glass reflection:
+/// soft diagonal light fixed to the desktop, moving 13% with the window (parallax).
 const AERO: &str = r#"
+// blur: 3
 float4 main(V i) : SV_Target {
-    float3 c = Blur.Sample(Lin, i.uv).rgb;
-    float g = dot(c, float3(0.299, 0.587, 0.114));
-    c = lerp(g.xxx, c, 1.2);
-    float2 p = i.uv * Size.xy / Misc.w;
-    float s = sin((p.x + p.y * 0.55) / 70.0) * 0.5 + 0.5;
-    c += 0.05 * s * s * s;
+    float3 b = Blur.Sample(Lin, i.uv).rgb;
+    float t = Tint.w;                                  // glass tint slider 0..1
+    float op = lerp(0.4, 1.0, Misc.y);                 // colourisation opacity: inactive 0.4
+    float colorBal = (0.08 + 0.42 * t) * op;
+    float afterBal = 0.43 * (1 - 0.5 * t);
+    float blurBal = 1 - (1 - (0.49 - 0.3 * t)) * op;
+    float3 c = blurBal * b + luma(b) * Tint.rgb * afterBal + Tint.rgb * colorBal;
+    // Reflection: desktop-anchored, parallax 13% of the window's offset from centre.
+    float2 px = Screen.xy + i.uv * Size.xy;
+    float2 centre = Desk.xy + Screen.zw * 0.5;
+    float2 win = Screen.xy + Size.xy * 0.5;
+    float2 rp = (px - Desk.xy - (win - centre) * float2(0.13, 0)) / Misc.w;
+    float band = dot(rp, normalize(float2(1, 0.62)));
+    float s1 = pow(saturate(sin(band / 260.0) * 0.5 + 0.5), 6);
+    float s2 = pow(saturate(sin(band / 97.0 + 1.7) * 0.5 + 0.5), 10);
+    c += (0.10 * s1 + 0.05 * s2) * lerp(0.6, 1.0, Misc.y);
     float n = frac(sin(dot(i.uv * Size.xy, float2(12.9898, 78.233))) * 43758.5453);
-    c += (n - 0.5) / 128.0;
+    c += (n - 0.5) / 255.0;
     return float4(saturate(c), 1);
 }
 "#;
 
+/// Liquid glass after OverShifted/LiquidGlass (MIT): a superellipse pane (n = 3); near its
+/// rim the background is sampled closer to the centre along f(dist) = 1 - b * (c e)^(-d dist - a),
+/// a magnifying lens edge; noise; edge light that varies with the angle.
 const LIQUID: &str = r#"
-float sd(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, 0)) + min(max(q.x, q.y), 0) - r; }
+// blur: 10
 float4 main(V i) : SV_Target {
-    float2 px = i.uv * Size.xy, h = Size.xy * 0.5;
-    float r = 10 * Misc.w, rim = 36 * Misc.w;
-    float d = sd(px - h, h, r);
-    float t = saturate(1 + d / rim);
-    float2 n = normalize(float2(sd(px + float2(1, 0) - h, h, r) - sd(px - float2(1, 0) - h, h, r),
-                                sd(px + float2(0, 1) - h, h, r) - sd(px - float2(0, 1) - h, h, r)) + 1e-5);
-    float2 off = -n * (t * t * t * 48 * Misc.w);
-    float2 u = i.uv + off / Size.xy, k = n * t * t * 3 * Misc.w / Size.xy;
-    float3 raw = float3(Src.Sample(Lin, screen_uv(u - k)).r, Src.Sample(Lin, screen_uv(u)).g, Src.Sample(Lin, screen_uv(u + k)).b);
-    float3 c = lerp(raw, Blur.Sample(Lin, u).rgb, 0.9);
-    c = lerp(c, Misc.z > 0.5 ? float3(0.08, 0.08, 0.1) : float3(1, 1, 1), 0.08);
-    float spec = pow(t, 5) * saturate(dot(n, normalize(float2(-1, -1))) * 0.5 + 0.5);
-    c += spec * 0.45 * (0.6 + 0.4 * Misc.y);
-    return float4(saturate(c), 1);
+    const float n = 3.0, a = 0.7, b = 2.3, c = 5.2, d = 6.9;
+    float2 p = (i.uv - 0.5) * 2;
+    float2 q = abs(p) + 1e-6;
+    float sd = (pow(q.x, n) + pow(q.y, n) - 1) / (n * sqrt(pow(q.x, 2 * n - 2) + pow(q.y, 2 * n - 2)) + 1e-5);
+    float dist = -sd;                                   // 0 at the rim, grows inward
+    float f = saturate(1 - b * pow(c * 2.718281828, -d * dist - a));
+    float2 uv = p * f * 0.5 + 0.5;
+    float3 col = Blur.Sample(Lin, uv).rgb;
+    float t0 = saturate(0.5 - dist);
+    float S = t0 * t0 * (3 - 2 * t0);
+    float G = sin(atan2(p.y, p.x) - 0.5);
+    col *= 1 + G * S * 0.25 * lerp(0.6, 1.0, Misc.y);
+    float nz = frac(sin(dot(i.uv * Size.xy * 1e-3, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    col += nz * 0.06;
+    col = lerp(col, Misc.z > 0.5 ? float3(0.06, 0.06, 0.08) : float3(1, 1, 1), 0.06);
+    return float4(saturate(col), 1);
 }
 "#;
-
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Consts {
@@ -117,6 +155,9 @@ struct Consts {
     misc: [f32; 4],
     mouse: [f32; 4],
     dir: [f32; 4],
+    tint: [f32; 4],
+    screen: [f32; 4],
+    desk: [f32; 4],
 }
 
 pub struct Tex {
@@ -150,6 +191,8 @@ pub struct Target {
     pub h: u32,
     pub dark: bool,
     pub shader: String,
+    /// Accent colour (0..1) and the glass tint setting (0..1), read at attach.
+    pub tint: [f32; 4],
     pub swap: IDXGISwapChain1,
     pub handle: HANDLE,
     content: Tex,
@@ -174,7 +217,8 @@ pub struct Gpu {
     ps_down: ID3D11PixelShader,
     ps_blur: ID3D11PixelShader,
     ps_content: ID3D11PixelShader,
-    finals: HashMap<String, ID3D11PixelShader>,
+    /// Final passes by name, with their blur sigma (full-size px).
+    finals: HashMap<String, (ID3D11PixelShader, f32)>,
     cb: ID3D11Buffer,
     samp: ID3D11SamplerState,
     blend: ID3D11BlendState,
@@ -185,10 +229,27 @@ pub struct Gpu {
 fn compile(src: &str, entry: &str, target: &str) -> Result<ID3DBlob> {
     let (entry, target) = (format!("{entry}\0"), format!("{target}\0"));
     let (mut code, mut errs) = (None, None);
-    let r = unsafe { D3DCompile(src.as_ptr() as _, src.len(), PCSTR(b"tb\0".as_ptr()), None, None, PCSTR(entry.as_ptr()), PCSTR(target.as_ptr()), 0, 0, &mut code, Some(&mut errs)) };
+    let r = unsafe {
+        D3DCompile(
+            src.as_ptr() as _,
+            src.len(),
+            PCSTR(b"tb\0".as_ptr()),
+            None,
+            None,
+            PCSTR(entry.as_ptr()),
+            PCSTR(target.as_ptr()),
+            0,
+            0,
+            &mut code,
+            Some(&mut errs),
+        )
+    };
     if let Err(e) = r {
         if let Some(b) = errs {
-            common::log::write(format_args!("shader: {}", String::from_utf8_lossy(blob(&b)).trim_end_matches('\0')));
+            common::log::write(format_args!(
+                "shader: {}",
+                String::from_utf8_lossy(blob(&b)).trim_end_matches('\0')
+            ));
         }
         return Err(e);
     }
@@ -207,7 +268,10 @@ fn final_source(name: &str) -> String {
         n => {
             let p = common::data_dir().join("shaders").join(format!("{n}.hlsl"));
             std::fs::read_to_string(&p).unwrap_or_else(|_| {
-                common::log::write(format_args!("shader {n}: not found at {}, using aero", p.display()));
+                common::log::write(format_args!(
+                    "shader {n}: not found at {}, using aero",
+                    p.display()
+                ));
                 AERO.to_string()
             })
         }
@@ -218,7 +282,17 @@ impl Gpu {
     pub fn new() -> Result<Self> {
         unsafe {
             let (mut dev, mut ctx) = (None, None);
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            )?;
             let dev: ID3D11Device = dev.unwrap();
             let ctx: ID3D11DeviceContext = ctx.unwrap();
             let dxgi: IDXGIDevice = dev.cast()?;
@@ -228,7 +302,12 @@ impl Gpu {
             let mut vs = None;
             dev.CreateVertexShader(blob(&vs_b), None, Some(&mut vs))?;
             let mut cb = None;
-            let desc = D3D11_BUFFER_DESC { ByteWidth: std::mem::size_of::<Consts>() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+            let desc = D3D11_BUFFER_DESC {
+                ByteWidth: std::mem::size_of::<Consts>() as u32,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                ..Default::default()
+            };
             dev.CreateBuffer(&desc, None, Some(&mut cb))?;
             let mut samp = None;
             let sd = D3D11_SAMPLER_DESC {
@@ -281,19 +360,32 @@ impl Gpu {
         Ok(p.unwrap())
     }
 
-    fn final_shader(&mut self, name: &str) -> Result<ID3D11PixelShader> {
+    /// The final pass and its blur. A shader states its blur on a line `// blur: <px>`
+    /// (default 8). A broken user shader: the log says why, aero stands in.
+    fn final_shader(&mut self, name: &str) -> Result<(ID3D11PixelShader, f32)> {
         if let Some(p) = self.finals.get(name) {
             return Ok(p.clone());
         }
-        // A broken user shader: the log says why, aero stands in.
-        let p = match Self::pixel(&self.dev, &final_source(name)) {
-            Ok(p) => p,
-            Err(_) => Self::pixel(&self.dev, AERO)?,
+        let src = final_source(name);
+        let sigma = |s: &str| {
+            s.lines()
+                .find_map(|l| {
+                    l.trim()
+                        .strip_prefix("// blur:")?
+                        .trim()
+                        .parse::<f32>()
+                        .ok()
+                })
+                .unwrap_or(8.0)
+                .clamp(0.5, 60.0)
+        };
+        let p = match Self::pixel(&self.dev, &src) {
+            Ok(p) => (p, sigma(&src)),
+            Err(_) => (Self::pixel(&self.dev, AERO)?, sigma(AERO)),
         };
         self.finals.insert(name.to_string(), p.clone());
         Ok(p)
     }
-
 
     fn tex(&self, w: u32, h: u32, rt: bool) -> Result<Tex> {
         unsafe {
@@ -303,33 +395,60 @@ impl Gpu {
                 MipLevels: 1,
                 ArraySize: 1,
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | if rt { D3D11_BIND_RENDER_TARGET.0 } else { 0 }) as u32,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0
+                    | if rt { D3D11_BIND_RENDER_TARGET.0 } else { 0 })
+                    as u32,
                 ..Default::default()
             };
             let mut t = None;
             self.dev.CreateTexture2D(&d, None, Some(&mut t))?;
             let tex: ID3D11Texture2D = t.unwrap();
             let mut srv = None;
-            self.dev.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            self.dev
+                .CreateShaderResourceView(&tex, None, Some(&mut srv))?;
             let mut rtv = None;
             if rt {
-                self.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
+                self.dev
+                    .CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
             }
-            Ok(Tex { tex, srv: srv.unwrap(), rtv, w: w.max(1), h: h.max(1) })
+            Ok(Tex {
+                tex,
+                srv: srv.unwrap(),
+                rtv,
+                w: w.max(1),
+                h: h.max(1),
+            })
         }
     }
 
     /// A swap chain on a composition surface handle for `hwnd` (the handle goes to its app).
-    pub fn target(&mut self, hwnd: HWND, w: u32, h: u32, dark: bool, shader: &str) -> Result<Target> {
+    pub fn target(
+        &mut self,
+        hwnd: HWND,
+        w: u32,
+        h: u32,
+        dark: bool,
+        shader: &str,
+        tint: [f32; 4],
+    ) -> Result<Target> {
         unsafe {
-            let handle = DCompositionCreateSurfaceHandle(0x0003 /* COMPOSITIONOBJECT_ALL_ACCESS */, None)?;
+            let handle = DCompositionCreateSurfaceHandle(
+                0x0003, /* COMPOSITIONOBJECT_ALL_ACCESS */
+                None,
+            )?;
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: w.max(1),
                 Height: h.max(1),
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 BufferCount: 2,
                 Scaling: DXGI_SCALING_STRETCH,
@@ -337,7 +456,10 @@ impl Gpu {
                 AlphaMode: DXGI_ALPHA_MODE_IGNORE,
                 ..Default::default()
             };
-            let swap = match self.media.CreateSwapChainForCompositionSurfaceHandle(&self.dev, handle, &desc, None) {
+            let swap = match self
+                .media
+                .CreateSwapChainForCompositionSurfaceHandle(&self.dev, handle, &desc, None)
+            {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = windows::Win32::Foundation::CloseHandle(handle);
@@ -352,6 +474,7 @@ impl Gpu {
                 h,
                 dark,
                 shader: shader.to_string(),
+                tint,
                 swap,
                 handle,
                 content: self.tex(w, h, false)?,
@@ -362,7 +485,15 @@ impl Gpu {
     }
 
     pub fn resize(&self, t: &mut Target, w: u32, h: u32) -> Result<()> {
-        unsafe { t.swap.ResizeBuffers(2, w.max(1), h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))? };
+        unsafe {
+            t.swap.ResizeBuffers(
+                2,
+                w.max(1),
+                h.max(1),
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )?
+        };
         let (sw, sh) = ((w / DOWN).max(1), (h / DOWN).max(1));
         t.content = self.tex(w, h, false)?;
         t.small = (self.tex(sw, sh, true)?, self.tex(sw, sh, true)?);
@@ -374,7 +505,10 @@ impl Gpu {
 
     /// New app pixels (premultiplied BGRA, top-down, t.w x t.h).
     pub fn upload(&self, t: &mut Target, px: *const u8) {
-        unsafe { self.ctx.UpdateSubresource(&t.content.tex, 0, None, px as _, t.w * 4, 0) };
+        unsafe {
+            self.ctx
+                .UpdateSubresource(&t.content.tex, 0, None, px as _, t.w * 4, 0)
+        };
         t.has_content = true;
     }
 
@@ -385,16 +519,30 @@ impl Gpu {
             return Ok(());
         }
         unsafe {
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
             let _ = GetMonitorInfoW(m, &mut mi);
-            let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            let interop =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
             let item: GraphicsCaptureItem = interop.CreateForMonitor(m)?;
-            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&self.wrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, item.Size()?)?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &self.wrt,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                item.Size()?,
+            )?;
             let pending = Arc::new(AtomicBool::new(false));
             let (p2, mv) = (pending.clone(), m.0 as usize);
             pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
                 if !p2.swap(true, Ordering::AcqRel) {
-                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(notify as _, msg, mv, 0);
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        notify as _,
+                        msg,
+                        mv,
+                        0,
+                    );
                 }
                 Ok(())
             }))?;
@@ -402,7 +550,14 @@ impl Gpu {
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
             session.StartCapture()?;
-            self.caps.push(Capture { mon: m, rc: mi.rcMonitor, pool, session, pending, tex: None });
+            self.caps.push(Capture {
+                mon: m,
+                rc: mi.rcMonitor,
+                pool,
+                session,
+                pending,
+                tex: None,
+            });
         }
         Ok(())
     }
@@ -414,7 +569,9 @@ impl Gpu {
 
     /// Copy the newest frame of monitor `m`. False = nothing new.
     pub fn on_frame(&mut self, m: HMONITOR) -> Result<bool> {
-        let Some(i) = self.caps.iter().position(|c| c.mon == m) else { return Ok(false) };
+        let Some(i) = self.caps.iter().position(|c| c.mon == m) else {
+            return Ok(false);
+        };
         self.caps[i].pending.store(false, Ordering::Release);
         let mut got = None;
         while let Ok(f) = self.caps[i].pool.TryGetNextFrame() {
@@ -437,13 +594,18 @@ impl Gpu {
             }
             let _ = f.Close();
             if size.Width as u32 != d.Width || size.Height as u32 != d.Height {
-                self.caps[i].pool.Recreate(&self.wrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+                self.caps[i].pool.Recreate(
+                    &self.wrt,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    size,
+                )?;
             }
         }
         Ok(true)
     }
 
-    fn consts(&self, t: &Target, rc: &RECT, cap: &Tex, dir: [f32; 2]) -> Consts {
+    fn consts(&self, t: &Target, rc: &RECT, cap: &Tex, dir: [f32; 3]) -> Consts {
         unsafe {
             let mut p = POINT::default();
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(t.hwnd, &mut p);
@@ -454,21 +616,65 @@ impl Gpu {
             let (mx, my) = ((cur.x - p.x) as f32, (cur.y - p.y) as f32);
             let inside = mx >= 0.0 && my >= 0.0 && mx < t.w as f32 && my < t.h as f32;
             Consts {
-                region: [(p.x - rc.left) as f32, (p.y - rc.top) as f32, t.w as f32, t.h as f32],
+                region: [
+                    (p.x - rc.left) as f32,
+                    (p.y - rc.top) as f32,
+                    t.w as f32,
+                    t.h as f32,
+                ],
                 size: [t.w as f32, t.h as f32, cap.w as f32, cap.h as f32],
-                misc: [self.t0.elapsed().as_secs_f32(), if focus { 1.0 } else { 0.0 }, if t.dark { 1.0 } else { 0.0 }, dpi as f32 / 96.0],
+                misc: [
+                    self.t0.elapsed().as_secs_f32(),
+                    if focus { 1.0 } else { 0.0 },
+                    if t.dark { 1.0 } else { 0.0 },
+                    dpi as f32 / 96.0,
+                ],
                 mouse: [mx, my, if inside { 1.0 } else { 0.0 }, 0.0],
-                dir: [dir[0], dir[1], 0.0, 0.0],
+                dir: [dir[0], dir[1], dir[2], 0.0],
+                tint: t.tint,
+                screen: [
+                    p.x as f32,
+                    p.y as f32,
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN) as f32,
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN) as f32,
+                ],
+                desk: [
+                    GetSystemMetrics(SM_XVIRTUALSCREEN) as f32,
+                    GetSystemMetrics(SM_YVIRTUALSCREEN) as f32,
+                    0.0,
+                    0.0,
+                ],
             }
         }
     }
 
-    fn pass(&self, ps: &ID3D11PixelShader, rtv: &ID3D11RenderTargetView, vp: (f32, f32), srvs: [Option<ID3D11ShaderResourceView>; 3], c: &Consts, blend: bool) {
+    fn pass(
+        &self,
+        ps: &ID3D11PixelShader,
+        rtv: &ID3D11RenderTargetView,
+        vp: (f32, f32),
+        srvs: [Option<ID3D11ShaderResourceView>; 3],
+        c: &Consts,
+        blend: bool,
+    ) {
         unsafe {
-            self.ctx.UpdateSubresource(&self.cb, 0, None, c as *const Consts as _, 0, 0);
-            self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
-            self.ctx.OMSetBlendState(if blend { Some(&self.blend) } else { None }, None, 0xFFFF_FFFF);
-            let v = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: vp.0, Height: vp.1, MinDepth: 0.0, MaxDepth: 1.0 };
+            self.ctx
+                .UpdateSubresource(&self.cb, 0, None, c as *const Consts as _, 0, 0);
+            self.ctx
+                .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            self.ctx.OMSetBlendState(
+                if blend { Some(&self.blend) } else { None },
+                None,
+                0xFFFF_FFFF,
+            );
+            let v = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: vp.0,
+                Height: vp.1,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
             self.ctx.RSSetViewports(Some(&[v]));
             self.ctx.PSSetShader(ps, None);
             self.ctx.PSSetShaderResources(0, Some(&srvs));
@@ -484,29 +690,67 @@ impl Gpu {
         if !self.caps.iter().any(|c| c.mon == m && c.tex.is_some()) {
             return Ok(false);
         }
-        let ps = self.final_shader(&t.shader)?;
+        let (ps, sigma) = self.final_shader(&t.shader)?;
+        let sigma = sigma / DOWN as f32;
         let cap = self.caps.iter().find(|c| c.mon == m).unwrap();
         let ct = cap.tex.as_ref().unwrap();
         unsafe {
-            self.ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.ctx.IASetInputLayout(None);
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetSamplers(0, Some(&[Some(self.samp.clone())]));
-            self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
+            self.ctx
+                .PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
         }
         let (a, b) = &t.small;
         let small = (a.w as f32, a.h as f32);
-        let c = self.consts(t, &cap.rc, ct, [0.0, 0.0]);
-        self.pass(&self.ps_down, a.rtv.as_ref().unwrap(), small, [Some(ct.srv.clone()), None, None], &c, false);
-        let c = self.consts(t, &cap.rc, ct, [1.0 / a.w as f32, 0.0]);
-        self.pass(&self.ps_blur, b.rtv.as_ref().unwrap(), small, [Some(a.srv.clone()), None, None], &c, false);
-        let c = self.consts(t, &cap.rc, ct, [0.0, 1.0 / a.h as f32]);
-        self.pass(&self.ps_blur, a.rtv.as_ref().unwrap(), small, [Some(b.srv.clone()), None, None], &c, false);
-        let c = self.consts(t, &cap.rc, ct, [0.0, 0.0]);
+        let c = self.consts(t, &cap.rc, ct, [0.0, 0.0, 0.0]);
+        self.pass(
+            &self.ps_down,
+            a.rtv.as_ref().unwrap(),
+            small,
+            [Some(ct.srv.clone()), None, None],
+            &c,
+            false,
+        );
+        let c = self.consts(t, &cap.rc, ct, [1.0 / a.w as f32, 0.0, sigma]);
+        self.pass(
+            &self.ps_blur,
+            b.rtv.as_ref().unwrap(),
+            small,
+            [Some(a.srv.clone()), None, None],
+            &c,
+            false,
+        );
+        let c = self.consts(t, &cap.rc, ct, [0.0, 1.0 / a.h as f32, sigma]);
+        self.pass(
+            &self.ps_blur,
+            a.rtv.as_ref().unwrap(),
+            small,
+            [Some(b.srv.clone()), None, None],
+            &c,
+            false,
+        );
+        let c = self.consts(t, &cap.rc, ct, [0.0, 0.0, 0.0]);
         let full = (t.w as f32, t.h as f32);
-        self.pass(&ps, rtv, full, [Some(ct.srv.clone()), Some(a.srv.clone()), None], &c, false);
+        self.pass(
+            &ps,
+            rtv,
+            full,
+            [Some(ct.srv.clone()), Some(a.srv.clone()), None],
+            &c,
+            false,
+        );
         if t.has_content {
-            self.pass(&self.ps_content, rtv, full, [None, None, Some(t.content.srv.clone())], &c, true);
+            self.pass(
+                &self.ps_content,
+                rtv,
+                full,
+                [None, None, Some(t.content.srv.clone())],
+                &c,
+                true,
+            );
         }
         Ok(true)
     }
@@ -516,7 +760,8 @@ impl Gpu {
         unsafe {
             let buf: ID3D11Texture2D = t.swap.GetBuffer(0)?;
             let mut rtv = None;
-            self.dev.CreateRenderTargetView(&buf, None, Some(&mut rtv))?;
+            self.dev
+                .CreateRenderTargetView(&buf, None, Some(&mut rtv))?;
             if self.draw(t, rtv.as_ref().unwrap())? {
                 t.swap.Present(0, DXGI_PRESENT(0)).ok()?;
             }
@@ -537,7 +782,10 @@ impl Gpu {
                 MipLevels: 1,
                 ArraySize: 1,
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Usage: D3D11_USAGE_STAGING,
                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                 ..Default::default()
@@ -550,7 +798,10 @@ impl Gpu {
             self.ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
             let mut px = Vec::with_capacity((t.w * t.h * 4) as usize);
             for y in 0..t.h as usize {
-                let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), (t.w * 4) as usize);
+                let row = std::slice::from_raw_parts(
+                    (m.pData as *const u8).add(y * m.RowPitch as usize),
+                    (t.w * 4) as usize,
+                );
                 px.extend(row.chunks(4).flat_map(|p| [p[0], p[1], p[2], 255]));
             }
             self.ctx.Unmap(&st, 0);

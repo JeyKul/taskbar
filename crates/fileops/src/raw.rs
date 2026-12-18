@@ -10,21 +10,33 @@
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE,
+    INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, DeleteFileW, GetFileInformationByHandle, GetFileInformationByHandleEx, ReadFile, SetFileTime, WriteFile,
-    BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED,
-    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_STREAM_INFO, FileStreamInfo, OPEN_EXISTING,
+    CreateFileW, DeleteFileW, FileStreamInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, ReadFile, SetFileTime, WriteFile, BY_HANDLE_FILE_INFORMATION,
+    CREATE_ALWAYS, CREATE_NEW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED,
+    FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_SEQUENTIAL_SCAN,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_STREAM_INFO, OPEN_EXISTING,
 };
 
 /// Files up to this size take the fast path.
 pub const SMALL_MAX: u64 = 1 << 20;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
-const SPECIAL: u32 = FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_REPARSE_POINT;
-const KEEP: u32 = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+const SPECIAL: u32 = FILE_ATTRIBUTE_ENCRYPTED
+    | FILE_ATTRIBUTE_COMPRESSED
+    | FILE_ATTRIBUTE_SPARSE_FILE
+    | FILE_ATTRIBUTE_REPARSE_POINT;
+const KEEP: u32 = FILE_ATTRIBUTE_READONLY
+    | FILE_ATTRIBUTE_HIDDEN
+    | FILE_ATTRIBUTE_SYSTEM
+    | FILE_ATTRIBUTE_ARCHIVE
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
 
 thread_local! {
     static BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -50,7 +62,15 @@ fn last() -> i32 {
 /// `None`: not a plain small file, use CopyFile2 (nothing was written).
 pub fn copy(src: &[u16], dst: &[u16], overwrite: bool) -> Option<Raw> {
     unsafe {
-        let hs = CreateFileW(src.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, null(), OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, null_mut());
+        let hs = CreateFileW(
+            src.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_SEQUENTIAL_SCAN,
+            null_mut(),
+        );
         if hs == INVALID_HANDLE_VALUE {
             return None; // let CopyFile2 report the error the usual way
         }
@@ -65,7 +85,13 @@ pub fn copy(src: &[u16], dst: &[u16], overwrite: bool) -> Option<Raw> {
         }
         // More than the unnamed data stream (e.g. Zone.Identifier): CopyFile2 copies those.
         let mut sbuf = [0u64; 128];
-        if GetFileInformationByHandleEx(hs.0, FileStreamInfo, sbuf.as_mut_ptr().cast(), std::mem::size_of_val(&sbuf) as u32) == 0 {
+        if GetFileInformationByHandleEx(
+            hs.0,
+            FileStreamInfo,
+            sbuf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&sbuf) as u32,
+        ) == 0
+        {
             return None;
         }
         let si = &*(sbuf.as_ptr() as *const FILE_STREAM_INFO);
@@ -79,7 +105,14 @@ pub fn copy(src: &[u16], dst: &[u16], overwrite: bool) -> Option<Raw> {
             let mut got = 0usize;
             loop {
                 let mut n = 0u32;
-                if ReadFile(hs.0, b.as_mut_ptr().add(got), (b.len() - got) as u32, &mut n, null_mut()) == 0 {
+                if ReadFile(
+                    hs.0,
+                    b.as_mut_ptr().add(got),
+                    (b.len() - got) as u32,
+                    &mut n,
+                    null_mut(),
+                ) == 0
+                {
                     return None;
                 }
                 if n == 0 {
@@ -97,16 +130,40 @@ pub fn copy(src: &[u16], dst: &[u16], overwrite: bool) -> Option<Raw> {
                 0 => FILE_ATTRIBUTE_NORMAL,
                 a => a,
             };
-            let hd = CreateFileW(dst.as_ptr(), GENERIC_WRITE, 0, null(), if overwrite { CREATE_ALWAYS } else { CREATE_NEW }, attrs, null_mut());
+            let hd = CreateFileW(
+                dst.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                null(),
+                if overwrite { CREATE_ALWAYS } else { CREATE_NEW },
+                attrs,
+                null_mut(),
+            );
             if hd == INVALID_HANDLE_VALUE {
                 let e = last();
-                return Some(if (e == ERROR_FILE_EXISTS as i32 || e == ERROR_ALREADY_EXISTS as i32) && !overwrite { Raw::Exists } else { Raw::Failed(e) });
+                return Some(
+                    if (e == ERROR_FILE_EXISTS as i32 || e == ERROR_ALREADY_EXISTS as i32)
+                        && !overwrite
+                    {
+                        Raw::Exists
+                    } else {
+                        Raw::Failed(e)
+                    },
+                );
             }
             let hd = H(hd);
             let mut off = 0usize;
             while off < got {
                 let mut n = 0u32;
-                if WriteFile(hd.0, b.as_ptr().add(off), (got - off) as u32, &mut n, null_mut()) == 0 || n == 0 {
+                if WriteFile(
+                    hd.0,
+                    b.as_ptr().add(off),
+                    (got - off) as u32,
+                    &mut n,
+                    null_mut(),
+                ) == 0
+                    || n == 0
+                {
                     let e = last();
                     drop(hd);
                     DeleteFileW(dst.as_ptr());
@@ -114,7 +171,13 @@ pub fn copy(src: &[u16], dst: &[u16], overwrite: bool) -> Option<Raw> {
                 }
                 off += n as usize;
             }
-            if SetFileTime(hd.0, &fi.ftCreationTime, &fi.ftLastAccessTime, &fi.ftLastWriteTime) == 0 {
+            if SetFileTime(
+                hd.0,
+                &fi.ftCreationTime,
+                &fi.ftLastAccessTime,
+                &fi.ftLastWriteTime,
+            ) == 0
+            {
                 let e = last();
                 drop(hd);
                 DeleteFileW(dst.as_ptr());
@@ -148,7 +211,10 @@ mod tests {
         let (sw, tw) = (wide(&s.to_string_lossy()), wide(&t.to_string_lossy()));
         assert!(matches!(copy(&sw, &tw, false), Some(Raw::Done(70_000))));
         assert_eq!(std::fs::read(&t).unwrap(), data);
-        let (ms, mt) = (std::fs::metadata(&s).unwrap(), std::fs::metadata(&t).unwrap());
+        let (ms, mt) = (
+            std::fs::metadata(&s).unwrap(),
+            std::fs::metadata(&t).unwrap(),
+        );
         assert_eq!(ms.last_write_time(), mt.last_write_time());
         // Second copy without overwrite: exists, content untouched.
         std::fs::write(&s, b"other").unwrap();
@@ -157,7 +223,11 @@ mod tests {
         assert!(matches!(copy(&sw, &tw, true), Some(Raw::Done(5))));
         assert_eq!(std::fs::read(&t).unwrap(), b"other");
         // Alternate data stream: falls back.
-        std::fs::write(d.join("a.bin:Zone.Identifier"), b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        std::fs::write(
+            d.join("a.bin:Zone.Identifier"),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
         assert!(copy(&sw, &wide(&d.join("c.bin").to_string_lossy()), false).is_none());
         assert!(!d.join("c.bin").exists());
         let _ = std::fs::remove_dir_all(&d);

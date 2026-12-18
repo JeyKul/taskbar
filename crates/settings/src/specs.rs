@@ -6,9 +6,12 @@ use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::Registry::{
+    RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+};
 use windows_sys::Win32::System::SystemInformation::{
-    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemInfo, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetSystemInfo, GetTickCount64,
+    GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
 };
 
 #[derive(Default, Clone)]
@@ -28,7 +31,17 @@ fn reg_sz(key: &str, val: &str) -> String {
     let (k, v) = (wide(key), wide(val));
     let mut buf = [0u16; 512];
     let mut size = (buf.len() * 2) as u32;
-    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            k.as_ptr(),
+            v.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr() as _,
+            &mut size,
+        )
+    };
     if r != 0 {
         return String::new();
     }
@@ -40,7 +53,17 @@ fn reg_dw(key: &str, val: &str) -> Option<u32> {
     let (k, v) = (wide(key), wide(val));
     let mut d = 0u32;
     let mut size = 4u32;
-    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut d as *mut _ as _, &mut size) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            k.as_ptr(),
+            v.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut d as *mut _ as _,
+            &mut size,
+        )
+    };
     (r == 0).then_some(d)
 }
 
@@ -63,8 +86,15 @@ pub fn read() -> Specs {
         }
     }
     let bios = r"HARDWARE\DESCRIPTION\System\BIOS";
-    let (maker, product) = (reg_sz(bios, "SystemManufacturer"), reg_sz(bios, "SystemProductName"));
-    s.model = [maker, product].into_iter().filter(|x| !x.is_empty() && !x.eq_ignore_ascii_case("System manufacturer")).collect::<Vec<_>>().join(" ");
+    let (maker, product) = (
+        reg_sz(bios, "SystemManufacturer"),
+        reg_sz(bios, "SystemProductName"),
+    );
+    s.model = [maker, product]
+        .into_iter()
+        .filter(|x| !x.is_empty() && !x.eq_ignore_ascii_case("System manufacturer"))
+        .collect::<Vec<_>>()
+        .join(" ");
 
     let cv = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let build: u32 = reg_sz(cv, "CurrentBuild").parse().unwrap_or(0);
@@ -74,18 +104,35 @@ pub fn read() -> Specs {
     }
     s.os = os;
     let disp = reg_sz(cv, "DisplayVersion");
-    let ubr = reg_dw(cv, "UBR").map(|u| format!(".{u}")).unwrap_or_default();
-    s.version = if disp.is_empty() { format!("Build {build}{ubr}") } else { format!("{disp} (build {build}{ubr})") };
+    let ubr = reg_dw(cv, "UBR")
+        .map(|u| format!(".{u}"))
+        .unwrap_or_default();
+    s.version = if disp.is_empty() {
+        format!("Build {build}{ubr}")
+    } else {
+        format!("{disp} (build {build}{ubr})")
+    };
 
-    let cpu = reg_sz(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
+    let cpu = reg_sz(
+        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+        "ProcessorNameString",
+    );
     let mut si: SYSTEM_INFO = unsafe { zeroed() };
     unsafe { GetSystemInfo(&mut si) };
-    s.cpu = format!("{} ({} threads)", cpu.split_whitespace().collect::<Vec<_>>().join(" "), si.dwNumberOfProcessors);
+    s.cpu = format!(
+        "{} ({} threads)",
+        cpu.split_whitespace().collect::<Vec<_>>().join(" "),
+        si.dwNumberOfProcessors
+    );
 
     let mut ms: MEMORYSTATUSEX = unsafe { zeroed() };
     ms.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
     if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 {
-        s.ram = format!("{} ({} in use)", gb(ms.ullTotalPhys), gb(ms.ullTotalPhys - ms.ullAvailPhys));
+        s.ram = format!(
+            "{} ({} in use)",
+            gb(ms.ullTotalPhys),
+            gb(ms.ullTotalPhys - ms.ullAvailPhys)
+        );
     }
 
     let mut gpus: Vec<String> = Vec::new();
@@ -107,12 +154,21 @@ pub fn read() -> Specs {
     let (mut free, mut total) = (0u64, 0u64);
     let w = wide(&root);
     if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), null_mut(), &mut total, &mut free) } != 0 {
-        s.disk = format!("{} free of {} ({})", gb(free), gb(total), root.trim_end_matches('\\'));
+        s.disk = format!(
+            "{} free of {} ({})",
+            gb(free),
+            gb(total),
+            root.trim_end_matches('\\')
+        );
     }
 
     let up = unsafe { GetTickCount64() } / 1000;
     let (d, h, m) = (up / 86400, up / 3600 % 24, up / 60 % 60);
-    s.uptime = if d > 0 { format!("{d} d {h} h {m} min") } else { format!("{h} h {m} min") };
+    s.uptime = if d > 0 {
+        format!("{d} d {h} h {m} min")
+    } else {
+        format!("{h} h {m} min")
+    };
     s
 }
 
@@ -125,7 +181,14 @@ impl Specs {
             ("Storage", &self.disk),
             ("Edition", &self.os),
             ("Version", &self.version),
-            ("Device", if self.model.is_empty() { "-" } else { &self.model }),
+            (
+                "Device",
+                if self.model.is_empty() {
+                    "-"
+                } else {
+                    &self.model
+                },
+            ),
             ("Up time", &self.uptime),
         ]
     }

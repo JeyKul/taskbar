@@ -2,6 +2,7 @@
 //! Copy/Cut/Paste/Delete/Rename are routed to our own handlers so they go through
 //! fileops; everything else is invoked by the shell.
 
+use common::shell;
 use common::wide;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -9,11 +10,14 @@ use windows::core::{Interface, PCSTR, PCWSTR, PSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, ILFindLastID, ILFree, SHBindToParent, SHParseDisplayName, CMF_CANRENAME,
-    CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, GCS_VERBA,
+    IContextMenu, IContextMenu2, IContextMenu3, ILFindLastID, ILFree, IShellFolder, SHBindToParent,
+    SHParseDisplayName, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO,
+    GCS_VERBA,
 };
-use common::shell;
-use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, GetMenuItemCount, InsertMenuW, MF_SEPARATOR, TrackPopupMenuEx, MF_BYPOSITION, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreatePopupMenu, DestroyMenu, GetMenuItemCount, InsertMenuW, TrackPopupMenuEx, MF_BYPOSITION,
+    MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+};
 
 // Our own items, above the shell's id range.
 const ID_PIN_TB: u32 = 0x8001;
@@ -51,7 +55,10 @@ pub fn handle_msg(m: u32, wp: usize, lp: isize) -> Option<isize> {
         unsafe {
             if let Ok(c3) = cm.cast::<IContextMenu3>() {
                 let mut r = LRESULT(0);
-                if c3.HandleMenuMsg2(m, WPARAM(wp), LPARAM(lp), Some(&mut r)).is_ok() {
+                if c3
+                    .HandleMenuMsg2(m, WPARAM(wp), LPARAM(lp), Some(&mut r))
+                    .is_ok()
+                {
                     return Some(r.0);
                 }
             } else if let Ok(c2) = cm.cast::<IContextMenu2>() {
@@ -85,10 +92,17 @@ pub fn drag(owner: isize, paths: &[PathBuf]) {
                 SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None)?;
                 pidls.0.push(pidl);
             }
-            let Some(&first) = pidls.0.first() else { return Ok(()) };
+            let Some(&first) = pidls.0.first() else {
+                return Ok(());
+            };
             let folder: IShellFolder = SHBindToParent(first, None)?;
-            let children: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|&p| ILFindLastID(p) as *const ITEMIDLIST).collect();
-            let data: windows::Win32::System::Com::IDataObject = folder.GetUIObjectOf(HWND(owner as _), &children, None)?;
+            let children: Vec<*const ITEMIDLIST> = pidls
+                .0
+                .iter()
+                .map(|&p| ILFindLastID(p) as *const ITEMIDLIST)
+                .collect();
+            let data: windows::Win32::System::Com::IDataObject =
+                folder.GetUIObjectOf(HWND(owner as _), &children, None)?;
             let all = windows::Win32::System::Ole::DROPEFFECT(7); // copy | move | link
             windows::Win32::UI::Shell::SHDoDragDrop(HWND(owner as _), &data, None, all)?;
             Ok(())
@@ -106,11 +120,25 @@ pub fn show(owner: isize, paths: &[PathBuf], x: i32, y: i32, extended: bool) -> 
 }
 
 /// Like `show`, with the caller's own items (id, text) above Properties.
-pub fn show_with(owner: isize, paths: &[PathBuf], x: i32, y: i32, extended: bool, extra: &[(u32, &str)]) -> Action {
+pub fn show_with(
+    owner: isize,
+    paths: &[PathBuf],
+    x: i32,
+    y: i32,
+    extended: bool,
+    extra: &[(u32, &str)],
+) -> Action {
     unsafe { show_inner(HWND(owner as _), paths, x, y, extended, extra) }.unwrap_or(Action::None)
 }
 
-unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: bool, extra: &[(u32, &str)]) -> windows::core::Result<Action> {
+unsafe fn show_inner(
+    owner: HWND,
+    paths: &[PathBuf],
+    x: i32,
+    y: i32,
+    extended: bool,
+    extra: &[(u32, &str)],
+) -> windows::core::Result<Action> {
     let mut pidls = Pidls(Vec::new());
     for p in paths {
         let w = wide(&p.to_string_lossy());
@@ -118,9 +146,15 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
         SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None)?;
         pidls.0.push(pidl);
     }
-    let Some(&first) = pidls.0.first() else { return Ok(Action::None) };
+    let Some(&first) = pidls.0.first() else {
+        return Ok(Action::None);
+    };
     let folder: IShellFolder = SHBindToParent(first, None)?;
-    let children: Vec<*const ITEMIDLIST> = pidls.0.iter().map(|&p| ILFindLastID(p) as *const ITEMIDLIST).collect();
+    let children: Vec<*const ITEMIDLIST> = pidls
+        .0
+        .iter()
+        .map(|&p| ILFindLastID(p) as *const ITEMIDLIST)
+        .collect();
     let cm: IContextMenu = folder.GetUIObjectOf(owner, &children, None)?;
     let menu = CreatePopupMenu()?;
     const FIRST: u32 = 1;
@@ -134,11 +168,31 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
     let pin_target = (paths.len() == 1 && shell::pinnable(&paths[0])).then(|| paths[0].clone());
     let (tb, sm) = (shell::taskbar_pins(), shell::start_pins());
     if let (Some(p), Some(tb), Some(sm)) = (&pin_target, &tb, &sm) {
-        let t1 = if shell::is_pinned(tb, p) { "Unpin from taskbar" } else { "Pin to taskbar" };
-        let t2 = if shell::is_pinned(sm, p) { "Unpin from Start menu" } else { "Pin to Start menu" };
+        let t1 = if shell::is_pinned(tb, p) {
+            "Unpin from taskbar"
+        } else {
+            "Pin to taskbar"
+        };
+        let t2 = if shell::is_pinned(sm, p) {
+            "Unpin from Start menu"
+        } else {
+            "Pin to Start menu"
+        };
         let (w1, w2) = (wide(t1), wide(t2));
-        let _ = InsertMenuW(menu, 1, MF_BYPOSITION | MF_STRING, ID_PIN_TB as usize, PCWSTR(w1.as_ptr()));
-        let _ = InsertMenuW(menu, 2, MF_BYPOSITION | MF_STRING, ID_PIN_SM as usize, PCWSTR(w2.as_ptr()));
+        let _ = InsertMenuW(
+            menu,
+            1,
+            MF_BYPOSITION | MF_STRING,
+            ID_PIN_TB as usize,
+            PCWSTR(w1.as_ptr()),
+        );
+        let _ = InsertMenuW(
+            menu,
+            2,
+            MF_BYPOSITION | MF_STRING,
+            ID_PIN_SM as usize,
+            PCWSTR(w2.as_ptr()),
+        );
     }
     if !extra.is_empty() {
         let n = GetMenuItemCount(menu).max(1) as u32;
@@ -146,11 +200,18 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
         let _ = InsertMenuW(menu, at, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
         for (k, (id, text)) in extra.iter().enumerate() {
             let w = wide(text);
-            let _ = InsertMenuW(menu, at + 1 + k as u32, MF_BYPOSITION | MF_STRING, (ID_EXTRA + id) as usize, PCWSTR(w.as_ptr()));
+            let _ = InsertMenuW(
+                menu,
+                at + 1 + k as u32,
+                MF_BYPOSITION | MF_STRING,
+                (ID_EXTRA + id) as usize,
+                PCWSTR(w.as_ptr()),
+            );
         }
     }
     ACTIVE.with(|a| *a.borrow_mut() = Some(cm.clone()));
-    let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None).0 as u32;
+    let cmd =
+        TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None).0 as u32;
     ACTIVE.with(|a| *a.borrow_mut() = None);
     let mut out = Action::None;
     if cmd >= ID_EXTRA && cmd < ID_EXTRA + 0x100 {
@@ -171,7 +232,16 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
     if cmd >= FIRST && cmd < ID_PIN_TB {
         let id = (cmd - FIRST) as usize;
         let mut verb = [0u8; 64];
-        let v = if cm.GetCommandString(id, GCS_VERBA, None, PSTR(verb.as_mut_ptr()), verb.len() as u32).is_ok() {
+        let v = if cm
+            .GetCommandString(
+                id,
+                GCS_VERBA,
+                None,
+                PSTR(verb.as_mut_ptr()),
+                verb.len() as u32,
+            )
+            .is_ok()
+        {
             let n = verb.iter().position(|&c| c == 0).unwrap_or(0);
             String::from_utf8_lossy(&verb[..n]).to_ascii_lowercase()
         } else {
@@ -183,7 +253,9 @@ unsafe fn show_inner(owner: HWND, paths: &[PathBuf], x: i32, y: i32, extended: b
             "paste" => Action::Paste,
             "delete" => Action::Delete,
             "rename" => Action::Rename,
-            "open" | "explore" | "opennewprocess" if paths.iter().all(|p| p.is_dir()) => Action::Open,
+            "open" | "explore" | "opennewprocess" if paths.iter().all(|p| p.is_dir()) => {
+                Action::Open
+            }
             "opennewwindow" | "opennewtab" if paths.iter().all(|p| p.is_dir()) => Action::OpenNew,
             _ => {
                 let ci = CMINVOKECOMMANDINFO {

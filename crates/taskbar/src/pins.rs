@@ -24,8 +24,12 @@ impl Pin {
         }
         // A "File Explorer" pin also stands for our own file manager.
         // (Its shortcut has no file target, only the shell's Explorer CLSID.)
-        let explorer = self.exe.ends_with("\\explorer.exe") || self.exe.starts_with("::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
-        self.exe == exe || (explorer && (exe.ends_with("\\tb-files.exe") || exe.ends_with("\\explorer.exe")))
+        let explorer = self.exe.ends_with("\\explorer.exe")
+            || self
+                .exe
+                .starts_with("::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
+        self.exe == exe
+            || (explorer && (exe.ends_with("\\tb-files.exe") || exe.ends_with("\\explorer.exe")))
     }
 }
 
@@ -38,8 +42,12 @@ pub fn folder() -> Option<PathBuf> {
 pub type Stamp = Vec<(PathBuf, Option<SystemTime>)>;
 
 pub fn stamp() -> Stamp {
-    let Some(dir) = folder() else { return Vec::new() };
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Some(dir) = folder() else {
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut v: Stamp = rd
         .flatten()
         .map(|e| e.path())
@@ -56,9 +64,14 @@ pub fn stamp() -> Stamp {
 pub fn load(st: &Stamp, icon_px: i32) -> Vec<Pin> {
     st.iter()
         .map(|(p, _)| Pin {
-            name: p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            name: p
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             icon: startmenu::file_icon(p, icon_px),
-            exe: common::shell::link_target(p).map(|t| t.to_string_lossy().to_lowercase()).unwrap_or_default(),
+            exe: common::shell::link_target(p)
+                .map(|t| t.to_string_lossy().to_lowercase())
+                .unwrap_or_default(),
             path: p.clone(),
         })
         .collect()
@@ -76,7 +89,9 @@ pub fn free(pins: &mut Vec<Pin>) {
 pub fn launch(p: &Pin, verb: Option<&str>) {
     // The "File Explorer" pin opens our file manager (explorer.exe started while we
     // are the shell would make itself the shell).
-    let explorer = p.exe.ends_with("\\explorer.exe") || p.exe.starts_with("::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
+    let explorer = p.exe.ends_with("\\explorer.exe")
+        || p.exe
+            .starts_with("::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
     if explorer && verb.is_none() && common::shell::sibling("tb-files.exe").is_some() {
         common::shell::open_folder(std::path::Path::new(""));
         return;
@@ -92,7 +107,9 @@ fn default_app(what: &str) -> Option<(String, String)> {
         let verb = common::wide("open");
         let mut b = [0u16; 520];
         let mut n = b.len() as u32;
-        let r = unsafe { AssocQueryStringW(0, kind, w.as_ptr(), verb.as_ptr(), b.as_mut_ptr(), &mut n) };
+        let r = unsafe {
+            AssocQueryStringW(0, kind, w.as_ptr(), verb.as_ptr(), b.as_mut_ptr(), &mut n)
+        };
         if r != 0 {
             return None;
         }
@@ -100,11 +117,16 @@ fn default_app(what: &str) -> Option<(String, String)> {
         (!s.is_empty()).then_some(s)
     };
     let exe = q(2)?; // ASSOCSTR_EXECUTABLE
-    // Store apps have no plain exe to pin.
+                     // Store apps have no plain exe to pin.
     if exe.to_lowercase().contains("\\windowsapps\\") || !std::path::Path::new(&exe).exists() {
         return None;
     }
-    let name = q(4).unwrap_or_else(|| std::path::Path::new(&exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()); // FRIENDLYAPPNAME
+    let name = q(4).unwrap_or_else(|| {
+        std::path::Path::new(&exe)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }); // FRIENDLYAPPNAME
     Some((name, exe))
 }
 
@@ -120,18 +142,35 @@ pub fn seed() {
     // The first version also pinned tools that belong in the Start menu: take back
     // exactly the links it made (same name, same target).
     if common::data_dir().join("pins-seeded").exists() {
-        for (name, exe) in [("Notepad", "notepad.exe"), ("Terminal", "wt.exe"), ("Terminal", "cmd.exe"), ("Task Manager", "taskmgr.exe"), ("Calculator", "calc.exe"), ("Control Panel", "tb-settings.exe")] {
+        for (name, exe) in [
+            ("Notepad", "notepad.exe"),
+            ("Terminal", "wt.exe"),
+            ("Terminal", "cmd.exe"),
+            ("Task Manager", "taskmgr.exe"),
+            ("Calculator", "calc.exe"),
+            ("Control Panel", "tb-settings.exe"),
+        ] {
             let l = dir.join(format!("{name}.lnk"));
-            if common::shell::link_target(&l).is_some_and(|t| t.to_string_lossy().to_lowercase().ends_with(exe)) {
+            if common::shell::link_target(&l)
+                .is_some_and(|t| t.to_string_lossy().to_lowercase().ends_with(exe))
+            {
                 let _ = std::fs::remove_file(&l);
             }
         }
         common::shell::notify_pins_changed();
     }
-    let have: Vec<String> = stamp().iter().filter_map(|(p, _)| common::shell::link_target(p)).map(|t| t.to_string_lossy().to_lowercase()).collect();
+    let have: Vec<String> = stamp()
+        .iter()
+        .filter_map(|(p, _)| common::shell::link_target(p))
+        .map(|t| t.to_string_lossy().to_lowercase())
+        .collect();
     let has = |needle: &str| have.iter().any(|t| t.ends_with(needle));
-    let files = common::shell::sibling("tb-files.exe").map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let explorer = has("explorer.exe") || has("tb-files.exe") || have.iter().any(|t| t.starts_with("::{52205fd8"));
+    let files = common::shell::sibling("tb-files.exe")
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let explorer = has("explorer.exe")
+        || has("tb-files.exe")
+        || have.iter().any(|t| t.starts_with("::{52205fd8"));
     let mut list: Vec<(String, String)> = Vec::new();
     if !explorer && !files.is_empty() {
         list.push(("Files".into(), files));
@@ -143,7 +182,10 @@ pub fn seed() {
     }
     for (name, target) in list {
         let t = std::path::Path::new(&target);
-        let exe = t.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let exe = t
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         if !t.exists() || has(&format!("\\{exe}")) {
             continue;
         }

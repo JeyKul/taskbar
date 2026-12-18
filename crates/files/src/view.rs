@@ -10,26 +10,33 @@ use std::collections::HashSet;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{SIZE, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GetStockObject, GradientFill, InvalidateRect,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, GRADIENT_FILL_RECT_V, GRADIENT_RECT, HDC, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateFontIndirectW, CreateFontW,
+    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    GetStockObject, GradientFill, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    GRADIENT_FILL_RECT_V, GRADIENT_RECT, HDC, HFONT, LOGFONTW, PAINTSTRUCT, PS_SOLID, SRCCOPY,
     TRANSPARENT, TRIVERTEX,
 };
-use windows_sys::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification};
+use windows_sys::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows_sys::Win32::UI::Controls::{
-    ImageList_Draw, SetWindowTheme, HDITEMW, NMCUSTOMDRAW, LVCOLUMNW, NMHDR, NMITEMACTIVATE, NMLISTVIEW, NMLVDISPINFOW, NMLVFINDITEMW, NMLVKEYDOWN,
-    NMTREEVIEWW, TVINSERTSTRUCTW, TVITEMW,
+    ImageList_Draw, SetWindowTheme, HDITEMW, LVCOLUMNW, NMCUSTOMDRAW, NMHDR, NMITEMACTIVATE,
+    NMLISTVIEW, NMLVDISPINFOW, NMLVFINDITEMW, NMLVKEYDOWN, NMTREEVIEWW, TVINSERTSTRUCTW, TVITEMW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::Shell::{
-    SHGetImageList, SHGetKnownFolderPath, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Videos,
+    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+    SHGetImageList, SHGetKnownFolderPath,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -72,7 +79,10 @@ unsafe extern "system" fn media_tick(_: HWND, _: u32, _: usize, _: u32) {
         std::thread::spawn(move || {
             for _ in 0..30 {
                 std::thread::sleep(std::time::Duration::from_secs(1));
-                if (0..26).filter(|i| added & (1 << i) != 0).all(|i| model::volume_ready((b'A' + i as u8) as char)) {
+                if (0..26)
+                    .filter(|i| added & (1 << i) != 0)
+                    .all(|i| model::volume_ready((b'A' + i as u8) as char))
+                {
                     break;
                 }
             }
@@ -90,7 +100,9 @@ unsafe extern "system" fn post_media(h: HWND, added: LPARAM) -> i32 {
 
 fn is_files_window(h: HWND) -> bool {
     let mut buf = [0u16; 64];
-    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, buf.as_mut_ptr(), 64) } as usize;
+    let n = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, buf.as_mut_ptr(), 64)
+    } as usize;
     String::from_utf16_lossy(&buf[..n]) == CLASS
 }
 pub const CLASS: &str = "TbFilesWindow";
@@ -212,7 +224,8 @@ const EN_KILLFOCUS: u32 = 0x200;
 const SHIL_LARGE: i32 = 0;
 const SHIL_SMALL: i32 = 1;
 const SHIL_EXTRALARGE: i32 = 2;
-const IID_IIMAGELIST: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
+const IID_IIMAGELIST: windows_sys::core::GUID =
+    windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
 const ILD_TRANSPARENT: u32 = 1;
 const WM_MOUSELEAVE: u32 = 0x2A3;
 
@@ -333,7 +346,10 @@ static PASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 fn reload_pal() -> Pal {
     let mut p = if common::look::dark() { DARK } else { LIGHT };
     p.aero = common::look::aero();
-    OPACITY.store(common::look::opacity(), std::sync::atomic::Ordering::Relaxed);
+    OPACITY.store(
+        common::look::opacity(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     common::look::menus(p.dark);
     if let Ok(mut g) = PAL.write() {
         *g = p;
@@ -359,12 +375,21 @@ fn pal() -> Pal {
     if !p.aero {
         return p;
     }
-    let behind = if PASS.load(std::sync::atomic::Ordering::Relaxed) == 1 { 255.0 } else { 0.0 };
+    let behind = if PASS.load(std::sync::atomic::Ordering::Relaxed) == 1 {
+        255.0
+    } else {
+        0.0
+    };
     let v = OPACITY.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0;
     let glass = |c: u32, a: f32| {
         // Slider: 0 clear, 50 designed, 100 solid.
-        let a = if v <= 0.5 { a * v * 2.0 } else { a + (1.0 - a) * (v - 0.5) * 2.0 };
-        let one = |s: u32| ((((c >> s) & 0xFF) as f32 * a + behind * (1.0 - a)).round() as u32) << s;
+        let a = if v <= 0.5 {
+            a * v * 2.0
+        } else {
+            a + (1.0 - a) * (v - 0.5) * 2.0
+        };
+        let one =
+            |s: u32| ((((c >> s) & 0xFF) as f32 * a + behind * (1.0 - a)).round() as u32) << s;
         one(0) | one(8) | one(16)
     };
     let f = CUR_FADE.with(|c| c.get());
@@ -467,18 +492,33 @@ const NAV_ZOOM_IN: usize = 11;
 const NAV_ZOOM_OUT: usize = 12;
 const WM_AUTH: u32 = WM_APP + 6;
 /// View steps for Ctrl+mouse wheel, smallest to largest.
-const ZOOM: [(usize, bool); 6] = [(LV_VIEW_DETAILS, false), (LV_VIEW_LIST, false), (LV_VIEW_SMALLICON, false), (LV_VIEW_TILE, true), (LV_VIEW_ICON, false), (LV_VIEW_ICON, true)];
+const ZOOM: [(usize, bool); 6] = [
+    (LV_VIEW_DETAILS, false),
+    (LV_VIEW_LIST, false),
+    (LV_VIEW_SMALLICON, false),
+    (LV_VIEW_TILE, true),
+    (LV_VIEW_ICON, false),
+    (LV_VIEW_ICON, true),
+];
 
 /// System image list index of a shell folder (Computer, Network).
 fn folder_icon(id: &windows_sys::core::GUID) -> i32 {
-    use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHGetKnownFolderIDList, SHFILEINFOW, SHGFI_PIDL, SHGFI_SYSICONINDEX};
+    use windows_sys::Win32::UI::Shell::{
+        SHGetFileInfoW, SHGetKnownFolderIDList, SHFILEINFOW, SHGFI_PIDL, SHGFI_SYSICONINDEX,
+    };
     unsafe {
         let mut pidl = null_mut();
         if SHGetKnownFolderIDList(id, 0, null_mut(), &mut pidl) != 0 || pidl.is_null() {
             return model::sys_icon(Path::new("C:\\"), 0, false);
         }
         let mut fi: windows_sys::Win32::UI::Shell::SHFILEINFOW = zeroed();
-        SHGetFileInfoW(pidl as *const u16, 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_PIDL | SHGFI_SYSICONINDEX);
+        SHGetFileInfoW(
+            pidl as *const u16,
+            0,
+            &mut fi,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_PIDL | SHGFI_SYSICONINDEX,
+        );
         CoTaskMemFree(pidl as _);
         fi.iIcon
     }
@@ -488,12 +528,24 @@ fn folder_icon(id: &windows_sys::core::GUID) -> i32 {
 /// name, OS, workgroup/domain + memory, processor.
 fn pc_info() -> [String; 4] {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    use windows_sys::Win32::System::SystemInformation::{GetComputerNameExW, GlobalMemoryStatusEx, ComputerNameDnsHostname, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsHostname, GetComputerNameExW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    };
     let reg = |key: &str, name: &str| -> String {
         let (k, n) = (wide(key), wide(name));
         let mut buf = vec![0u16; 512];
         let mut len = (buf.len() * 2) as u32;
-        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut len) };
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                k.as_ptr(),
+                n.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                buf.as_mut_ptr() as _,
+                &mut len,
+            )
+        };
         if r != 0 {
             return String::new();
         }
@@ -516,10 +568,18 @@ fn pc_info() -> [String; 4] {
     ms.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
     unsafe { GlobalMemoryStatusEx(&mut ms) };
     let mut kb = 0u64;
-    unsafe { windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kb) };
-    let mem = if kb > 0 { model::fmt_bytes(kb * 1024) } else { model::fmt_bytes(ms.ullTotalPhys) };
+    unsafe {
+        windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kb)
+    };
+    let mem = if kb > 0 {
+        model::fmt_bytes(kb * 1024)
+    } else {
+        model::fmt_bytes(ms.ullTotalPhys)
+    };
     let group = unsafe {
-        use windows_sys::Win32::NetworkManagement::NetManagement::{NetApiBufferFree, NetGetJoinInformation, NETSETUP_JOIN_STATUS};
+        use windows_sys::Win32::NetworkManagement::NetManagement::{
+            NetApiBufferFree, NetGetJoinInformation, NETSETUP_JOIN_STATUS,
+        };
         let mut p: *mut u16 = null_mut();
         let mut st: NETSETUP_JOIN_STATUS = 0;
         if NetGetJoinInformation(null(), &mut p, &mut st) == 0 && !p.is_null() {
@@ -532,9 +592,19 @@ fn pc_info() -> [String; 4] {
             String::new()
         }
     };
-    let cpu = reg(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
-    [host, os, format!("{group}        Memory: {mem}"), format!("Processor: {cpu}  ({cores} threads)")]
+    let cpu = reg(
+        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+        "ProcessorNameString",
+    );
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    [
+        host,
+        os,
+        format!("{group}        Memory: {mem}"),
+        format!("Processor: {cpu}  ({cores} threads)"),
+    ]
 }
 
 pub fn s(dpi: u32, v: i32) -> i32 {
@@ -580,15 +650,41 @@ fn fonts(dpi: u32) -> (HFONT, HFONT, HFONT, HFONT) {
     unsafe {
         let mut ncm: NONCLIENTMETRICSW = zeroed();
         ncm.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
-        SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as _, 0, dpi);
+        SystemParametersInfoForDpi(
+            SPI_GETNONCLIENTMETRICS,
+            ncm.cbSize,
+            &mut ncm as *mut _ as _,
+            0,
+            dpi,
+        );
         let lf: LOGFONTW = ncm.lfMessageFont;
         let mut b = lf;
         b.lfWeight = 700;
         let mut g = lf;
         g.lfHeight = lf.lfHeight * 5 / 4;
         let face = wide("Segoe Fluent Icons");
-        let glyph = CreateFontW(-s(dpi, 14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-        (CreateFontIndirectW(&lf), CreateFontIndirectW(&b), CreateFontIndirectW(&g), glyph)
+        let glyph = CreateFontW(
+            -s(dpi, 14),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            face.as_ptr(),
+        );
+        (
+            CreateFontIndirectW(&lf),
+            CreateFontIndirectW(&b),
+            CreateFontIndirectW(&g),
+            glyph,
+        )
     }
 }
 
@@ -613,12 +709,30 @@ impl Win {
         // W7 frame: title bar in the band colour, no title text (the address bar says
         // where you are), a matching border. On glass DWM draws the frame itself.
         let d = 0xFFFF_FFFFu32; // DWMWA_COLOR_DEFAULT
-        let (cap, txt, edge) = if p.aero { (d, d, d) } else { (p.frame, p.frame, p.frame_edge) };
+        let (cap, txt, edge) = if p.aero {
+            (d, d, d)
+        } else {
+            (p.frame, p.frame, p.frame_edge)
+        };
         for (attr, c) in [(35u32, cap), (36, txt), (34, edge)] {
             DwmSetWindowAttribute(h, attr, &c as *const u32 as _, 4);
         }
-        common::look::glass(h, p.aero, p.dark);
-        let th = wide(if p.dark { "DarkMode_Explorer" } else { "Explorer" });
+        // Shader backdrop (tb-compositor) instead of DWM glass when asked for and available.
+        let shader = if p.aero {
+            common::look::shader()
+        } else {
+            String::new()
+        };
+        let shaded = !shader.is_empty() && common::backdrop::start(h, &shader, p.dark);
+        if !shaded {
+            common::backdrop::stop(h);
+        }
+        common::look::glass(h, p.aero && !shaded, p.dark);
+        let th = wide(if p.dark {
+            "DarkMode_Explorer"
+        } else {
+            "Explorer"
+        });
         SetWindowTheme(self.list, th.as_ptr(), null());
         SetWindowTheme(self.tree, th.as_ptr(), null());
         let hdr = send(self.list, 0x101F /* LVM_GETHEADER */, 0, 0) as HWND;
@@ -626,27 +740,63 @@ impl Win {
             let ht = wide("DarkMode_ItemsView");
             SetWindowTheme(hdr, if p.dark { ht.as_ptr() } else { null() }, null());
         }
-        let (bk, fg) = if p.dark { (p.white as isize, p.text as isize) } else { (p.white as isize, 0) };
+        let (bk, fg) = if p.dark {
+            (p.white as isize, p.text as isize)
+        } else {
+            (p.white as isize, 0)
+        };
         send(self.list, 0x1001 /* LVM_SETBKCOLOR */, 0, bk);
         send(self.list, 0x1026 /* LVM_SETTEXTBKCOLOR */, 0, bk);
         send(self.list, 0x1024 /* LVM_SETTEXTCOLOR */, 0, fg);
-        send(self.tree, 0x111D /* TVM_SETBKCOLOR */, 0, if p.dark { bk } else { -1 });
-        send(self.tree, 0x111E /* TVM_SETTEXTCOLOR */, 0, if p.dark { fg } else { -1 });
+        send(
+            self.tree,
+            0x111D, /* TVM_SETBKCOLOR */
+            0,
+            if p.dark { bk } else { -1 },
+        );
+        send(
+            self.tree,
+            0x111E, /* TVM_SETTEXTCOLOR */
+            0,
+            if p.dark { fg } else { -1 },
+        );
         // The tree's buffered paint leaves alpha 0 under GDI text and fills: black holes on
         // glass. As a layered window it is buffered anyway.
-        send(self.tree, TVM_SETEXTENDEDSTYLE, TVS_EX_DOUBLEBUFFER, if p.aero { 0 } else { TVS_EX_DOUBLEBUFFER as isize });
+        send(
+            self.tree,
+            TVM_SETEXTENDEDSTYLE,
+            TVS_EX_DOUBLEBUFFER,
+            if p.aero {
+                0
+            } else {
+                TVS_EX_DOUBLEBUFFER as isize
+            },
+        );
         // GDI-drawn children have no alpha: on glass each becomes its own opaque layer.
         for c in [self.list, self.tree, self.search, self.addr] {
             let ex = GetWindowLongPtrW(c, GWL_EXSTYLE) as u32;
-            let ex = if p.aero { ex | WS_EX_LAYERED } else { ex & !WS_EX_LAYERED };
+            let ex = if p.aero {
+                ex | WS_EX_LAYERED
+            } else {
+                ex & !WS_EX_LAYERED
+            };
             SetWindowLongPtrW(c, GWL_EXSTYLE, ex as isize);
             if p.aero {
                 SetLayeredWindowAttributes(c, 0, 255, LWA_ALPHA);
             }
         }
         let inactive = GetForegroundWindow() != h;
-        self.fade = if inactive && common::look::inactive_solid() { 1.0 } else { 0.0 };
-        windows_sys::Win32::Graphics::Gdi::RedrawWindow(h, null(), null_mut(), 0x1 | 0x4 | 0x80 | 0x400 /* INVALIDATE|ERASE|ALLCHILDREN|FRAME */);
+        self.fade = if inactive && common::look::inactive_solid() {
+            1.0
+        } else {
+            0.0
+        };
+        windows_sys::Win32::Graphics::Gdi::RedrawWindow(
+            h,
+            null(),
+            null_mut(),
+            0x1 | 0x4 | 0x80 | 0x400, /* INVALIDATE|ERASE|ALLCHILDREN|FRAME */
+        );
         self.repaint_children();
     }
 
@@ -672,42 +822,82 @@ impl Win {
     }
     fn back_rect(&self) -> RECT {
         let (x, y, d) = (self.s(8), self.s(7), self.s(26));
-        RECT { left: x, top: y, right: x + d, bottom: y + d }
+        RECT {
+            left: x,
+            top: y,
+            right: x + d,
+            bottom: y + d,
+        }
     }
     fn fwd_rect(&self) -> RECT {
         let b = self.back_rect();
-        RECT { left: b.right + self.s(4), right: b.right + self.s(4) + (b.right - b.left), ..b }
+        RECT {
+            left: b.right + self.s(4),
+            right: b.right + self.s(4) + (b.right - b.left),
+            ..b
+        }
     }
     fn addr_rect(&self) -> RECT {
         let (cw, _) = self.client();
-        RECT { left: self.s(72), top: self.s(8), right: cw - self.s(256), bottom: self.s(32) }
+        RECT {
+            left: self.s(72),
+            top: self.s(8),
+            right: cw - self.s(256),
+            bottom: self.s(32),
+        }
     }
     fn refresh_rect(&self) -> RECT {
         let a = self.addr_rect();
-        RECT { left: a.right - self.s(26), ..a }
+        RECT {
+            left: a.right - self.s(26),
+            ..a
+        }
     }
     fn search_rect(&self) -> RECT {
         let (cw, _) = self.client();
-        RECT { left: cw - self.s(248), top: self.s(8), right: cw - self.s(8), bottom: self.s(32) }
+        RECT {
+            left: cw - self.s(248),
+            top: self.s(8),
+            right: cw - self.s(8),
+            bottom: self.s(32),
+        }
     }
     fn cmd_rect(&self, h: Hot) -> RECT {
         let (cw, _) = self.client();
-        let (top, bot) = (self.nav_h() + self.s(4), self.nav_h() + self.cmd_h() - self.s(4));
+        let (top, bot) = (
+            self.nav_h() + self.s(4),
+            self.nav_h() + self.cmd_h() - self.s(4),
+        );
         let mut x = self.s(8);
         for (b, w) in [(Hot::Organize, 86), (Hot::Open, 60), (Hot::NewFolder, 86)] {
             if b == Hot::Open && !self.can_open() {
                 continue;
             }
-            let r = RECT { left: x, top, right: x + self.s(w), bottom: bot };
+            let r = RECT {
+                left: x,
+                top,
+                right: x + self.s(w),
+                bottom: bot,
+            };
             if b == h {
                 return r;
             }
             x = r.right + self.s(4);
         }
         if h == Hot::Views {
-            return RECT { left: cw - self.s(52), top, right: cw - self.s(8), bottom: bot };
+            return RECT {
+                left: cw - self.s(52),
+                top,
+                right: cw - self.s(8),
+                bottom: bot,
+            };
         }
-        RECT { left: 0, top: 0, right: 0, bottom: 0 }
+        RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        }
     }
 
     fn layout(&mut self) {
@@ -717,12 +907,33 @@ impl Win {
         let tw = self.tree_w();
         unsafe {
             MoveWindow(self.tree, 0, top, tw, (bot - top).max(0), 1);
-            MoveWindow(self.list, tw + 1, top, (cw - tw - 1).max(0), (bot - top).max(0), 1);
+            MoveWindow(
+                self.list,
+                tw + 1,
+                top,
+                (cw - tw - 1).max(0),
+                (bot - top).max(0),
+                1,
+            );
             let sr = self.search_rect();
             let inset = self.s(4);
-            MoveWindow(self.search, sr.left + inset, sr.top + inset, sr.right - sr.left - 2 * inset, sr.bottom - sr.top - 2 * inset, 1);
+            MoveWindow(
+                self.search,
+                sr.left + inset,
+                sr.top + inset,
+                sr.right - sr.left - 2 * inset,
+                sr.bottom - sr.top - 2 * inset,
+                1,
+            );
             let ar = self.addr_rect();
-            MoveWindow(self.addr, ar.left + inset, ar.top + inset, ar.right - ar.left - self.s(30) - inset, ar.bottom - ar.top - 2 * inset, 1);
+            MoveWindow(
+                self.addr,
+                ar.left + inset,
+                ar.top + inset,
+                ar.right - ar.left - self.s(30) - inset,
+                ar.bottom - ar.top - 2 * inset,
+                1,
+            );
         }
     }
 
@@ -758,7 +969,12 @@ impl Win {
         let mut v = Vec::new();
         let mut i = -1isize;
         loop {
-            i = send(self.list, LVM_GETNEXTITEM, i as usize, LVNI_SELECTED as isize);
+            i = send(
+                self.list,
+                LVM_GETNEXTITEM,
+                i as usize,
+                LVNI_SELECTED as isize,
+            );
             if i < 0 {
                 break;
             }
@@ -775,7 +991,10 @@ impl Win {
     }
 
     fn sel_paths(&self) -> Vec<PathBuf> {
-        self.selected().into_iter().map(|k| model::join(&self.path, &self.all[k])).collect()
+        self.selected()
+            .into_iter()
+            .map(|k| model::join(&self.path, &self.all[k]))
+            .collect()
     }
     fn can_open(&self) -> bool {
         !self.selected().is_empty()
@@ -796,7 +1015,10 @@ impl Win {
             return;
         }
         if let Some(host) = net::server_of(&self.path) {
-            self.crumbs = vec![("Network".to_string(), PathBuf::new()), (host, self.path.clone())];
+            self.crumbs = vec![
+                ("Network".to_string(), PathBuf::new()),
+                (host, self.path.clone()),
+            ];
             return;
         }
         let mut c = vec![("Computer".to_string(), PathBuf::new())];
@@ -807,7 +1029,11 @@ impl Win {
                 Component::Prefix(p) => {
                     let s = p.as_os_str().to_string_lossy().into_owned();
                     acc.push(format!("{s}\\"));
-                    if let Some(host) = s.strip_prefix(r"\\").and_then(|r| r.split('\\').next()).filter(|h| !h.is_empty()) {
+                    if let Some(host) = s
+                        .strip_prefix(r"\\")
+                        .and_then(|r| r.split('\\').next())
+                        .filter(|h| !h.is_empty())
+                    {
                         // \\host\share: the server first, then the share.
                         c.push((host.to_string(), PathBuf::from(format!(r"\\{host}"))));
                         let share = s.rsplit('\\').next().unwrap_or(&s).to_string();
@@ -828,7 +1054,10 @@ impl Win {
     }
 
     fn folder_name(&self) -> String {
-        self.crumbs.last().map(|c| c.0.clone()).unwrap_or_else(|| "Computer".into())
+        self.crumbs
+            .last()
+            .map(|c| c.0.clone())
+            .unwrap_or_else(|| "Computer".into())
     }
 
     pub fn navigate(&mut self, p: PathBuf, push: bool) {
@@ -841,7 +1070,10 @@ impl Win {
                 let text = if model::no_media(&p) {
                     format!("Insert a disc or medium into drive {}.", &s[..2])
                 } else {
-                    format!("Windows can't find '{}'. Check the spelling and try again.", p.display())
+                    format!(
+                        "Windows can't find '{}'. Check the spelling and try again.",
+                        p.display()
+                    )
                 };
                 let m = wide(&text);
                 let t = wide("Files");
@@ -880,10 +1112,22 @@ impl Win {
     fn reload(&mut self) {
         self.gen = self.gen.wrapping_add(1);
         self.loading = true;
-        let (gen, path, hidden, h) = (self.gen, self.path.clone(), self.show_hidden, self.h as usize);
+        let (gen, path, hidden, h) = (
+            self.gen,
+            self.path.clone(),
+            self.show_hidden,
+            self.h as usize,
+        );
         std::thread::spawn(move || {
             let r = Box::new(model::list(&path, hidden));
-            unsafe { PostMessageW(h as HWND, WM_LOADED, gen as usize, Box::into_raw(r) as isize) };
+            unsafe {
+                PostMessageW(
+                    h as HWND,
+                    WM_LOADED,
+                    gen as usize,
+                    Box::into_raw(r) as isize,
+                )
+            };
         });
     }
 
@@ -901,7 +1145,11 @@ impl Win {
             return;
         }
         self.watch_stop = stop as usize;
-        let (path, h, stop) = (wide(&self.path.to_string_lossy()), self.h as usize, stop as usize);
+        let (path, h, stop) = (
+            wide(&self.path.to_string_lossy()),
+            self.h as usize,
+            stop as usize,
+        );
         std::thread::spawn(move || unsafe {
             // FILE_NOTIFY_CHANGE_FILE_NAME | DIR_NAME | ATTRIBUTES | SIZE | LAST_WRITE
             let c = FindFirstChangeNotificationW(path.as_ptr(), 0, 0x1 | 0x2 | 0x4 | 0x8 | 0x10);
@@ -927,9 +1175,22 @@ impl Win {
 
     fn apply_view(&mut self) {
         let f = self.filter.to_lowercase();
-        self.view = (0..self.all.len()).filter(|&i| f.is_empty() || self.all[i].name.to_lowercase().contains(&f)).collect();
-        model::sort(&self.all, &mut self.view, self.sort, self.desc, &mut self.types);
-        send(self.list, LVM_SETITEMCOUNT, self.view.len(), LVSICF_NOSCROLL);
+        self.view = (0..self.all.len())
+            .filter(|&i| f.is_empty() || self.all[i].name.to_lowercase().contains(&f))
+            .collect();
+        model::sort(
+            &self.all,
+            &mut self.view,
+            self.sort,
+            self.desc,
+            &mut self.types,
+        );
+        send(
+            self.list,
+            LVM_SETITEMCOUNT,
+            self.view.len(),
+            LVSICF_NOSCROLL,
+        );
         unsafe { InvalidateRect(self.list, null(), 0) };
         self.sort_arrows();
     }
@@ -951,8 +1212,15 @@ impl Win {
     fn select_names(&mut self, names: &[String], edit: bool) {
         let mut first = None;
         for (row, &k) in self.view.iter().enumerate() {
-            if names.iter().any(|n| n.eq_ignore_ascii_case(&self.all[k].name)) {
-                self.set_state(row as isize, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            if names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&self.all[k].name))
+            {
+                self.set_state(
+                    row as isize,
+                    LVIS_SELECTED | LVIS_FOCUSED,
+                    LVIS_SELECTED | LVIS_FOCUSED,
+                );
                 first.get_or_insert(row);
             }
         }
@@ -969,7 +1237,12 @@ impl Win {
         let mut it: windows_sys::Win32::UI::Controls::LVITEMW = unsafe { zeroed() };
         it.state = state;
         it.stateMask = mask;
-        send(self.list, LVM_SETITEMSTATE, row as usize, &it as *const _ as isize);
+        send(
+            self.list,
+            LVM_SETITEMSTATE,
+            row as usize,
+            &it as *const _ as isize,
+        );
     }
 
     fn on_loaded(&mut self, gen: u32, r: Box<Result<Vec<Entry>, String>>) {
@@ -1009,14 +1282,23 @@ impl Win {
         if top <= 0 {
             return;
         }
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 }; // LVIR_BOUNDS
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        }; // LVIR_BOUNDS
         send(self.list, LVM_GETITEMRECT, 0, &mut r as *mut _ as isize);
         let h = (r.bottom - r.top).max(1);
         send(self.list, LVM_SCROLL, 0, (top * h) as isize);
     }
 
     fn refresh(&mut self) {
-        self.keep_sel = self.selected().into_iter().map(|k| self.all[k].name.clone()).collect();
+        self.keep_sel = self
+            .selected()
+            .into_iter()
+            .map(|k| self.all[k].name.clone())
+            .collect();
         self.reload();
     }
 
@@ -1030,7 +1312,11 @@ impl Win {
                 self.types.get(e).to_string()
             }
             Some(Col::Size) => match e.drive {
-                Some((total, free, _)) if total > 0 => format!("{} free of {}", model::fmt_bytes(free), model::fmt_bytes(total)),
+                Some((total, free, _)) if total > 0 => format!(
+                    "{} free of {}",
+                    model::fmt_bytes(free),
+                    model::fmt_bytes(total)
+                ),
                 Some(_) => String::new(),
                 None if e.dir => String::new(),
                 None => model::fmt_size_kb(e.size),
@@ -1088,7 +1374,10 @@ impl Win {
                 None => {
                     let s = self.path.to_string_lossy();
                     let host = net::host_of(&s);
-                    if s.starts_with(r"\\") && net::server_of(&self.path).is_none() && !host.is_empty() {
+                    if s.starts_with(r"\\")
+                        && net::server_of(&self.path).is_none()
+                        && !host.is_empty()
+                    {
                         PathBuf::from(format!(r"\\{host}"))
                     } else {
                         PathBuf::new()
@@ -1096,7 +1385,10 @@ impl Win {
                 }
             }
         };
-        let from = self.path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let from = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
         self.navigate(up, true);
         if let Some(n) = from {
             self.keep_sel = vec![n];
@@ -1125,7 +1417,16 @@ impl Win {
         }
         if self.remote() {
             let taken: Vec<String> = self.all.iter().map(|e| e.name.to_lowercase()).collect();
-            let name = (1..1000).map(|i| if i == 1 { "New folder".to_string() } else { format!("New folder ({i})") }).find(|n| !taken.contains(&n.to_lowercase())).unwrap_or_default();
+            let name = (1..1000)
+                .map(|i| {
+                    if i == 1 {
+                        "New folder".to_string()
+                    } else {
+                        format!("New folder ({i})")
+                    }
+                })
+                .find(|n| !taken.contains(&n.to_lowercase()))
+                .unwrap_or_default();
             let url = net::ftp_join(&self.path, &name);
             self.rename_after = Some(name);
             self.ftp_job(move || net::ftp_mkdir(&url));
@@ -1138,7 +1439,12 @@ impl Win {
     }
 
     fn rename_focused(&self) {
-        let r = send(self.list, LVM_GETNEXTITEM, usize::MAX, LVNI_FOCUSED as isize);
+        let r = send(
+            self.list,
+            LVM_GETNEXTITEM,
+            usize::MAX,
+            LVNI_FOCUSED as isize,
+        );
         if r >= 0 {
             unsafe { SetFocus(self.list) };
             send(self.list, LVM_EDITLABELW, r as usize, 0);
@@ -1147,12 +1453,27 @@ impl Win {
 
     fn delete(&self, permanent: bool) {
         if self.remote() {
-            let items: Vec<(PathBuf, bool)> = self.selected().into_iter().map(|k| (model::join(&self.path, &self.all[k]), self.all[k].dir)).collect();
+            let items: Vec<(PathBuf, bool)> = self
+                .selected()
+                .into_iter()
+                .map(|k| (model::join(&self.path, &self.all[k]), self.all[k].dir))
+                .collect();
             if items.is_empty() {
                 return;
             }
-            let msg = wide(&format!("Delete {} item(s) on the FTP server? This can't be undone.", items.len()));
-            if unsafe { MessageBoxW(self.h, msg.as_ptr(), wide("Delete").as_ptr(), MB_YESNO | MB_ICONWARNING) } == IDYES {
+            let msg = wide(&format!(
+                "Delete {} item(s) on the FTP server? This can't be undone.",
+                items.len()
+            ));
+            if unsafe {
+                MessageBoxW(
+                    self.h,
+                    msg.as_ptr(),
+                    wide("Delete").as_ptr(),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            } == IDYES
+            {
                 self.ftp_job(move || net::ftp_delete(&items));
             }
             return;
@@ -1179,9 +1500,17 @@ impl Win {
 
     /// Ctrl+wheel: next smaller/larger view.
     fn zoom(&mut self, bigger: bool) {
-        let cur = if self.in_folder() { self.mode } else { self.cmode };
+        let cur = if self.in_folder() {
+            self.mode
+        } else {
+            self.cmode
+        };
         let i = ZOOM.iter().position(|&z| z == cur).unwrap_or(0);
-        let j = if bigger { (i + 1).min(ZOOM.len() - 1) } else { i.saturating_sub(1) };
+        let j = if bigger {
+            (i + 1).min(ZOOM.len() - 1)
+        } else {
+            i.saturating_sub(1)
+        };
         if i != j {
             self.set_view_mode(ZOOM[j].0, ZOOM[j].1);
         }
@@ -1209,8 +1538,17 @@ impl Win {
 
     /// Folder view, or drive tiles with usage bars on Computer (W7).
     fn apply_mode(&self) {
-        let (mode, xl) = if self.in_folder() { self.mode } else { self.cmode };
-        send(self.list, LVM_SETIMAGELIST, LVSIL_NORMAL, if xl { self.il[2] } else { self.il[1] });
+        let (mode, xl) = if self.in_folder() {
+            self.mode
+        } else {
+            self.cmode
+        };
+        send(
+            self.list,
+            LVM_SETIMAGELIST,
+            LVSIL_NORMAL,
+            if xl { self.il[2] } else { self.il[1] },
+        );
         if mode == LV_VIEW_TILE {
             #[repr(C)]
             struct TileInfo {
@@ -1221,7 +1559,22 @@ impl Win {
                 lines: i32,
                 margin: RECT,
             }
-            let ti = TileInfo { cb: std::mem::size_of::<TileInfo>() as u32, mask: 1, flags: 3, size: SIZE { cx: self.s(270), cy: self.s(64) }, lines: 2, margin: RECT { left: 0, top: 0, right: 0, bottom: 0 } };
+            let ti = TileInfo {
+                cb: std::mem::size_of::<TileInfo>() as u32,
+                mask: 1,
+                flags: 3,
+                size: SIZE {
+                    cx: self.s(270),
+                    cy: self.s(64),
+                },
+                lines: 2,
+                margin: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+            };
             send(self.list, 0x10A2, 0, &ti as *const _ as isize); // LVM_SETTILEVIEWINFO
         }
         send(self.list, LVM_SETVIEW, mode, 0);
@@ -1230,12 +1583,24 @@ impl Win {
     /// One drive tile: icon, name, usage bar, "X free of Y".
     fn draw_drive(&mut self, dc: HDC, i: usize) {
         let Some(&k) = self.view.get(i) else { return };
-        let Some((total, free, _)) = self.all[k].drive else { return };
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let Some((total, free, _)) = self.all[k].drive else {
+            return;
+        };
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         send(self.list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
         let st = send(self.list, LVM_GETITEMSTATE, i, 0x3) as u32; // focused | selected
         let hot = send(self.list, LVM_GETHOTITEM, 0, 0) == i as isize;
-        let b = RECT { left: r.left + self.s(2), top: r.top + self.s(2), right: r.right - self.s(2), bottom: r.bottom - self.s(2) };
+        let b = RECT {
+            left: r.left + self.s(2),
+            top: r.top + self.s(2),
+            right: r.right - self.s(2),
+            bottom: r.bottom - self.s(2),
+        };
         fill(dc, r, pal().white);
         if st & 0x2 != 0 {
             vgrad(dc, b, pal().sel_top, pal().sel_bot);
@@ -1247,7 +1612,16 @@ impl Win {
         let path = self.path.clone();
         let icon = self.icons.get(&path, &mut self.all[k]);
         let ic = self.s(48);
-        unsafe { ImageList_Draw(self.il[2], icon, dc, b.left + self.s(6), b.top + (b.bottom - b.top - ic) / 2, ILD_TRANSPARENT) };
+        unsafe {
+            ImageList_Draw(
+                self.il[2],
+                icon,
+                dc,
+                b.left + self.s(6),
+                b.top + (b.bottom - b.top - ic) / 2,
+                ILD_TRANSPARENT,
+            )
+        };
         let tx = b.left + ic + self.s(14);
         let right = b.right - self.s(10);
         let f = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
@@ -1255,25 +1629,76 @@ impl Win {
         let name = self.all[k].name.clone();
         let lh = self.s(17);
         let y0 = b.top + self.s(4);
-        text(dc, self.font, pal().text, &name, RECT { left: tx, top: y0, right, bottom: y0 + lh }, f);
+        text(
+            dc,
+            self.font,
+            pal().text,
+            &name,
+            RECT {
+                left: tx,
+                top: y0,
+                right,
+                bottom: y0 + lh,
+            },
+            f,
+        );
         if total > 0 {
             // Usage bar: blue, red when over 90 % full (W7).
-            let bar = RECT { left: tx, top: y0 + lh + self.s(2), right, bottom: y0 + lh + self.s(2) + self.s(13) };
+            let bar = RECT {
+                left: tx,
+                top: y0 + lh + self.s(2),
+                right,
+                bottom: y0 + lh + self.s(2) + self.s(13),
+            };
             vgrad(dc, bar, pal().bar_top, pal().bar_bot);
             let used = total.saturating_sub(free) as f64 / total as f64;
             let w = ((bar.right - bar.left - 2) as f64 * used) as i32;
             let full = used > 0.9;
-            let (c1, c2) = if full { (rgb(0xE5505A), rgb(0xC6131E)) } else { (rgb(0x37B0EB), rgb(0x1C87C9)) };
-            vgrad(dc, RECT { left: bar.left + 1, top: bar.top + 1, right: bar.left + 1 + w, bottom: bar.bottom - 1 }, c1, c2);
+            let (c1, c2) = if full {
+                (rgb(0xE5505A), rgb(0xC6131E))
+            } else {
+                (rgb(0x37B0EB), rgb(0x1C87C9))
+            };
+            vgrad(
+                dc,
+                RECT {
+                    left: bar.left + 1,
+                    top: bar.top + 1,
+                    right: bar.left + 1 + w,
+                    bottom: bar.bottom - 1,
+                },
+                c1,
+                c2,
+            );
             frame(dc, bar, pal().bar_line);
-            let s = format!("{} free of {}", model::fmt_bytes(free), model::fmt_bytes(total));
+            let s = format!(
+                "{} free of {}",
+                model::fmt_bytes(free),
+                model::fmt_bytes(total)
+            );
             let ty = bar.bottom + self.s(2);
-            text(dc, self.font, pal().text_dim, &s, RECT { left: tx, top: ty, right, bottom: ty + lh }, f);
+            text(
+                dc,
+                self.font,
+                pal().text_dim,
+                &s,
+                RECT {
+                    left: tx,
+                    top: ty,
+                    right,
+                    bottom: ty + lh,
+                },
+                f,
+            );
         }
     }
 
     fn edit_address(&self) {
-        let t = if self.in_folder() { self.path.to_string_lossy().into_owned() } else { "Computer".into() };
+        let t = if self.in_folder() {
+            self.path.to_string_lossy().into_owned()
+        } else {
+            "Computer".into()
+        };
         set_text(self.addr, &t);
         unsafe {
             ShowWindow(self.addr, SW_SHOW);
@@ -1295,11 +1720,19 @@ impl Win {
         let expanded = expand_env(&t);
         let low = expanded.to_lowercase();
         if expanded.starts_with(r"\\") || low.starts_with("ftp://") || low.starts_with("smb://") {
-            let p = if low.starts_with("smb://") { PathBuf::from(netdlg::norm_unc(&expanded)) } else { PathBuf::from(expanded.trim_end_matches('\\')) };
+            let p = if low.starts_with("smb://") {
+                PathBuf::from(netdlg::norm_unc(&expanded))
+            } else {
+                PathBuf::from(expanded.trim_end_matches('\\'))
+            };
             self.navigate(p, true);
             return;
         }
-        let p = if Path::new(&expanded).is_absolute() { PathBuf::from(&expanded) } else { self.path.join(&expanded) };
+        let p = if Path::new(&expanded).is_absolute() {
+            PathBuf::from(&expanded)
+        } else {
+            self.path.join(&expanded)
+        };
         if p.exists() || p.as_os_str().is_empty() {
             self.navigate(p, true);
         } else {
@@ -1321,7 +1754,12 @@ impl Win {
                     AppendMenuW(m, MF_SEPARATOR, 0, null());
                 } else {
                     let w = wide(t);
-                    AppendMenuW(m, MF_STRING | if checked.contains(&id) { MF_CHECKED } else { 0 }, id, w.as_ptr());
+                    AppendMenuW(
+                        m,
+                        MF_STRING | if checked.contains(&id) { MF_CHECKED } else { 0 },
+                        id,
+                        w.as_ptr(),
+                    );
                 }
             }
             let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, self.h, null());
@@ -1332,7 +1770,10 @@ impl Win {
 
     fn organize(&mut self) {
         let r = self.cmd_rect(Hot::Organize);
-        let mut pt = POINT { x: r.left, y: r.bottom };
+        let mut pt = POINT {
+            x: r.left,
+            y: r.bottom,
+        };
         unsafe { ClientToScreen(self.h, &mut pt) };
         let p = prefs::get();
         let mut on = Vec::new();
@@ -1405,7 +1846,9 @@ impl Win {
             22 => self.connect_dialog(None),
             23 => {
                 let on = !common::assoc::is_default();
-                let ok = std::env::current_exe().map(|e| common::assoc::set_default(on, &e)).unwrap_or(false);
+                let ok = std::env::current_exe()
+                    .map(|e| common::assoc::set_default(on, &e))
+                    .unwrap_or(false);
                 if !ok {
                     let m = wide("Could not change the default folder handler.");
                     let t = wide("Files");
@@ -1448,9 +1891,16 @@ impl Win {
 
     fn views_menu(&mut self) {
         let r = self.cmd_rect(Hot::Views);
-        let mut pt = POINT { x: r.left, y: r.bottom };
+        let mut pt = POINT {
+            x: r.left,
+            y: r.bottom,
+        };
         unsafe { ClientToScreen(self.h, &mut pt) };
-        let cur = if self.in_folder() { self.mode } else { self.cmode };
+        let cur = if self.in_folder() {
+            self.mode
+        } else {
+            self.cmode
+        };
         let on = match cur {
             (LV_VIEW_ICON, true) => 1,
             (LV_VIEW_ICON, false) => 2,
@@ -1459,7 +1909,19 @@ impl Win {
             (LV_VIEW_DETAILS, _) => 5,
             _ => 6,
         };
-        let c = self.popup_checked(&[(1, "Large icons"), (2, "Medium icons"), (3, "Small icons"), (4, "List"), (5, "Details"), (6, "Tiles")], &[on], pt.x, pt.y);
+        let c = self.popup_checked(
+            &[
+                (1, "Large icons"),
+                (2, "Medium icons"),
+                (3, "Small icons"),
+                (4, "List"),
+                (5, "Details"),
+                (6, "Tiles"),
+            ],
+            &[on],
+            pt.x,
+            pt.y,
+        );
         match c {
             1 => self.set_view_mode(LV_VIEW_ICON, true),
             2 => self.set_view_mode(LV_VIEW_ICON, false),
@@ -1472,7 +1934,11 @@ impl Win {
     }
 
     fn background_menu(&mut self, x: i32, y: i32) {
-        let paste = if ops::can_paste() && self.in_folder() { "Paste" } else { "" };
+        let paste = if ops::can_paste() && self.in_folder() {
+            "Paste"
+        } else {
+            ""
+        };
         let mut items = vec![(10, "Refresh"), (0, "")];
         if !paste.is_empty() {
             items.push((3, paste));
@@ -1525,7 +1991,10 @@ impl Win {
         let ext = unsafe { GetKeyState(0x10) } < 0;
         let sel = self.selected();
         let dirs = sel.iter().all(|&k| self.all[k].dir);
-        let net_drive = sel.len() == 1 && self.all[sel[0]].drive.is_some_and(|d| d.2 == "Network Drive");
+        let net_drive = sel.len() == 1
+            && self.all[sel[0]]
+                .drive
+                .is_some_and(|d| d.2 == "Network Drive");
         let mut extra: Vec<(u32, &str)> = Vec::new();
         if dirs {
             extra.push((1, "Add to Favorites"));
@@ -1542,7 +2011,10 @@ impl Win {
             }
             ctx::Action::Extra(1) => self.add_favorites(&paths, None),
             ctx::Action::Extra(2) => {
-                let name = paths[0].to_string_lossy().trim_end_matches('\\').to_string();
+                let name = paths[0]
+                    .to_string_lossy()
+                    .trim_end_matches('\\')
+                    .to_string();
                 if let Err(e) = net::disconnect(&name) {
                     let m = wide(&e);
                     let t = wide("Disconnect");
@@ -1560,7 +2032,10 @@ impl Win {
             }
             ctx::Action::Paste => {
                 // Paste onto a folder pastes into it.
-                if let (Some((src, cut)), true) = (ops::get_clipboard(self.h), paths.len() == 1 && paths[0].is_dir()) {
+                if let (Some((src, cut)), true) = (
+                    ops::get_clipboard(self.h),
+                    paths.len() == 1 && paths[0].is_dir(),
+                ) {
                     ops::transfer(&src, &paths[0], cut);
                 }
             }
@@ -1578,7 +2053,13 @@ impl Win {
         if one_file {
             items.push((2, "Download to Downloads"));
         }
-        items.extend([(0, ""), (3, "Rename"), (4, "Delete"), (0, ""), (5, "Copy address")]);
+        items.extend([
+            (0, ""),
+            (3, "Rename"),
+            (4, "Delete"),
+            (0, ""),
+            (5, "Copy address"),
+        ]);
         match self.popup(&items, x, y) {
             1 => self.open_selected(),
             2 => {
@@ -1588,7 +2069,11 @@ impl Win {
             3 => self.rename_focused(),
             4 => self.delete(false),
             5 => {
-                let t = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\r\n");
+                let t = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
                 set_clipboard_text(self.h, &t);
             }
             _ => {}
@@ -1597,18 +2082,33 @@ impl Win {
 
     /// Downloads an FTP file into `dir` on a worker thread; opens it when `open`.
     fn ftp_download(&self, url: PathBuf, dir: PathBuf, open: bool) {
-        let name = url.to_string_lossy().rsplit('/').next().unwrap_or("download").to_string();
+        let name = url
+            .to_string_lossy()
+            .rsplit('/')
+            .next()
+            .unwrap_or("download")
+            .to_string();
         let h = self.h as usize;
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(&dir);
             let local = dir.join(&name);
             match net::ftp_get(&url, &local) {
                 Ok(()) if open => {
-                    common::shell::exec(&local.to_string_lossy(), "", None, Some(&dir.to_string_lossy()));
+                    common::shell::exec(
+                        &local.to_string_lossy(),
+                        "",
+                        None,
+                        Some(&dir.to_string_lossy()),
+                    );
                 }
                 Ok(()) => common::shell::open_folder(&dir),
                 Err(e) => unsafe {
-                    MessageBoxW(h as HWND, wide(&e).as_ptr(), wide("FTP").as_ptr(), MB_ICONERROR);
+                    MessageBoxW(
+                        h as HWND,
+                        wide(&e).as_ptr(),
+                        wide("FTP").as_ptr(),
+                        MB_ICONERROR,
+                    );
                 },
             }
         });
@@ -1619,7 +2119,14 @@ impl Win {
         let h = self.h as usize;
         std::thread::spawn(move || {
             if let Err(e) = job() {
-                unsafe { MessageBoxW(h as HWND, wide(&e).as_ptr(), wide("FTP").as_ptr(), MB_ICONERROR) };
+                unsafe {
+                    MessageBoxW(
+                        h as HWND,
+                        wide(&e).as_ptr(),
+                        wide("FTP").as_ptr(),
+                        MB_ICONERROR,
+                    )
+                };
             }
             unsafe { PostMessageW(h as HWND, WM_CHANGED, 0, 0) };
         });
@@ -1642,7 +2149,11 @@ impl Win {
             flags: u32,
             item: isize,
         }
-        let mut ht = HitTest { pt: POINT { x: 0, y: 0 }, flags: 0, item: 0 };
+        let mut ht = HitTest {
+            pt: POINT { x: 0, y: 0 },
+            flags: 0,
+            item: 0,
+        };
         unsafe {
             GetCursorPos(&mut ht.pt);
             windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.tree, &mut ht.pt);
@@ -1671,7 +2182,10 @@ impl Win {
         let parent = self.tree_parent(item);
         let path = self.tree_item_param(item);
         if item == self.fav_root {
-            if self.in_folder() && !self.remote() && self.popup(&[(1, "Add current folder to Favorites")], pt.x, pt.y) == 1 {
+            if self.in_folder()
+                && !self.remote()
+                && self.popup(&[(1, "Add current folder to Favorites")], pt.x, pt.y) == 1
+            {
                 let p = self.path.clone();
                 self.add_favorites(&[p], None);
             }
@@ -1704,7 +2218,10 @@ impl Win {
 
     // ---- mouse drag of folders: onto Favorites (add/reorder) or onto a tree folder ----
     fn begin_drag(&mut self, paths: Vec<PathBuf>) {
-        let dirs: Vec<PathBuf> = paths.into_iter().filter(|p| !p.as_os_str().is_empty() && !net::is_ftp(p)).collect();
+        let dirs: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| !p.as_os_str().is_empty() && !net::is_ftp(p))
+            .collect();
         if dirs.is_empty() {
             return;
         }
@@ -1721,11 +2238,18 @@ impl Win {
             send(self.tree, TVM_SELECTITEM, TVGN_DROPHILITE, item);
             self.drop_hi = item;
         }
-        unsafe { SetCursor(LoadCursorW(null_mut(), if item != 0 { IDC_HAND } else { IDC_NO })) };
+        unsafe {
+            SetCursor(LoadCursorW(
+                null_mut(),
+                if item != 0 { IDC_HAND } else { IDC_NO },
+            ))
+        };
     }
 
     fn end_drag(&mut self, drop: bool) {
-        let Some(paths) = self.drag.take() else { return };
+        let Some(paths) = self.drag.take() else {
+            return;
+        };
         send(self.tree, TVM_SELECTITEM, TVGN_DROPHILITE, 0);
         self.drop_hi = 0;
         unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
@@ -1745,11 +2269,18 @@ impl Win {
             self.add_favorites(&dirs, at);
         } else if let Some(dest) = self.tree_item_param(item).filter(|d| d.is_dir()) {
             // Onto a folder: move on the same drive, copy across drives (W7); Ctrl copies.
-            let srcs: Vec<PathBuf> = paths.into_iter().filter(|p| p.parent() != Some(dest.as_path()) && *p != dest).collect();
+            let srcs: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| p.parent() != Some(dest.as_path()) && *p != dest)
+                .collect();
             if srcs.is_empty() {
                 return;
             }
-            let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+            let root = |p: &Path| {
+                p.components()
+                    .next()
+                    .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            };
             let ctrl = unsafe { GetKeyState(0x11) } < 0;
             let mv = !ctrl && root(&srcs[0]) == root(&dest);
             ops::transfer(&srcs, &dest, mv);
@@ -1765,7 +2296,9 @@ impl Win {
         for i in 0..n {
             let len = unsafe { DragQueryFileW(hd, i, null_mut(), 0) } as usize;
             let mut b = vec![0u16; len + 1];
-            if len > 0 && unsafe { DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32) } as usize == len {
+            if len > 0
+                && unsafe { DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32) } as usize == len
+            {
                 srcs.push(PathBuf::from(String::from_utf16_lossy(&b[..len])));
             }
         }
@@ -1773,21 +2306,37 @@ impl Win {
         let item = self.tree_at_cursor();
         // Folders onto Favorites: add (at that place).
         if item != 0 && (item == self.fav_root || self.tree_parent(item) == self.fav_root) {
-            let at = if item == self.fav_root { Some(0) } else { self.fav_index(item) };
+            let at = if item == self.fav_root {
+                Some(0)
+            } else {
+                self.fav_index(item)
+            };
             let dirs: Vec<PathBuf> = srcs.into_iter().filter(|p| p.is_dir()).collect();
             if !dirs.is_empty() {
                 self.add_favorites(&dirs, at);
             }
             return;
         }
-        let dest = if item != 0 { self.tree_item_param(item) } else { self.list_dir_at_cursor() }
-            .or_else(|| (self.in_folder() && !self.read_only() && !self.remote()).then(|| self.path.clone()));
-        let Some(dest) = dest.filter(|d| d.is_dir()) else { return };
+        let dest = if item != 0 {
+            self.tree_item_param(item)
+        } else {
+            self.list_dir_at_cursor()
+        }
+        .or_else(|| {
+            (self.in_folder() && !self.read_only() && !self.remote()).then(|| self.path.clone())
+        });
+        let Some(dest) = dest.filter(|d| d.is_dir()) else {
+            return;
+        };
         srcs.retain(|p| p.parent() != Some(dest.as_path()) && *p != dest);
         if srcs.is_empty() {
             return;
         }
-        let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+        let root = |p: &Path| {
+            p.components()
+                .next()
+                .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        };
         let (ctrl, shift) = unsafe { (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0) };
         let mv = shift || (!ctrl && root(&srcs[0]) == root(&dest));
         ops::transfer(&srcs, &dest, mv);
@@ -1802,20 +2351,34 @@ impl Win {
         }
         // LVHITTESTINFO: pt, flags, iItem, iSubItem, iGroup
         let mut ht = [pt.x, pt.y, 0, 0, 0, 0];
-        let i = send(self.list, 0x1012 /* LVM_HITTEST */, 0, ht.as_mut_ptr() as isize);
+        let i = send(
+            self.list,
+            0x1012, /* LVM_HITTEST */
+            0,
+            ht.as_mut_ptr() as isize,
+        );
         let e = &self.all[*self.view.get(usize::try_from(i).ok()?)?];
         e.dir.then(|| model::join(&self.path, e))
     }
 
     // ---- tree ----
-    fn tree_add(&mut self, parent: isize, text: &str, path: Option<PathBuf>, icon: i32, children: bool, bold: bool) -> isize {
+    fn tree_add(
+        &mut self,
+        parent: isize,
+        text: &str,
+        path: Option<PathBuf>,
+        icon: i32,
+        children: bool,
+        bold: bool,
+    ) -> isize {
         let w = wide(text);
         self.tree_paths.push(path);
         let mut ins: TVINSERTSTRUCTW = unsafe { zeroed() };
         ins.hParent = parent;
         ins.hInsertAfter = TVI_LAST;
         let mut it: TVITEMW = unsafe { zeroed() };
-        it.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_PARAM | TVIF_CHILDREN | TVIF_STATE;
+        it.mask =
+            TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE | TVIF_PARAM | TVIF_CHILDREN | TVIF_STATE;
         it.pszText = w.as_ptr() as *mut u16;
         it.iImage = icon;
         it.iSelectedImage = icon;
@@ -1861,7 +2424,9 @@ impl Win {
             return;
         }
         for (p, name, ic) in b.1 {
-            let Some(&(_, it)) = self.drive_items.iter().find(|(q, _)| *q == p) else { continue };
+            let Some(&(_, it)) = self.drive_items.iter().find(|(q, _)| *q == p) else {
+                continue;
+            };
             let w = wide(&name);
             let mut tv: TVITEMW = unsafe { zeroed() };
             tv.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
@@ -1869,7 +2434,12 @@ impl Win {
             tv.pszText = w.as_ptr() as *mut u16;
             tv.iImage = ic;
             tv.iSelectedImage = ic;
-            send(self.tree, 0x113F /* TVM_SETITEMW */, 0, &tv as *const _ as isize);
+            send(
+                self.tree,
+                0x113F, /* TVM_SETITEMW */
+                0,
+                &tv as *const _ as isize,
+            );
         }
     }
 
@@ -1915,25 +2485,58 @@ impl Win {
         let fav = self.tree_add(0, "Favorites", None, folder_icon, !p.favs.is_empty(), true);
         self.fav_root = fav;
         for f in &p.favs {
-            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.to_string_lossy().into_owned());
-            let ic = if f.exists() { model::sys_icon(f, 0, false) } else { folder_icon };
+            let name = f
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| f.to_string_lossy().into_owned());
+            let ic = if f.exists() {
+                model::sys_icon(f, 0, false)
+            } else {
+                folder_icon
+            };
             self.tree_add(fav, &name, Some(f.clone()), ic, f.is_dir(), false);
         }
         let lib = self.tree_add(0, "Libraries", None, folder_icon, true, true);
-        for (name, id) in [("Documents", &FOLDERID_Documents), ("Music", &FOLDERID_Music), ("Pictures", &FOLDERID_Pictures), ("Videos", &FOLDERID_Videos)] {
+        for (name, id) in [
+            ("Documents", &FOLDERID_Documents),
+            ("Music", &FOLDERID_Music),
+            ("Pictures", &FOLDERID_Pictures),
+            ("Videos", &FOLDERID_Videos),
+        ] {
             if let Some(p) = known(id) {
                 let ic = model::sys_icon(&p, 0, false);
                 self.tree_add(lib, name, Some(p), ic, true, false);
             }
         }
-        let comp = self.tree_add(0, "Computer", Some(PathBuf::new()), self.comp_icon, true, true);
+        let comp = self.tree_add(
+            0,
+            "Computer",
+            Some(PathBuf::new()),
+            self.comp_icon,
+            true,
+            true,
+        );
         self.comp_root = comp;
         self.fill_drives();
         self.tree_filled.insert(comp);
-        let net = self.tree_add(0, "Network", None, self.net_icon, !p.places.is_empty(), true);
+        let net = self.tree_add(
+            0,
+            "Network",
+            None,
+            self.net_icon,
+            !p.places.is_empty(),
+            true,
+        );
         self.net_root = net;
         for pl in &p.places {
-            self.tree_add(net, &pl.name, Some(PathBuf::from(&pl.url)), self.net_icon, false, false);
+            self.tree_add(
+                net,
+                &pl.name,
+                Some(PathBuf::from(&pl.url)),
+                self.net_icon,
+                false,
+                false,
+            );
         }
         for h in [fav, lib, comp, net] {
             self.tree_filled.insert(h);
@@ -1946,11 +2549,17 @@ impl Win {
             return;
         }
         self.tree_filled.insert(item);
-        let Some(Some(p)) = self.tree_paths.get(param as usize).cloned() else { return };
+        let Some(Some(p)) = self.tree_paths.get(param as usize).cloned() else {
+            return;
+        };
         if p.as_os_str().is_empty() {
             return;
         }
-        let mut dirs: Vec<Entry> = model::list(&p, false).unwrap_or_default().into_iter().filter(|e| e.dir).collect();
+        let mut dirs: Vec<Entry> = model::list(&p, false)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.dir)
+            .collect();
         let mut idx: Vec<usize> = (0..dirs.len()).collect();
         model::sort(&dirs, &mut idx, Col::Name, false, &mut self.types);
         let fi = model::sys_icon(Path::new("x"), 0x10, true);
@@ -1965,68 +2574,222 @@ impl Win {
     // ---- painting ----
     fn paint(&mut self, dc: HDC, cw: i32, ch: i32) {
         unsafe {
-            fill(dc, RECT { left: 0, top: 0, right: cw, bottom: ch }, pal().white);
-            let nav = RECT { left: 0, top: 0, right: cw, bottom: self.nav_h() };
+            fill(
+                dc,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: cw,
+                    bottom: ch,
+                },
+                pal().white,
+            );
+            let nav = RECT {
+                left: 0,
+                top: 0,
+                right: cw,
+                bottom: self.nav_h(),
+            };
             vgrad(dc, nav, pal().nav_top, pal().nav_bot);
-            let cmd = RECT { left: 0, top: nav.bottom, right: cw, bottom: nav.bottom + self.cmd_h() };
+            let cmd = RECT {
+                left: 0,
+                top: nav.bottom,
+                right: cw,
+                bottom: nav.bottom + self.cmd_h(),
+            };
             vgrad(dc, cmd, pal().cmd_top, pal().cmd_bot);
-            fill(dc, RECT { top: cmd.bottom - 1, ..cmd }, pal().line);
+            fill(
+                dc,
+                RECT {
+                    top: cmd.bottom - 1,
+                    ..cmd
+                },
+                pal().line,
+            );
             SetBkMode(dc, TRANSPARENT as _);
 
             // Back / forward: round blue buttons.
-            for (hot, r, on, g) in [(Hot::Back, self.back_rect(), self.hi > 0, "\u{E72B}"), (Hot::Fwd, self.fwd_rect(), self.hi + 1 < self.hist.len(), "\u{E72A}")] {
-                let c = if !on { pal().btn_off } else if self.hot == hot { pal().btn_hot } else { pal().btn_on };
+            for (hot, r, on, g) in [
+                (Hot::Back, self.back_rect(), self.hi > 0, "\u{E72B}"),
+                (
+                    Hot::Fwd,
+                    self.fwd_rect(),
+                    self.hi + 1 < self.hist.len(),
+                    "\u{E72A}",
+                ),
+            ] {
+                let c = if !on {
+                    pal().btn_off
+                } else if self.hot == hot {
+                    pal().btn_hot
+                } else {
+                    pal().btn_on
+                };
                 circle(dc, r, c);
-                text(dc, self.glyph, pal().white, g, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                text(
+                    dc,
+                    self.glyph,
+                    pal().white,
+                    g,
+                    r,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
             }
 
             // Address box with breadcrumbs.
             let a = self.addr_rect();
             fill(dc, a, pal().white);
-            frame(dc, a, if self.hot == Hot::Address { pal().hot_line } else { pal().line });
+            frame(
+                dc,
+                a,
+                if self.hot == Hot::Address {
+                    pal().hot_line
+                } else {
+                    pal().line
+                },
+            );
             self.crumb_rects.clear();
             if IsWindowVisible(self.addr) == 0 {
                 // W7: small icon of the place, then '>', then the crumbs.
                 let isz = self.s(16);
                 let icon = self.place_icon();
-                ImageList_Draw(self.il[0], icon, dc, a.left + self.s(5), a.top + (a.bottom - a.top - isz) / 2, ILD_TRANSPARENT);
-                let lead = RECT { left: a.left + self.s(23), top: a.top, right: a.left + self.s(37), bottom: a.bottom };
-                text(dc, self.glyph, pal().text_dim, "\u{E76C}", lead, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                ImageList_Draw(
+                    self.il[0],
+                    icon,
+                    dc,
+                    a.left + self.s(5),
+                    a.top + (a.bottom - a.top - isz) / 2,
+                    ILD_TRANSPARENT,
+                );
+                let lead = RECT {
+                    left: a.left + self.s(23),
+                    top: a.top,
+                    right: a.left + self.s(37),
+                    bottom: a.bottom,
+                };
+                text(
+                    dc,
+                    self.glyph,
+                    pal().text_dim,
+                    "\u{E76C}",
+                    lead,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
                 let mut x = lead.right;
                 let limit = self.refresh_rect().left - self.s(20);
                 // Drop leading crumbs that do not fit (W7 shows the tail).
-                let widths: Vec<i32> = self.crumbs.iter().map(|c| measure(dc, self.font, &c.0) + self.s(22)).collect();
+                let widths: Vec<i32> = self
+                    .crumbs
+                    .iter()
+                    .map(|c| measure(dc, self.font, &c.0) + self.s(22))
+                    .collect();
                 let mut start = 0;
-                while start + 1 < self.crumbs.len() && widths[start..].iter().sum::<i32>() > limit - x {
+                while start + 1 < self.crumbs.len()
+                    && widths[start..].iter().sum::<i32>() > limit - x
+                {
                     start += 1;
                 }
-                self.crumb_rects = vec![RECT { left: 0, top: 0, right: 0, bottom: 0 }; start];
+                self.crumb_rects = vec![
+                    RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0
+                    };
+                    start
+                ];
                 for (i, c) in self.crumbs.iter().enumerate().skip(start) {
                     let w = widths[i] - self.s(14);
-                    let r = RECT { left: x, top: a.top + 2, right: (x + w).min(limit), bottom: a.bottom - 2 };
+                    let r = RECT {
+                        left: x,
+                        top: a.top + 2,
+                        right: (x + w).min(limit),
+                        bottom: a.bottom - 2,
+                    };
                     if self.hot == Hot::Crumb(i) {
                         fill(dc, r, pal().hot_fill);
                         frame(dc, r, pal().hot_line);
                     }
-                    text(dc, self.font, pal().text, &c.0, RECT { left: r.left + self.s(4), ..r }, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    text(
+                        dc,
+                        self.font,
+                        pal().text,
+                        &c.0,
+                        RECT {
+                            left: r.left + self.s(4),
+                            ..r
+                        },
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
                     self.crumb_rects.push(r);
                     x = r.right;
                     if i + 1 < self.crumbs.len() {
-                        let sr = RECT { left: x, top: a.top, right: x + self.s(14), bottom: a.bottom };
-                        text(dc, self.glyph, pal().text_dim, "\u{E76C}", sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        let sr = RECT {
+                            left: x,
+                            top: a.top,
+                            right: x + self.s(14),
+                            bottom: a.bottom,
+                        };
+                        text(
+                            dc,
+                            self.glyph,
+                            pal().text_dim,
+                            "\u{E76C}",
+                            sr,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
                         x = sr.right;
                     }
                 }
             }
             // History drop-down arrow left of refresh (W7).
             let rr = self.refresh_rect();
-            let dd = RECT { left: rr.left - self.s(18), right: rr.left, ..rr };
-            text(dc, self.glyph, pal().text_dim, "\u{E70D}", RECT { top: dd.top + self.s(1), ..dd }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            let dd = RECT {
+                left: rr.left - self.s(18),
+                right: rr.left,
+                ..rr
+            };
+            text(
+                dc,
+                self.glyph,
+                pal().text_dim,
+                "\u{E70D}",
+                RECT {
+                    top: dd.top + self.s(1),
+                    ..dd
+                },
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
             if self.hot == Hot::Refresh {
-                fill(dc, RECT { left: rr.left + 1, top: rr.top + 1, right: rr.right - 1, bottom: rr.bottom - 1 }, pal().hot_fill);
+                fill(
+                    dc,
+                    RECT {
+                        left: rr.left + 1,
+                        top: rr.top + 1,
+                        right: rr.right - 1,
+                        bottom: rr.bottom - 1,
+                    },
+                    pal().hot_fill,
+                );
             }
-            fill(dc, RECT { left: rr.left, top: rr.top + self.s(4), right: rr.left + 1, bottom: rr.bottom - self.s(4) }, pal().line);
-            text(dc, self.glyph, pal().text, "\u{E72C}", rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            fill(
+                dc,
+                RECT {
+                    left: rr.left,
+                    top: rr.top + self.s(4),
+                    right: rr.left + 1,
+                    bottom: rr.bottom - self.s(4),
+                },
+                pal().line,
+            );
+            text(
+                dc,
+                self.glyph,
+                pal().text,
+                "\u{E72C}",
+                rr,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
 
             // Search box frame (edit control sits inside).
             let sr = self.search_rect();
@@ -2034,7 +2797,12 @@ impl Win {
             frame(dc, sr, pal().line);
 
             // Command bar.
-            for (b, label) in [(Hot::Organize, "Organize \u{25BE}"), (Hot::Open, "Open"), (Hot::NewFolder, "New folder"), (Hot::Views, "")] {
+            for (b, label) in [
+                (Hot::Organize, "Organize \u{25BE}"),
+                (Hot::Open, "Open"),
+                (Hot::NewFolder, "New folder"),
+                (Hot::Views, ""),
+            ] {
                 let r = self.cmd_rect(b);
                 if r.right == 0 {
                     continue;
@@ -2043,32 +2811,75 @@ impl Win {
                     round(dc, r, self.s(3), pal().hot_fill, pal().hot_line);
                 }
                 if b == Hot::Views {
-                    text(dc, self.glyph, pal().text, "\u{E8FD}  \u{E70D}", r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(
+                        dc,
+                        self.glyph,
+                        pal().text,
+                        "\u{E8FD}  \u{E70D}",
+                        r,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
                 } else {
-                    text(dc, self.font, pal().text, label, r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(
+                        dc,
+                        self.font,
+                        pal().text,
+                        label,
+                        r,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
                 }
             }
 
             // Separator between tree and list.
             let top = cmd.bottom;
             let bot = ch - self.det_h();
-            fill(dc, RECT { left: self.tree_w(), top, right: self.tree_w() + 1, bottom: bot }, pal().sep);
+            fill(
+                dc,
+                RECT {
+                    left: self.tree_w(),
+                    top,
+                    right: self.tree_w() + 1,
+                    bottom: bot,
+                },
+                pal().sep,
+            );
 
-            self.paint_details(dc, RECT { left: 0, top: bot, right: cw, bottom: ch });
+            self.paint_details(
+                dc,
+                RECT {
+                    left: 0,
+                    top: bot,
+                    right: cw,
+                    bottom: ch,
+                },
+            );
         }
     }
 
     fn paint_details(&mut self, dc: HDC, r: RECT) {
         unsafe {
             vgrad(dc, r, pal().det_top, pal().det_bot);
-            fill(dc, RECT { bottom: r.top + 1, ..r }, pal().det_line);
+            fill(
+                dc,
+                RECT {
+                    bottom: r.top + 1,
+                    ..r
+                },
+                pal().det_line,
+            );
             let sel = self.selected();
             let ic = self.s(48);
             let ix = r.left + self.s(16);
             let iy = r.top + (r.bottom - r.top - ic) / 2;
             let tx = ix + ic + self.s(16);
             let (p8, p17, p16) = (self.s(8), self.s(17), self.s(16));
-            let line = move |i: i32| RECT { left: tx, top: r.top + p8 + i * p17, right: r.right - p16, bottom: r.top + p8 + (i + 1) * p17 };
+            let line = move |i: i32| RECT {
+                left: tx,
+                top: r.top + p8 + i * p17,
+                right: r.right - p16,
+                bottom: r.top + p8 + (i + 1) * p17,
+            };
             let f = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
             if let Some(e) = &self.error {
                 text(dc, self.font, pal().err, e, line(1), f);
@@ -2089,8 +2900,27 @@ impl Win {
                     let icon = self.place_icon();
                     ImageList_Draw(self.il[2], icon, dc, ix, iy, ILD_TRANSPARENT);
                     let n = self.view.len();
-                    let what = if self.loading && n == 0 { "Working on it...".to_string() } else { format!("{} item{}", model::group(n as u64), if n == 1 { "" } else { "s" }) };
-                    text(dc, self.big, pal().text, &what, RECT { top: line(0).top, bottom: line(1).bottom, ..line(0) }, f);
+                    let what = if self.loading && n == 0 {
+                        "Working on it...".to_string()
+                    } else {
+                        format!(
+                            "{} item{}",
+                            model::group(n as u64),
+                            if n == 1 { "" } else { "s" }
+                        )
+                    };
+                    text(
+                        dc,
+                        self.big,
+                        pal().text,
+                        &what,
+                        RECT {
+                            top: line(0).top,
+                            bottom: line(1).bottom,
+                            ..line(0)
+                        },
+                        f,
+                    );
                 }
                 1 => {
                     let k = sel[0];
@@ -2098,26 +2928,77 @@ impl Win {
                     let icon = self.icons.get(&path, &mut self.all[k]);
                     ImageList_Draw(self.il[2], icon, dc, ix, iy, ILD_TRANSPARENT);
                     let e = &self.all[k];
-                    let (name, dir, mtime, size, drive) = (e.name.clone(), e.dir, e.mtime, e.size, e.drive);
+                    let (name, dir, mtime, size, drive) =
+                        (e.name.clone(), e.dir, e.mtime, e.size, e.drive);
                     text(dc, self.bold, pal().text, &name, line(0), f);
                     let ty = self.types.get(&self.all[k]).to_string();
                     text(dc, self.font, pal().text_dim, &ty, line(1), f);
                     if let Some((total, free, _)) = drive {
-                        text(dc, self.font, pal().text, &format!("Space free: {}     Total size: {}", model::fmt_bytes(free), model::fmt_bytes(total)), line(2), f);
+                        text(
+                            dc,
+                            self.font,
+                            pal().text,
+                            &format!(
+                                "Space free: {}     Total size: {}",
+                                model::fmt_bytes(free),
+                                model::fmt_bytes(total)
+                            ),
+                            line(2),
+                            f,
+                        );
                     } else {
-                        text(dc, self.font, pal().text, &format!("Date modified: {}", model::fmt_time(mtime)), line(2), f);
+                        text(
+                            dc,
+                            self.font,
+                            pal().text,
+                            &format!("Date modified: {}", model::fmt_time(mtime)),
+                            line(2),
+                            f,
+                        );
                         if !dir {
                             let mut r3 = line(2);
                             r3.left += self.s(260);
-                            text(dc, self.font, pal().text, &format!("Size: {}", model::fmt_bytes(size)), r3, f);
+                            text(
+                                dc,
+                                self.font,
+                                pal().text,
+                                &format!("Size: {}", model::fmt_bytes(size)),
+                                r3,
+                                f,
+                            );
                         }
                     }
                 }
                 n => {
-                    let total: u64 = sel.iter().filter(|&&k| !self.all[k].dir).map(|&k| self.all[k].size).sum();
-                    ImageList_Draw(self.il[2], model::sys_icon(Path::new("x"), 0x80, true), dc, ix, iy, ILD_TRANSPARENT);
-                    text(dc, self.bold, pal().text, &format!("{} items selected", model::group(n as u64)), line(0), f);
-                    text(dc, self.font, pal().text, &format!("Size: {}", model::fmt_bytes(total)), line(1), f);
+                    let total: u64 = sel
+                        .iter()
+                        .filter(|&&k| !self.all[k].dir)
+                        .map(|&k| self.all[k].size)
+                        .sum();
+                    ImageList_Draw(
+                        self.il[2],
+                        model::sys_icon(Path::new("x"), 0x80, true),
+                        dc,
+                        ix,
+                        iy,
+                        ILD_TRANSPARENT,
+                    );
+                    text(
+                        dc,
+                        self.bold,
+                        pal().text,
+                        &format!("{} items selected", model::group(n as u64)),
+                        line(0),
+                        f,
+                    );
+                    text(
+                        dc,
+                        self.font,
+                        pal().text,
+                        &format!("Size: {}", model::fmt_bytes(total)),
+                        line(1),
+                        f,
+                    );
                 }
             }
         }
@@ -2135,12 +3016,14 @@ impl Win {
                     return Some(1);
                 }
                 TVN_BEGINDRAGW => {
-                    if let Some(Some(p)) = self.tree_paths.get(tv.itemNew.lParam as usize).cloned() {
+                    if let Some(Some(p)) = self.tree_paths.get(tv.itemNew.lParam as usize).cloned()
+                    {
                         self.begin_drag(vec![p]);
                     }
                 }
                 TVN_SELCHANGEDW if tv.action != 0 => {
-                    if let Some(Some(p)) = self.tree_paths.get(tv.itemNew.lParam as usize).cloned() {
+                    if let Some(Some(p)) = self.tree_paths.get(tv.itemNew.lParam as usize).cloned()
+                    {
                         self.navigate(p, true);
                     }
                 }
@@ -2155,7 +3038,7 @@ impl Win {
             // NM_CUSTOMDRAW: Computer tiles are drawn by us.
             let cd = unsafe { &*(lp as *const NMCUSTOMDRAW) };
             return Some(match cd.dwDrawStage {
-                0x1 => 0x20,           // CDDS_PREPAINT -> CDRF_NOTIFYITEMDRAW
+                0x1 => 0x20, // CDDS_PREPAINT -> CDRF_NOTIFYITEMDRAW
                 0x10001 => {
                     // CDDS_ITEMPREPAINT -> CDRF_SKIPDEFAULT
                     self.draw_drive(cd.hdc, cd.dwItemSpec);
@@ -2170,9 +3053,16 @@ impl Win {
             return Some(match cd.nmcd.dwDrawStage {
                 0x1 => 0x20, // CDDS_PREPAINT -> CDRF_NOTIFYITEMDRAW
                 0x10001 => {
-                    let cut = self.view.get(cd.nmcd.dwItemSpec).is_some_and(|&k| ops::is_cut(&model::join(&self.path, &self.all[k])));
+                    let cut = self
+                        .view
+                        .get(cd.nmcd.dwItemSpec)
+                        .is_some_and(|&k| ops::is_cut(&model::join(&self.path, &self.all[k])));
                     if cut {
-                        cd.clrText = unsafe { windows_sys::Win32::Graphics::Gdi::GetSysColor(17 /* COLOR_GRAYTEXT */) };
+                        cd.clrText = unsafe {
+                            windows_sys::Win32::Graphics::Gdi::GetSysColor(
+                                17, /* COLOR_GRAYTEXT */
+                            )
+                        };
                         0x2 // CDRF_NEWFONT
                     } else {
                         0
@@ -2184,7 +3074,9 @@ impl Win {
         match code {
             LVN_GETDISPINFOW => unsafe {
                 let di = &mut *(lp as *mut NMLVDISPINFOW);
-                let Some(&k) = self.view.get(di.item.iItem as usize) else { return Some(0) };
+                let Some(&k) = self.view.get(di.item.iItem as usize) else {
+                    return Some(0);
+                };
                 // LVIS_CUT is a callback state: dim items that were cut, like Explorer.
                 if di.item.mask & 0x8 /* LVIF_STATE */ != 0 {
                     di.item.stateMask |= 4;
@@ -2196,9 +3088,15 @@ impl Win {
                     let path = self.path.clone();
                     di.item.iImage = self.icons.get(&path, &mut self.all[k]);
                 }
-                if di.item.mask & LVIF_TEXT != 0 && !di.item.pszText.is_null() && di.item.cchTextMax > 0 {
+                if di.item.mask & LVIF_TEXT != 0
+                    && !di.item.pszText.is_null()
+                    && di.item.cchTextMax > 0
+                {
                     let s = self.cell(k, di.item.iSubItem);
-                    let w: Vec<u16> = s.encode_utf16().take(di.item.cchTextMax as usize - 1).collect();
+                    let w: Vec<u16> = s
+                        .encode_utf16()
+                        .take(di.item.cchTextMax as usize - 1)
+                        .collect();
                     std::ptr::copy_nonoverlapping(w.as_ptr(), di.item.pszText, w.len());
                     *di.item.pszText.add(w.len()) = 0;
                 }
@@ -2210,10 +3108,16 @@ impl Win {
                     return Some(-1);
                 }
                 let n = (0..).take_while(|&i| *fi.lvfi.psz.add(i) != 0).count();
-                let needle = String::from_utf16_lossy(std::slice::from_raw_parts(fi.lvfi.psz, n)).to_lowercase();
+                let needle = String::from_utf16_lossy(std::slice::from_raw_parts(fi.lvfi.psz, n))
+                    .to_lowercase();
                 let len = self.view.len();
                 let start = (fi.iStart.max(0) as usize).min(len);
-                let found = (0..len).map(|i| (start + i) % len).find(|&row| self.all[self.view[row]].name.to_lowercase().starts_with(&needle));
+                let found = (0..len).map(|i| (start + i) % len).find(|&row| {
+                    self.all[self.view[row]]
+                        .name
+                        .to_lowercase()
+                        .starts_with(&needle)
+                });
                 Some(found.map_or(-1, |r| r as isize))
             },
             LVN_ITEMACTIVATE => {
@@ -2221,8 +3125,21 @@ impl Win {
                 Some(0)
             }
             LVN_ITEMCHANGED => {
-                let det = { let (cw, ch) = self.client(); RECT { left: 0, top: ch - self.det_h(), right: cw, bottom: ch } };
-                let cmd = RECT { left: 0, top: self.nav_h(), right: self.client().0, bottom: self.nav_h() + self.cmd_h() };
+                let det = {
+                    let (cw, ch) = self.client();
+                    RECT {
+                        left: 0,
+                        top: ch - self.det_h(),
+                        right: cw,
+                        bottom: ch,
+                    }
+                };
+                let cmd = RECT {
+                    left: 0,
+                    top: self.nav_h(),
+                    right: self.client().0,
+                    bottom: self.nav_h() + self.cmd_h(),
+                };
                 unsafe {
                     InvalidateRect(self.h, &det, 0);
                     InvalidateRect(self.h, &cmd, 0);
@@ -2239,7 +3156,11 @@ impl Win {
                     self.sort = c;
                     self.desc = matches!(c, Col::Date | Col::Size);
                 }
-                self.keep_sel = self.selected().into_iter().map(|k| self.all[k].name.clone()).collect();
+                self.keep_sel = self
+                    .selected()
+                    .into_iter()
+                    .map(|k| self.all[k].name.clone())
+                    .collect();
                 for r in 0..self.view.len() {
                     self.set_state(r as isize, 0, LVIS_SELECTED | LVIS_FOCUSED);
                 }
@@ -2265,7 +3186,7 @@ impl Win {
                 let ctrl = unsafe { GetKeyState(0x11) } < 0;
                 let shift = unsafe { GetKeyState(0x10) } < 0;
                 match (kd.wVKey, ctrl, shift) {
-                    (0x2E, _, sh) => self.delete(sh),     // Delete
+                    (0x2E, _, sh) => self.delete(sh),      // Delete
                     (0x71, _, _) => self.rename_focused(), // F2
                     (0x08, _, _) => self.back(),           // Backspace (W7: back)
                     (0x41, true, _) => self.set_state(-1, LVIS_SELECTED, LVIS_SELECTED),
@@ -2304,9 +3225,15 @@ impl Win {
                 if di.item.pszText.is_null() {
                     return Some(0);
                 }
-                let Some(&k) = self.view.get(di.item.iItem as usize) else { return Some(0) };
-                let n = (0..).take_while(|&i| unsafe { *di.item.pszText.add(i) } != 0).count();
-                let mut new = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(di.item.pszText, n) });
+                let Some(&k) = self.view.get(di.item.iItem as usize) else {
+                    return Some(0);
+                };
+                let n = (0..)
+                    .take_while(|&i| unsafe { *di.item.pszText.add(i) } != 0)
+                    .count();
+                let mut new = String::from_utf16_lossy(unsafe {
+                    std::slice::from_raw_parts(di.item.pszText, n)
+                });
                 let e = &self.all[k];
                 if !self.show_ext && !e.dir {
                     // The extension was hidden while editing: keep it.
@@ -2322,7 +3249,10 @@ impl Win {
                 }
                 match ops::rename(&from, &new) {
                     Ok(to) => {
-                        self.keep_sel = vec![to.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()];
+                        self.keep_sel = vec![to
+                            .file_name()
+                            .map(|x| x.to_string_lossy().into_owned())
+                            .unwrap_or_default()];
                         self.reload();
                     }
                     Err(e) => {
@@ -2395,7 +3325,8 @@ fn expand_env(s: &str) -> String {
     use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
     let src = wide(s);
     let mut buf = vec![0u16; 2048];
-    let n = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let n = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+        as usize;
     if n == 0 || n > buf.len() {
         return s.to_string();
     }
@@ -2411,16 +3342,63 @@ fn fill(dc: HDC, r: RECT, c: u32) {
     }
 }
 fn frame(dc: HDC, r: RECT, c: u32) {
-    fill(dc, RECT { bottom: r.top + 1, ..r }, c);
-    fill(dc, RECT { top: r.bottom - 1, ..r }, c);
-    fill(dc, RECT { right: r.left + 1, ..r }, c);
-    fill(dc, RECT { left: r.right - 1, ..r }, c);
+    fill(
+        dc,
+        RECT {
+            bottom: r.top + 1,
+            ..r
+        },
+        c,
+    );
+    fill(
+        dc,
+        RECT {
+            top: r.bottom - 1,
+            ..r
+        },
+        c,
+    );
+    fill(
+        dc,
+        RECT {
+            right: r.left + 1,
+            ..r
+        },
+        c,
+    );
+    fill(
+        dc,
+        RECT {
+            left: r.right - 1,
+            ..r
+        },
+        c,
+    );
 }
 fn vgrad(dc: HDC, r: RECT, a: u32, b: u32) {
-    let v = |x: i32, y: i32, c: u32| TRIVERTEX { x, y, Red: ((c & 0xFF) << 8) as u16, Green: (c & 0xFF00) as u16, Blue: ((c >> 8) & 0xFF00) as u16, Alpha: 0 };
+    let v = |x: i32, y: i32, c: u32| TRIVERTEX {
+        x,
+        y,
+        Red: ((c & 0xFF) << 8) as u16,
+        Green: (c & 0xFF00) as u16,
+        Blue: ((c >> 8) & 0xFF00) as u16,
+        Alpha: 0,
+    };
     let vs = [v(r.left, r.top, a), v(r.right, r.bottom, b)];
-    let m = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
-    unsafe { GradientFill(dc, vs.as_ptr(), 2, &m as *const _ as _, 1, GRADIENT_FILL_RECT_V) };
+    let m = GRADIENT_RECT {
+        UpperLeft: 0,
+        LowerRight: 1,
+    };
+    unsafe {
+        GradientFill(
+            dc,
+            vs.as_ptr(),
+            2,
+            &m as *const _ as _,
+            1,
+            GRADIENT_FILL_RECT_V,
+        )
+    };
 }
 fn circle(dc: HDC, r: RECT, c: u32) {
     unsafe {
@@ -2451,16 +3429,41 @@ fn text(dc: HDC, font: HFONT, c: u32, s: &str, mut r: RECT, f: u32) {
     unsafe {
         let o = SelectObject(dc, font);
         SetTextColor(dc, c);
-        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut r, f | DT_NOPREFIX);
+        DrawTextW(
+            dc,
+            if w.is_empty() {
+                [0u16].as_ptr()
+            } else {
+                w.as_ptr()
+            },
+            w.len() as i32,
+            &mut r,
+            f | DT_NOPREFIX,
+        );
         SelectObject(dc, o);
     }
 }
 fn measure(dc: HDC, font: HFONT, s: &str) -> i32 {
     let w: Vec<u16> = s.encode_utf16().collect();
-    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     unsafe {
         let o = SelectObject(dc, font);
-        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(
+            dc,
+            if w.is_empty() {
+                [0u16].as_ptr()
+            } else {
+                w.as_ptr()
+            },
+            w.len() as i32,
+            &mut r,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
         SelectObject(dc, o);
     }
     r.right - r.left
@@ -2497,15 +3500,56 @@ pub fn open_window(path: PathBuf) {
             return;
         }
         let dpi = GetDpiForWindow(h).max(96);
-        SetWindowPos(h, null_mut(), 0, 0, s(dpi, 980), s(dpi, 640), SWP_NOMOVE | SWP_NOZORDER);
+        SetWindowPos(
+            h,
+            null_mut(),
+            0,
+            0,
+            s(dpi, 980),
+            s(dpi, 640),
+            SWP_NOMOVE | SWP_NOZORDER,
+        );
 
         let (font, bold, big, glyph) = fonts(dpi);
         let mk = |cls: &str, style: u32, ex: u32, id: i32| {
             let c = wide(cls);
-            CreateWindowExW(ex, c.as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style, 0, 0, 0, 0, h, id as usize as _, crate::instance(), null())
+            CreateWindowExW(
+                ex,
+                c.as_ptr(),
+                null(),
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
+                0,
+                0,
+                0,
+                0,
+                h,
+                id as usize as _,
+                crate::instance(),
+                null(),
+            )
         };
-        let list = mk("SysListView32", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_EDITLABELS | LVS_OWNERDATA | LVS_SHAREIMAGELISTS | WS_TABSTOP, 0, ID_LIST);
-        let tree = mk("SysTreeView32", TVS_HASBUTTONS | TVS_SHOWSELALWAYS | TVS_TRACKSELECT | TVS_FULLROWSELECT | TVS_NOHSCROLL | WS_TABSTOP, 0, ID_TREE);
+        let list = mk(
+            "SysListView32",
+            LVS_REPORT
+                | LVS_SHOWSELALWAYS
+                | LVS_EDITLABELS
+                | LVS_OWNERDATA
+                | LVS_SHAREIMAGELISTS
+                | WS_TABSTOP,
+            0,
+            ID_LIST,
+        );
+        let tree = mk(
+            "SysTreeView32",
+            TVS_HASBUTTONS
+                | TVS_SHOWSELALWAYS
+                | TVS_TRACKSELECT
+                | TVS_FULLROWSELECT
+                | TVS_NOHSCROLL
+                | WS_TABSTOP,
+            0,
+            ID_TREE,
+        );
         let search = mk("Edit", 0x80 /* ES_AUTOHSCROLL */ | WS_TABSTOP, 0, ID_SEARCH);
         let addr = mk("Edit", 0x80, 0, ID_ADDR);
         ShowWindow(addr, SW_HIDE);
@@ -2515,15 +3559,42 @@ pub fn open_window(path: PathBuf) {
         for c in [list, tree, search, addr] {
             SendMessageW(c, WM_SETFONT, font as usize, 1);
         }
-        send(list, 0x100B /* LVM_SETCALLBACKMASK */, 4 /* LVIS_CUT */, 0);
-        send(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LVS_EX_FULLROWSELECT | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP | LVS_EX_DOUBLEBUFFER) as isize);
-        send(tree, TVM_SETEXTENDEDSTYLE, 0, (TVS_EX_DOUBLEBUFFER | TVS_EX_AUTOHSCROLL | TVS_EX_FADEINOUTEXPANDOS) as isize);
+        send(
+            list, 0x100B, /* LVM_SETCALLBACKMASK */
+            4,      /* LVIS_CUT */
+            0,
+        );
+        send(
+            list,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            0,
+            (LVS_EX_FULLROWSELECT | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP | LVS_EX_DOUBLEBUFFER)
+                as isize,
+        );
+        send(
+            tree,
+            TVM_SETEXTENDEDSTYLE,
+            0,
+            (TVS_EX_DOUBLEBUFFER | TVS_EX_AUTOHSCROLL | TVS_EX_FADEINOUTEXPANDOS) as isize,
+        );
         send(tree, TVM_SETITEMHEIGHT, s(dpi, 22) as usize, 0);
-        let il = [image_list(SHIL_SMALL), image_list(SHIL_LARGE), image_list(SHIL_EXTRALARGE)];
+        let il = [
+            image_list(SHIL_SMALL),
+            image_list(SHIL_LARGE),
+            image_list(SHIL_EXTRALARGE),
+        ];
         send(list, LVM_SETIMAGELIST, LVSIL_SMALL, il[0]);
         send(list, LVM_SETIMAGELIST, LVSIL_NORMAL, il[1]);
         send(tree, TVM_SETIMAGELIST, 0, il[0]);
-        for (i, (name, w, right)) in [("Name", 260, false), ("Date modified", 150, false), ("Type", 150, false), ("Size", 100, true)].iter().enumerate() {
+        for (i, (name, w, right)) in [
+            ("Name", 260, false),
+            ("Date modified", 150, false),
+            ("Type", 150, false),
+            ("Size", 100, true),
+        ]
+        .iter()
+        .enumerate()
+        {
             let t = wide(name);
             let mut c: LVCOLUMNW = zeroed();
             c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
@@ -2605,11 +3676,16 @@ pub fn open_window(path: PathBuf) {
 
 pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(r) = ctx::handle_msg(m, wp, lp) {
-        if matches!(m, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
+        if matches!(
+            m,
+            WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR
+        ) {
             return r;
         }
     }
-    let Some(w) = state(h) else { return DefWindowProcW(h, m, wp, lp) };
+    let Some(w) = state(h) else {
+        return DefWindowProcW(h, m, wp, lp);
+    };
     match m {
         WM_SIZE => {
             w.layout();
@@ -2662,7 +3738,13 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             } else {
                 w.paint(mem, cw, ch);
             }
-            BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+            let shaded = solid_aero() && !bits.is_null() && common::backdrop::active(h);
+            if !(shaded && common::backdrop::present_content(h, bits as *const u32, bw as u32, bh as u32)) {
+                if shaded {
+                    common::look::glass(h, true, pal().dark); // backdrop failed: DWM glass again
+                }
+                BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+            }
             SelectObject(mem, ob);
             DeleteObject(bmp);
             DeleteDC(mem);
@@ -2818,7 +3900,19 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             SetWindowPos(h, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             0
         }
+        common::backdrop::WM_BACKDROP_DUMP => {
+            common::backdrop::dump(h);
+            0
+        }
+        // tb-compositor ended: DWM glass again (a look change tries the backdrop again).
+        common::backdrop::WM_BACKDROP_LOST => {
+            common::backdrop::stop(h);
+            common::look::glass(h, pal().aero, pal().dark);
+            InvalidateRect(h, null(), 0);
+            0
+        }
         WM_DESTROY => {
+            common::backdrop::stop(h);
             if w.watch_stop != 0 {
                 SetEvent(w.watch_stop as HANDLE);
             }
@@ -2869,14 +3963,20 @@ pub fn pre_translate(msg: &MSG) -> bool {
                 }
                 (0xA6, _, _) => Some(NAV_BACK),
                 (0xA7, _, _) => Some(NAV_FWD),
-                (0x74, _, _) => Some(NAV_REFRESH),       // F5
+                (0x74, _, _) => Some(NAV_REFRESH), // F5
                 (0x73, _, _) | (0x4C, true, _) => Some(NAV_ADDR), // F4, Ctrl+L
                 (0x72, _, _) | (0x45, true, _) | (0x46, true, _) => Some(NAV_SEARCH), // F3, Ctrl+E, Ctrl+F
-                (0x4E, true, _) if GetKeyState(0x10) >= 0 => Some(NAV_NEWWIN), // Ctrl+N
-                (0x57, true, _) => Some(NAV_CLOSE),      // Ctrl+W
+                (0x4E, true, _) if GetKeyState(0x10) >= 0 => Some(NAV_NEWWIN),        // Ctrl+N
+                (0x57, true, _) => Some(NAV_CLOSE),                                   // Ctrl+W
                 _ => None,
             },
-            WM_MOUSEWHEEL if ctrl || msg.wParam & 0x8 != 0 => Some(if ((msg.wParam >> 16) & 0xFFFF) as i16 > 0 { NAV_ZOOM_IN } else { NAV_ZOOM_OUT }),
+            WM_MOUSEWHEEL if ctrl || msg.wParam & 0x8 != 0 => {
+                Some(if ((msg.wParam >> 16) & 0xFFFF) as i16 > 0 {
+                    NAV_ZOOM_IN
+                } else {
+                    NAV_ZOOM_OUT
+                })
+            }
             WM_XBUTTONUP => match (msg.wParam >> 16) & 0xFFFF {
                 1 => Some(NAV_BACK),
                 2 => Some(NAV_FWD),
@@ -2896,8 +3996,12 @@ pub fn pre_translate(msg: &MSG) -> bool {
 
 /// Plain text on the clipboard.
 fn set_clipboard_text(h: HWND, t: &str) {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
     let w = wide(t);
     unsafe {
         let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);

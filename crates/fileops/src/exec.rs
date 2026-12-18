@@ -3,22 +3,28 @@
 //! Native path: CopyFile2 per file (keeps attributes, timestamps, ADS). A custom chunked
 //! engine replaces it only with benchmark proof (CLAUDE.md rule 6).
 
-use crate::raw;
 use crate::journal::{Item, Journal, Kind};
+use crate::raw;
 use common::wide;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::collections::HashSet;
 use std::sync::{Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
-use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NO_UI, FO_DELETE, SHFILEOPSTRUCTW};
+use windows_sys::Win32::Foundation::{
+    GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
+    ERROR_PATH_NOT_FOUND,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    CopyFile2, CreateDirectoryExW, DeleteFileW, MoveFileExW, RemoveDirectoryW, SetFileAttributesW, COPYFILE2_CALLBACK_CHUNK_FINISHED,
-    COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE, COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL,
-    COPYFILE2_PROGRESS_CONTINUE, FILE_ATTRIBUTE_NORMAL, MOVEFILE_REPLACE_EXISTING,
+    CopyFile2, CreateDirectoryExW, DeleteFileW, MoveFileExW, RemoveDirectoryW, SetFileAttributesW,
+    COPYFILE2_CALLBACK_CHUNK_FINISHED, COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE,
+    COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL, COPYFILE2_PROGRESS_CONTINUE,
+    FILE_ATTRIBUTE_NORMAL, MOVEFILE_REPLACE_EXISTING,
+};
+use windows_sys::Win32::UI::Shell::{
+    SHFileOperationW, FOF_ALLOWUNDO, FOF_NO_UI, FO_DELETE, SHFILEOPSTRUCTW,
 };
 
 const COPY_FILE_COPY_SYMLINK: u32 = 0x800;
@@ -115,7 +121,9 @@ impl Ctl {
         self.current.lock().map(|c| c.clone()).unwrap_or_default()
     }
     pub fn items_done(&self) -> u64 {
-        self.done.load(Ordering::Relaxed) + self.skipped.load(Ordering::Relaxed) + self.failed.load(Ordering::Relaxed)
+        self.done.load(Ordering::Relaxed)
+            + self.skipped.load(Ordering::Relaxed)
+            + self.failed.load(Ordering::Relaxed)
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -138,11 +146,16 @@ impl Ctl {
     /// Blocks the calling worker until the user answers (or cancels: Skip).
     fn ask(&self, src: &Path, dst: &Path) -> Choice {
         let _turn = self.asking.lock();
-        let Ok(mut a) = self.ask.lock() else { return Choice::Skip };
+        let Ok(mut a) = self.ask.lock() else {
+            return Choice::Skip;
+        };
         if let Some(c) = a.all {
             return c;
         }
-        a.q = Some(Question { src: src.to_path_buf(), dst: dst.to_path_buf() });
+        a.q = Some(Question {
+            src: src.to_path_buf(),
+            dst: dst.to_path_buf(),
+        });
         a.answer = None;
         while a.answer.is_none() && !self.cancel.load(Ordering::Relaxed) {
             a = match self.answered.wait(a) {
@@ -161,9 +174,18 @@ impl Ctl {
 
 /// `name (2).ext`, `name (3).ext`, ... : first name not taken.
 pub fn free_name(dst: &Path) -> PathBuf {
-    let stem = dst.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = dst.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (2..).map(|n| dst.with_file_name(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap_or_else(|| dst.to_path_buf())
+    let stem = dst
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = dst
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2..)
+        .map(|n| dst.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dst.to_path_buf())
 }
 
 pub struct Opts {
@@ -195,12 +217,17 @@ struct CopyCtx<'a> {
     last: AtomicU64,
 }
 
-unsafe extern "system" fn progress(msg: *const COPYFILE2_MESSAGE, ctx: *const c_void) -> COPYFILE2_MESSAGE_ACTION {
+unsafe extern "system" fn progress(
+    msg: *const COPYFILE2_MESSAGE,
+    ctx: *const c_void,
+) -> COPYFILE2_MESSAGE_ACTION {
     let c = &*(ctx as *const CopyCtx);
     if (*msg).Type == COPYFILE2_CALLBACK_CHUNK_FINISHED {
         let total = (*msg).Info.ChunkFinished.uliTotalBytesTransferred;
         let prev = c.last.swap(total, Ordering::Relaxed);
-        c.ctl.bytes.fetch_add(total.saturating_sub(prev), Ordering::Relaxed);
+        c.ctl
+            .bytes
+            .fetch_add(total.saturating_sub(prev), Ordering::Relaxed);
     }
     if c.ctl.gate() {
         COPYFILE2_PROGRESS_CONTINUE
@@ -220,7 +247,11 @@ enum Outcome {
 /// Files are written directly under their final name (user decision, DECISIONS.md).
 /// The caller journals a `B` record before this runs (see `chunk`).
 fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool, size: Option<u64>) -> Outcome {
-    let size = size.unwrap_or_else(|| std::fs::symlink_metadata(&it.src).map(|m| m.len()).unwrap_or(0));
+    let size = size.unwrap_or_else(|| {
+        std::fs::symlink_metadata(&it.src)
+            .map(|m| m.len())
+            .unwrap_or(0)
+    });
     let (s, d) = (w(&it.src), w(&it.dst));
     if size <= raw::SMALL_MAX && raw::enabled() {
         match raw::copy(&s, &d, overwrite) {
@@ -233,13 +264,24 @@ fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool, size: Option<u64>) -> Outcom
             None => {} // special file: CopyFile2 below
         }
     }
-    let ctx = CopyCtx { ctl, last: AtomicU64::new(0) };
+    let ctx = CopyCtx {
+        ctl,
+        last: AtomicU64::new(0),
+    };
     let mut cancel: BOOL = 0;
     let params = COPYFILE2_EXTENDED_PARAMETERS {
         dwSize: std::mem::size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
         dwCopyFlags: COPY_FILE_COPY_SYMLINK
-            | if size >= UNBUFFERED_MIN { COPY_FILE_NO_BUFFERING } else { 0 }
-            | if overwrite { 0 } else { COPY_FILE_FAIL_IF_EXISTS },
+            | if size >= UNBUFFERED_MIN {
+                COPY_FILE_NO_BUFFERING
+            } else {
+                0
+            }
+            | if overwrite {
+                0
+            } else {
+                COPY_FILE_FAIL_IF_EXISTS
+            },
         pfCancel: &mut cancel,
         pProgressRoutine: Some(progress),
         pvCallbackContext: &ctx as *const CopyCtx as *mut c_void,
@@ -254,7 +296,8 @@ fn copy_file(it: &Item, ctl: &Ctl, overwrite: bool, size: Option<u64>) -> Outcom
     }
     // Partial file of ours (cancel, disk full, read error): remove it.
     let _ = std::fs::remove_file(&it.dst);
-    ctl.bytes.fetch_sub(ctx.last.load(Ordering::Relaxed), Ordering::Relaxed);
+    ctl.bytes
+        .fetch_sub(ctx.last.load(Ordering::Relaxed), Ordering::Relaxed);
     Outcome::Failed(code)
 }
 
@@ -293,7 +336,11 @@ fn recycle(p: &Path) -> Outcome {
     if r == 0 && op.fAnyOperationsAborted == 0 {
         Outcome::Done
     } else {
-        Outcome::Failed(if r != 0 { r } else { 1223 /* ERROR_CANCELLED */ })
+        Outcome::Failed(if r != 0 {
+            r
+        } else {
+            1223 /* ERROR_CANCELLED */
+        })
     }
 }
 
@@ -303,15 +350,24 @@ fn copy_times(src: &Path, dst: &Path) -> std::io::Result<()> {
     const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let m = std::fs::metadata(src)?;
-    let f = std::fs::OpenOptions::new().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dst)?;
-    let t = std::fs::FileTimes::new().set_modified(m.modified()?).set_accessed(m.accessed()?).set_created(m.created()?);
+    let f = std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dst)?;
+    let t = std::fs::FileTimes::new()
+        .set_modified(m.modified()?)
+        .set_accessed(m.accessed()?)
+        .set_created(m.created()?);
     f.set_times(t)
 }
 
 fn del_file(it: &Item) -> Outcome {
     // Move across volumes: only delete the source once its copy is really there.
     if !it.dst.as_os_str().is_empty() {
-        let same = match (std::fs::symlink_metadata(&it.src), std::fs::symlink_metadata(&it.dst)) {
+        let same = match (
+            std::fs::symlink_metadata(&it.src),
+            std::fs::symlink_metadata(&it.dst),
+        ) {
             // CopyFile2 keeps the write time: size + mtime identify our copy (a skipped
             // conflict leaves a different file there, and the source must survive).
             (Ok(a), Ok(b)) => a.len() == b.len() && a.modified().ok() == b.modified().ok(),
@@ -332,7 +388,10 @@ fn del_file(it: &Item) -> Outcome {
             return Outcome::Done;
         }
         // Read-only files: clear the attribute and retry once.
-        if e == 5 && SetFileAttributesW(p.as_ptr(), FILE_ATTRIBUTE_NORMAL) != 0 && DeleteFileW(p.as_ptr()) != 0 {
+        if e == 5
+            && SetFileAttributesW(p.as_ptr(), FILE_ATTRIBUTE_NORMAL) != 0
+            && DeleteFileW(p.as_ptr()) != 0
+        {
             return Outcome::Done;
         }
         Outcome::Failed(e)
@@ -347,7 +406,17 @@ fn run_one(it: &Item, conflict: Conflict) -> Outcome {
         Kind::Mkdir => {
             let (s, d) = (w(&it.src), w(&it.dst));
             // Template = source dir: copies its attributes. Falls back to a plain dir.
-            let ok = unsafe { CreateDirectoryExW(if it.src.as_os_str().is_empty() { null() } else { s.as_ptr() }, d.as_ptr(), null()) } != 0;
+            let ok = unsafe {
+                CreateDirectoryExW(
+                    if it.src.as_os_str().is_empty() {
+                        null()
+                    } else {
+                        s.as_ptr()
+                    },
+                    d.as_ptr(),
+                    null(),
+                )
+            } != 0;
             let e = last_err();
             if ok {
                 Outcome::Created
@@ -373,8 +442,14 @@ fn run_one(it: &Item, conflict: Conflict) -> Outcome {
         }
         Kind::Rename => {
             let (s, d) = (w(&it.src), w(&it.dst));
-            let flags = if conflict == Conflict::Overwrite { MOVEFILE_REPLACE_EXISTING } else { 0 };
-            if unsafe { MoveFileExW(s.as_ptr(), d.as_ptr(), flags) } != 0 || (!it.src.exists() && it.dst.exists()) {
+            let flags = if conflict == Conflict::Overwrite {
+                MOVEFILE_REPLACE_EXISTING
+            } else {
+                0
+            };
+            if unsafe { MoveFileExW(s.as_ptr(), d.as_ptr(), flags) } != 0
+                || (!it.src.exists() && it.dst.exists())
+            {
                 Outcome::Done
             } else {
                 Outcome::Failed(last_err())
@@ -406,8 +481,13 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn in_fresh(&self, dst: &Path) -> bool {
-        let Some(parent) = dst.parent() else { return false };
-        self.fresh.read().map(|f| f.contains(parent)).unwrap_or(false)
+        let Some(parent) = dst.parent() else {
+            return false;
+        };
+        self.fresh
+            .read()
+            .map(|f| f.contains(parent))
+            .unwrap_or(false)
     }
 
     /// Run a batch. Existence checks happen before the `B` record, so `B` only ever
@@ -418,13 +498,14 @@ impl Run<'_> {
         let mut go = Vec::with_capacity(ks.len());
         for &k in ks {
             let it = &self.items[k];
-            let overwrite = self.o.conflict == Conflict::Overwrite || self.started.get(k).copied().unwrap_or(false);
+            let overwrite = self.o.conflict == Conflict::Overwrite
+                || self.started.get(k).copied().unwrap_or(false);
             if it.kind == Kind::Copy && !overwrite && !self.in_fresh(&it.dst) && it.dst.exists() {
                 let c = match self.o.conflict {
-                        Conflict::Ask => self.ctl.ask(&it.src, &it.dst),
-                        Conflict::KeepBoth => Choice::KeepBoth,
-                        _ => Choice::Skip,
-                    };
+                    Conflict::Ask => self.ctl.ask(&it.src, &it.dst),
+                    Conflict::KeepBoth => Choice::KeepBoth,
+                    _ => Choice::Skip,
+                };
                 match c {
                     Choice::Skip => {
                         self.ctl.skipped.fetch_add(1, Ordering::Relaxed);
@@ -438,7 +519,11 @@ impl Run<'_> {
                 go.push((k, overwrite, None));
             }
         }
-        let copies: Vec<usize> = go.iter().filter(|(k, _, alt)| alt.is_none() && self.items[*k].kind == Kind::Copy).map(|(k, _, _)| *k).collect();
+        let copies: Vec<usize> = go
+            .iter()
+            .filter(|(k, _, alt)| alt.is_none() && self.items[*k].kind == Kind::Copy)
+            .map(|(k, _, _)| *k)
+            .collect();
         self.j.begin_many(&copies);
         for (k, overwrite, alt) in go {
             if !self.ctl.gate() {
@@ -447,7 +532,10 @@ impl Run<'_> {
             let renamed;
             let it = match alt {
                 Some(d) => {
-                    renamed = Item { dst: d, ..self.items[k].clone() };
+                    renamed = Item {
+                        dst: d,
+                        ..self.items[k].clone()
+                    };
                     &renamed
                 }
                 None => &self.items[k],
@@ -455,7 +543,11 @@ impl Run<'_> {
             if let Some(n) = it.src.file_name() {
                 self.ctl.set_current(&n.to_string_lossy());
             }
-            let out = if it.kind == Kind::Copy { copy_file(it, self.ctl, overwrite, self.o.sizes.get(k).copied()) } else { run_one(it, self.o.conflict) };
+            let out = if it.kind == Kind::Copy {
+                copy_file(it, self.ctl, overwrite, self.o.sizes.get(k).copied())
+            } else {
+                run_one(it, self.o.conflict)
+            };
             match out {
                 Outcome::Created => {
                     if let Ok(mut f) = self.fresh.write() {
@@ -472,7 +564,9 @@ impl Run<'_> {
                     self.ctl.skipped.fetch_add(1, Ordering::Relaxed);
                     fin.push(k);
                 }
-                Outcome::Failed(code) if code == ERROR_REQUEST_ABORTED && self.ctl.cancel.load(Ordering::Relaxed) => {}
+                Outcome::Failed(code)
+                    if code == ERROR_REQUEST_ABORTED && self.ctl.cancel.load(Ordering::Relaxed) => {
+                }
                 Outcome::Failed(code) => {
                     self.ctl.failed.fetch_add(1, Ordering::Relaxed);
                     self.j.failed(k, code);
@@ -500,12 +594,29 @@ fn spread<'a>(items: &[Item], todo: &'a [usize], size: usize) -> Vec<&'a [usize]
         }
     }
     let longest = groups.iter().map(Vec::len).max().unwrap_or(0);
-    (0..longest).flat_map(|r| groups.iter().filter_map(move |g| g.get(r).copied())).collect()
+    (0..longest)
+        .flat_map(|r| groups.iter().filter_map(move |g| g.get(r).copied()))
+        .collect()
 }
 
-pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl: &Ctl, o: &Opts) -> Report {
+pub fn run(
+    items: &[Item],
+    pending: &[bool],
+    started: &[bool],
+    j: &Journal,
+    ctl: &Ctl,
+    o: &Opts,
+) -> Report {
     let t0 = Instant::now();
-    let r = Run { items, started, j, ctl, o, errors: Mutex::new(Vec::new()), fresh: RwLock::new(HashSet::new()) };
+    let r = Run {
+        items,
+        started,
+        j,
+        ctl,
+        o,
+        errors: Mutex::new(Vec::new()),
+        fresh: RwLock::new(HashSet::new()),
+    };
     let mut i = 0;
     while i < items.len() && ctl.gate() {
         let kind = items[i].kind;
@@ -515,7 +626,9 @@ pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl:
                 end += 1;
             }
         }
-        let todo: Vec<usize> = (i..end).filter(|&k| pending.get(k).copied().unwrap_or(false)).collect();
+        let todo: Vec<usize> = (i..end)
+            .filter(|&k| pending.get(k).copied().unwrap_or(false))
+            .collect();
         if todo.len() > 1 && o.threads > 1 {
             // Small chunks when there are few items, so every thread gets work.
             let size = (todo.len() / o.threads).clamp(1, CHUNK);
@@ -544,5 +657,9 @@ pub fn run(items: &[Item], pending: &[bool], started: &[bool], j: &Journal, ctl:
         i = end;
     }
     j.sync();
-    Report { elapsed: t0.elapsed(), errors: r.errors.into_inner().unwrap_or_default(), cancelled: ctl.cancel.load(Ordering::Relaxed) }
+    Report {
+        elapsed: t0.elapsed(),
+        errors: r.errors.into_inner().unwrap_or_default(),
+        cancelled: ctl.cancel.load(Ordering::Relaxed),
+    }
 }

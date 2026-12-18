@@ -10,7 +10,8 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES,
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES,
 };
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -68,17 +69,32 @@ impl St {
     }
     fn cell_rect(&self, i: usize) -> RECT {
         let l = self.pad() + i as i32 * (self.cell_w() + self.s(4));
-        RECT { left: l, top: self.pad(), right: l + self.cell_w(), bottom: self.pad() + self.cell_h() }
+        RECT {
+            left: l,
+            top: self.pad(),
+            right: l + self.cell_w(),
+            bottom: self.pad() + self.cell_h(),
+        }
     }
     fn close_rect(&self, i: usize) -> RECT {
         let c = self.cell_rect(i);
         let z = self.s(20);
-        RECT { left: c.right - z - self.s(4), top: c.top + self.s(2), right: c.right - self.s(4), bottom: c.top + self.s(2) + z }
+        RECT {
+            left: c.right - z - self.s(4),
+            top: c.top + self.s(2),
+            right: c.right - self.s(4),
+            bottom: c.top + self.s(2) + z,
+        }
     }
     /// Where the thumbnail goes inside cell `i`, keeping the window's aspect ratio.
     fn thumb_rect(&self, i: usize) -> RECT {
         let c = self.cell_rect(i);
-        let area = RECT { left: c.left + self.s(8), top: c.top + self.title_h(), right: c.right - self.s(8), bottom: c.top + self.title_h() + self.th };
+        let area = RECT {
+            left: c.left + self.s(8),
+            top: c.top + self.title_h(),
+            right: c.right - self.s(8),
+            bottom: c.top + self.title_h() + self.th,
+        };
         let mut sz = SIZE { cx: 0, cy: 0 };
         if self.cells[i].thumb != 0 {
             unsafe { DwmQueryThumbnailSourceSize(self.cells[i].thumb, &mut sz) };
@@ -87,19 +103,31 @@ impl St {
             return area;
         }
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
-        let k = (aw as f32 / sz.cx as f32).min(ah as f32 / sz.cy as f32).min(1.0);
+        let k = (aw as f32 / sz.cx as f32)
+            .min(ah as f32 / sz.cy as f32)
+            .min(1.0);
         let (w, h) = ((sz.cx as f32 * k) as i32, (sz.cy as f32 * k) as i32);
         let l = area.left + (aw - w) / 2;
         let t = area.top + (ah - h) / 2;
-        RECT { left: l, top: t, right: l + w, bottom: t + h }
+        RECT {
+            left: l,
+            top: t,
+            right: l + w,
+            bottom: t + h,
+        }
     }
     fn size(&self) -> (i32, i32) {
         let n = self.cells.len() as i32;
-        (self.pad() * 2 + n * self.cell_w() + (n - 1).max(0) * self.s(4), self.pad() * 2 + self.cell_h())
+        (
+            self.pad() * 2 + n * self.cell_w() + (n - 1).max(0) * self.s(4),
+            self.pad() * 2 + self.cell_h(),
+        )
     }
     fn hit(&self, x: i32, y: i32) -> Option<(usize, bool)> {
         let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        (0..self.cells.len()).find(|&i| inside(self.cell_rect(i))).map(|i| (i, inside(self.close_rect(i))))
+        (0..self.cells.len())
+            .find(|&i| inside(self.cell_rect(i)))
+            .map(|i| (i, inside(self.close_rect(i))))
     }
     fn unregister(&mut self) {
         for c in self.cells.drain(..) {
@@ -161,13 +189,29 @@ fn create(dpi: u32) -> bool {
         DwmSetWindowAttribute(h, 33, &corner as *const _ as _, 4);
         let mut ncm: NONCLIENTMETRICSW = zeroed();
         ncm.cbSize = size_of::<NONCLIENTMETRICSW>() as u32;
-        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, ncm.cbSize, &mut ncm as *mut _ as _, 0);
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            ncm.cbSize,
+            &mut ncm as *mut _ as _,
+            0,
+        );
         let mut lf = ncm.lfMessageFont;
         lf.lfHeight = -(12 * dpi as i32 / 96);
         lf.lfQuality = CLEARTYPE_QUALITY as u8;
         let font = CreateFontIndirectW(&lf);
         ST.with(|c| {
-            *c.borrow_mut() = Some(St { h, dpi, cells: Vec::new(), tw: 0, th: 0, hot: None, hot_close: false, anchor: zeroed(), active: null_mut(), font })
+            *c.borrow_mut() = Some(St {
+                h,
+                dpi,
+                cells: Vec::new(),
+                tw: 0,
+                th: 0,
+                hot: None,
+                hot_close: false,
+                anchor: zeroed(),
+                active: null_mut(),
+                font,
+            })
         });
         true
     }
@@ -199,7 +243,13 @@ pub fn show(windows: &[HWND], anchor: RECT, above: bool, active: HWND, dpi: u32)
     }
     // Work area of the bar's monitor: the list must fit on it.
     let mon = unsafe {
-        let m = windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(POINT { x: anchor.left, y: anchor.top }, MONITOR_DEFAULTTONEAREST);
+        let m = windows_sys::Win32::Graphics::Gdi::MonitorFromPoint(
+            POINT {
+                x: anchor.left,
+                y: anchor.top,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(m, &mut mi);
@@ -223,7 +273,11 @@ pub fn show(windows: &[HWND], anchor: RECT, above: bool, active: HWND, dpi: u32)
             if unsafe { DwmRegisterThumbnail(s.h, win, &mut thumb) } != 0 {
                 thumb = 0;
             }
-            s.cells.push(Cell { win, thumb, title: tasks::title(win) });
+            s.cells.push(Cell {
+                win,
+                thumb,
+                title: tasks::title(win),
+            });
         }
         let (w, ht) = s.size();
         (s.h, w.min(avail), ht)
@@ -233,10 +287,22 @@ pub fn show(windows: &[HWND], anchor: RECT, above: bool, active: HWND, dpi: u32)
     let gap = dpi as i32 * 6 / 96;
     let mut x = (anchor.left + anchor.right) / 2 - w / 2;
     x = x.clamp(mon.left + gap, (mon.right - w - gap).max(mon.left));
-    let y = if above { anchor.top - ht - gap } else { anchor.bottom + gap };
+    let y = if above {
+        anchor.top - ht - gap
+    } else {
+        anchor.bottom + gap
+    };
     unsafe {
         common::anim::fade_in(h, 130);
-        SetWindowPos(h, HWND_TOPMOST, x, y, w, ht, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        SetWindowPos(
+            h,
+            HWND_TOPMOST,
+            x,
+            y,
+            w,
+            ht,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
         InvalidateRect(h, null(), 0);
         SetTimer(h, TIMER_LEAVE, 100, None);
     }
@@ -280,19 +346,58 @@ fn paint(h: HWND) {
                 let ic = tasks::plain_icon(c.win);
                 let iy = r.top + (s.title_h() - isz) / 2 + s.s(2);
                 if !ic.is_null() {
-                    DrawIconEx(mem, r.left + s.s(8), iy, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                    DrawIconEx(
+                        mem,
+                        r.left + s.s(8),
+                        iy,
+                        ic,
+                        isz,
+                        isz,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
                 }
-                let right = if hot { s.close_rect(i).left - s.s(2) } else { r.right - s.s(8) };
-                let mut tr = RECT { left: r.left + s.s(30), top: r.top + s.s(2), right, bottom: r.top + s.title_h() + s.s(2) };
+                let right = if hot {
+                    s.close_rect(i).left - s.s(2)
+                } else {
+                    r.right - s.s(8)
+                };
+                let mut tr = RECT {
+                    left: r.left + s.s(30),
+                    top: r.top + s.s(2),
+                    right,
+                    bottom: r.top + s.title_h() + s.s(2),
+                };
                 let w: Vec<u16> = c.title.encode_utf16().collect();
                 SetTextColor(mem, t.text);
-                DrawTextW(mem, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                DrawTextW(
+                    mem,
+                    if w.is_empty() {
+                        [0u16].as_ptr()
+                    } else {
+                        w.as_ptr()
+                    },
+                    w.len() as i32,
+                    &mut tr,
+                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
                 if c.thumb == 0 {
                     // No preview (minimized without a snapshot): the big icon instead.
                     let a = s.thumb_rect(i);
                     let z = s.s(32);
                     if !ic.is_null() {
-                        DrawIconEx(mem, (a.left + a.right - z) / 2, (a.top + a.bottom - z) / 2, ic, z, z, 0, null_mut(), DI_NORMAL);
+                        DrawIconEx(
+                            mem,
+                            (a.left + a.right - z) / 2,
+                            (a.top + a.bottom - z) / 2,
+                            ic,
+                            z,
+                            z,
+                            0,
+                            null_mut(),
+                            DI_NORMAL,
+                        );
                     }
                 }
                 if hot {
@@ -364,12 +469,22 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             return 0;
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
-            let Some(Some((i, close))) = with(|s| s.hit(lo(lp), hi(lp))) else { return 0 };
-            let Some(win) = with(|s| s.cells.get(i).map(|c| c.win)).flatten() else { return 0 };
+            let Some(Some((i, close))) = with(|s| s.hit(lo(lp), hi(lp))) else {
+                return 0;
+            };
+            let Some(win) = with(|s| s.cells.get(i).map(|c| c.win)).flatten() else {
+                return 0;
+            };
             if close || m == WM_MBUTTONUP {
                 PostMessageW(win, WM_CLOSE, 0, 0);
                 // Drop that preview; hide when it was the last.
-                let rest: Option<Vec<HWND>> = with(|s| s.cells.iter().map(|c| c.win).filter(|&w| w != win).collect());
+                let rest: Option<Vec<HWND>> = with(|s| {
+                    s.cells
+                        .iter()
+                        .map(|c| c.win)
+                        .filter(|&w| w != win)
+                        .collect()
+                });
                 let args = with(|s| (s.anchor, s.active, s.dpi));
                 if let (Some(rest), Some((a, act, dpi))) = (rest, args) {
                     let above = below_middle(a);
@@ -386,11 +501,17 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             GetCursorPos(&mut pt);
             let mut wr: RECT = zeroed();
             GetWindowRect(h, &mut wr);
-            let inside = |r: &RECT| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
+            let inside =
+                |r: &RECT| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
             // The gap between button and list counts as inside.
             let keep = with(|s| {
                 let a = s.anchor;
-                let bridge = RECT { left: a.left.min(wr.left), top: a.top.min(wr.bottom), right: a.right.max(wr.right), bottom: a.bottom.max(wr.top) };
+                let bridge = RECT {
+                    left: a.left.min(wr.left),
+                    top: a.top.min(wr.bottom),
+                    right: a.right.max(wr.right),
+                    bottom: a.bottom.max(wr.top),
+                };
                 inside(&wr) || inside(&a) || (inside(&bridge) && pt.x >= a.left && pt.x < a.right)
             });
             if keep != Some(true) {
@@ -399,7 +520,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 // Windows closed meanwhile.
                 let gone = with(|s| s.cells.iter().any(|c| IsWindow(c.win) == 0));
                 if gone == Some(true) {
-                    let rest: Option<Vec<HWND>> = with(|s| s.cells.iter().map(|c| c.win).filter(|&w| IsWindow(w) != 0).collect());
+                    let rest: Option<Vec<HWND>> = with(|s| {
+                        s.cells
+                            .iter()
+                            .map(|c| c.win)
+                            .filter(|&w| IsWindow(w) != 0)
+                            .collect()
+                    });
                     let args = with(|s| (s.anchor, s.active, s.dpi));
                     if let (Some(rest), Some((a, act, dpi))) = (rest, args) {
                         show(&rest, a, below_middle(a), act, dpi);

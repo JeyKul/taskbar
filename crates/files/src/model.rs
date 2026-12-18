@@ -5,14 +5,18 @@ use std::collections::HashMap;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+use windows_sys::Win32::Globalization::{
+    GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    FileTimeToLocalFileTime, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM,
+    FileTimeToLocalFileTime, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    GetVolumeInformationW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_SYSTEM,
 };
 use windows_sys::Win32::System::Time::FileTimeToSystemTime;
 use windows_sys::Win32::UI::Shell::{
-    SHGetFileInfoW, StrCmpLogicalW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, StrCmpLogicalW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME,
+    SHGFI_USEFILEATTRIBUTES,
 };
 
 /// Prefix of an error text that means "log on first" (network paths).
@@ -40,7 +44,16 @@ pub struct Entry {
 impl Entry {
     fn new(name: String, dir: bool, size: u64, mtime: u64, attrs: u32) -> Entry {
         let w = wide(&name);
-        Entry { name, w, dir, size, mtime, attrs, icon: -1, drive: None }
+        Entry {
+            name,
+            w,
+            dir,
+            size,
+            mtime,
+            attrs,
+            icon: -1,
+            drive: None,
+        }
     }
     /// A share of a server (`\\host`).
     pub fn share(name: String) -> Entry {
@@ -48,7 +61,17 @@ impl Entry {
     }
     /// An item of a remote (FTP) folder.
     pub fn remote(name: String, dir: bool, size: u64, mtime: u64) -> Entry {
-        Entry::new(name, dir, size, mtime, if dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL })
+        Entry::new(
+            name,
+            dir,
+            size,
+            mtime,
+            if dir {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            },
+        )
     }
     /// Name as shown: without the extension when extensions are hidden (files only).
     pub fn display(&self, ext: bool) -> &str {
@@ -71,7 +94,10 @@ pub fn join(dir: &Path, e: &Entry) -> PathBuf {
         return crate::net::ftp_join(dir, &e.name);
     }
     if dir.as_os_str().is_empty() {
-        PathBuf::from(format!("{}\\", &e.name[e.name.len().saturating_sub(3)..e.name.len().saturating_sub(1)]))
+        PathBuf::from(format!(
+            "{}\\",
+            &e.name[e.name.len().saturating_sub(3)..e.name.len().saturating_sub(1)]
+        ))
     } else {
         dir.join(&e.name)
     }
@@ -99,7 +125,13 @@ pub fn list(dir: &Path, show_hidden: bool) -> Result<Vec<Entry>, String> {
     for e in rd.flatten() {
         let Ok(m) = e.metadata() else { continue }; // from the find data: no extra I/O
         let attrs = m.file_attributes();
-        let ent = Entry::new(e.file_name().to_string_lossy().into_owned(), attrs & FILE_ATTRIBUTE_DIRECTORY != 0, m.file_size(), m.last_write_time(), attrs);
+        let ent = Entry::new(
+            e.file_name().to_string_lossy().into_owned(),
+            attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
+            m.file_size(),
+            m.last_write_time(),
+            attrs,
+        );
         if show_hidden || !ent.hidden() {
             v.push(ent);
         }
@@ -147,7 +179,18 @@ pub fn drive_gone(p: &Path) -> bool {
     if t != 2 && t != 5 {
         return false;
     }
-    let ok = unsafe { GetVolumeInformationW(root.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
     ok == 0
 }
 
@@ -170,12 +213,29 @@ pub fn media_mask() -> u32 {
         }
         let dev = wide(&format!(r"\\.\{l}:"));
         unsafe {
-            let h = CreateFileW(dev.as_ptr(), 0, 3, std::ptr::null(), 3 /* OPEN_EXISTING */, 0, std::ptr::null_mut());
+            let h = CreateFileW(
+                dev.as_ptr(),
+                0,
+                3,
+                std::ptr::null(),
+                3, /* OPEN_EXISTING */
+                0,
+                std::ptr::null_mut(),
+            );
             if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
                 continue;
             }
             let mut n = 0u32;
-            let ok = windows_sys::Win32::System::IO::DeviceIoControl(h, 0x2D_0800, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut n, std::ptr::null_mut());
+            let ok = windows_sys::Win32::System::IO::DeviceIoControl(
+                h,
+                0x2D_0800,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut n,
+                std::ptr::null_mut(),
+            );
             windows_sys::Win32::Foundation::CloseHandle(h);
             if ok != 0 {
                 out |= 1 << i;
@@ -190,7 +250,14 @@ pub fn volume_ready(l: char) -> bool {
     let root = wide(&format!("{l}:\\"));
     let mut total = 0u64;
     // A volume can answer before it is mounted; its size shows up only once it is.
-    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(root.as_ptr(), std::ptr::null_mut(), &mut total, std::ptr::null_mut()) };
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            root.as_ptr(),
+            std::ptr::null_mut(),
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
     ok != 0 && total > 0
 }
 
@@ -216,7 +283,18 @@ pub fn drives() -> Vec<Entry> {
         let root = format!("{}:\\", (b'A' + i as u8) as char);
         let rw = wide(&root);
         let mut label = [0u16; 261];
-        let has = unsafe { GetVolumeInformationW(rw.as_ptr(), label.as_mut_ptr(), 261, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) } != 0;
+        let has = unsafe {
+            GetVolumeInformationW(
+                rw.as_ptr(),
+                label.as_mut_ptr(),
+                261,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0;
         let n = label.iter().position(|&c| c == 0).unwrap_or(0);
         let kind: &'static str = match unsafe { GetDriveTypeW(rw.as_ptr()) } {
             2 => "Removable Disk",
@@ -224,10 +302,20 @@ pub fn drives() -> Vec<Entry> {
             5 => "CD Drive",
             _ => "Local Disk",
         };
-        let lab = if has && n > 0 { String::from_utf16_lossy(&label[..n]) } else { kind.to_string() };
+        let lab = if has && n > 0 {
+            String::from_utf16_lossy(&label[..n])
+        } else {
+            kind.to_string()
+        };
         let (mut free, mut total) = (0u64, 0u64);
         unsafe { GetDiskFreeSpaceExW(rw.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
-        let mut e = Entry::new(format!("{lab} ({}:)", (b'A' + i as u8) as char), true, total, 0, FILE_ATTRIBUTE_DIRECTORY);
+        let mut e = Entry::new(
+            format!("{lab} ({}:)", (b'A' + i as u8) as char),
+            true,
+            total,
+            0,
+            FILE_ATTRIBUTE_DIRECTORY,
+        );
         e.drive = Some((total, free, kind));
         v.push(e);
     }
@@ -255,7 +343,11 @@ pub fn sort(all: &[Entry], idx: &mut [usize], col: Col, desc: bool, types: &mut 
                 Some("CD Drive") => 2,
                 _ => 3,
             };
-            let letter = e.name.rsplit_once('(').map(|(_, l)| l.to_string()).unwrap_or_default();
+            let letter = e
+                .name
+                .rsplit_once('(')
+                .map(|(_, l)| l.to_string())
+                .unwrap_or_default();
             (rank, letter)
         };
         idx.sort_by_key(|&i| key(&all[i]));
@@ -297,7 +389,10 @@ fn ext_key(e: &Entry) -> String {
     if e.dir {
         return "<dir>".into();
     }
-    Path::new(&e.name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default()
+    Path::new(&e.name)
+        .extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 impl Types {
@@ -308,8 +403,20 @@ impl Types {
         let key = ext_key(e);
         self.0.entry(key).or_insert_with(|| {
             let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
-            let attr = if e.dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
-            unsafe { SHGetFileInfoW(e.w.as_ptr(), attr, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) };
+            let attr = if e.dir {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            };
+            unsafe {
+                SHGetFileInfoW(
+                    e.w.as_ptr(),
+                    attr,
+                    &mut fi,
+                    std::mem::size_of::<SHFILEINFOW>() as u32,
+                    SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+                )
+            };
             let n = fi.szTypeName.iter().position(|&c| c == 0).unwrap_or(0);
             String::from_utf16_lossy(&fi.szTypeName[..n])
         })
@@ -327,7 +434,17 @@ impl Types {
 #[derive(Default)]
 pub struct Icons(HashMap<String, i32>);
 
-const OWN_ICON: [&str; 9] = ["exe", "lnk", "ico", "url", "cpl", "msc", "scr", "appref-ms", "msi"];
+const OWN_ICON: [&str; 9] = [
+    "exe",
+    "lnk",
+    "ico",
+    "url",
+    "cpl",
+    "msc",
+    "scr",
+    "appref-ms",
+    "msi",
+];
 
 impl Icons {
     pub fn get(&mut self, dir: &Path, e: &mut Entry) -> i32 {
@@ -339,9 +456,16 @@ impl Icons {
         e.icon = if own {
             sys_icon(&join(dir, e), 0, false)
         } else {
-            let attr = if e.dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+            let attr = if e.dir {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            };
             let name = e.name.clone();
-            *self.0.entry(key).or_insert_with(|| sys_icon(Path::new(&name), attr, true))
+            *self
+                .0
+                .entry(key)
+                .or_insert_with(|| sys_icon(Path::new(&name), attr, true))
         };
         e.icon
     }
@@ -351,7 +475,15 @@ pub fn sys_icon(p: &Path, attr: u32, fake: bool) -> i32 {
     let w = wide(&p.to_string_lossy());
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let f = SHGFI_SYSICONINDEX | if fake { SHGFI_USEFILEATTRIBUTES } else { 0 };
-    unsafe { SHGetFileInfoW(w.as_ptr(), attr, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, f) };
+    unsafe {
+        SHGetFileInfoW(
+            w.as_ptr(),
+            attr,
+            &mut fi,
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            f,
+        )
+    };
     fi.iIcon
 }
 
@@ -397,7 +529,10 @@ pub fn fmt_time(ft: u64) -> String {
     if ft == 0 {
         return String::new();
     }
-    let utc = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
+    let utc = FILETIME {
+        dwLowDateTime: ft as u32,
+        dwHighDateTime: (ft >> 32) as u32,
+    };
     let mut l = utc;
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe {
@@ -406,9 +541,32 @@ pub fn fmt_time(ft: u64) -> String {
     }
     let mut d = [0u16; 64];
     let mut t = [0u16; 64];
-    let dn = unsafe { GetDateFormatEx(std::ptr::null(), DATE_SHORTDATE, &st, std::ptr::null(), d.as_mut_ptr(), 64, std::ptr::null()) };
-    let tn = unsafe { GetTimeFormatEx(std::ptr::null(), TIME_NOSECONDS, &st, std::ptr::null(), t.as_mut_ptr(), 64) };
-    format!("{} {}", String::from_utf16_lossy(&d[..(dn.max(1) - 1) as usize]), String::from_utf16_lossy(&t[..(tn.max(1) - 1) as usize]))
+    let dn = unsafe {
+        GetDateFormatEx(
+            std::ptr::null(),
+            DATE_SHORTDATE,
+            &st,
+            std::ptr::null(),
+            d.as_mut_ptr(),
+            64,
+            std::ptr::null(),
+        )
+    };
+    let tn = unsafe {
+        GetTimeFormatEx(
+            std::ptr::null(),
+            TIME_NOSECONDS,
+            &st,
+            std::ptr::null(),
+            t.as_mut_ptr(),
+            64,
+        )
+    };
+    format!(
+        "{} {}",
+        String::from_utf16_lossy(&d[..(dn.max(1) - 1) as usize]),
+        String::from_utf16_lossy(&t[..(tn.max(1) - 1) as usize])
+    )
 }
 
 #[cfg(test)]
@@ -427,7 +585,11 @@ mod tests {
 
     #[test]
     fn logical_sort_dirs_first() {
-        let mut v = vec![Entry::new("file10.txt".into(), false, 1, 0, 0), Entry::new("file2.txt".into(), false, 1, 0, 0), Entry::new("zdir".into(), true, 0, 0, 16)];
+        let mut v = vec![
+            Entry::new("file10.txt".into(), false, 1, 0, 0),
+            Entry::new("file2.txt".into(), false, 1, 0, 0),
+            Entry::new("zdir".into(), true, 0, 0, 16),
+        ];
         v[2].attrs = FILE_ATTRIBUTE_DIRECTORY;
         let mut idx: Vec<usize> = (0..3).collect();
         sort(&v, &mut idx, Col::Name, false, &mut Types::default());

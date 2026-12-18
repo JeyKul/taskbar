@@ -5,7 +5,8 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreatePen, CreateSolidBrush, DeleteObject, LineTo, MoveToEx, Polygon, SelectObject, HDC, PS_SOLID,
+    CreatePen, CreateSolidBrush, DeleteObject, LineTo, MoveToEx, Polygon, SelectObject, HDC,
+    PS_SOLID,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::NotifyNetworkConnectivityHintChange;
 use windows_sys::Win32::Networking::WinSock::NL_NETWORK_CONNECTIVITY_HINT;
@@ -21,13 +22,20 @@ pub const NET_INTERNET: i32 = 3;
 pub const NET_CONSTRAINED: i32 = 4;
 
 unsafe extern "system" fn net_cb(ctx: *const c_void, hint: NL_NETWORK_CONNECTIVITY_HINT) {
-    PostMessageW(ctx as HWND, WM_NETCHANGED, hint.ConnectivityLevel as usize, 0);
+    PostMessageW(
+        ctx as HWND,
+        WM_NETCHANGED,
+        hint.ConnectivityLevel as usize,
+        0,
+    );
 }
 
 /// Event-driven connectivity (no polling). The initial state arrives as a first callback.
 pub fn watch_network(h: HWND) {
     let mut handle: HANDLE = null_mut();
-    let r = unsafe { NotifyNetworkConnectivityHintChange(Some(net_cb), h as *const c_void, 1, &mut handle) };
+    let r = unsafe {
+        NotifyNetworkConnectivityHintChange(Some(net_cb), h as *const c_void, 1, &mut handle)
+    };
     if r != 0 {
         common::slog!("NotifyNetworkConnectivityHintChange: {r}");
     }
@@ -84,7 +92,6 @@ pub fn draw_speaker(dc: HDC, r: &RECT, s: i32, level: f32, muted: bool, color: u
     glyph(dc, r, s, ch, color);
 }
 
-
 /// How we are connected: no adapter, cable, or Wi-Fi with signal quality 0..=100.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Link {
@@ -98,13 +105,23 @@ pub enum Link {
 /// up adapter. Cheap (no polling thread); called on connectivity changes and once a
 /// minute for the Wi-Fi signal.
 pub fn link() -> Link {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+    };
     let mut size: u32 = 32 * 1024;
     let mut buf: Vec<u64> = Vec::new();
     for _ in 0..3 {
         buf = vec![0u64; size as usize / 8 + 1];
         // GAA_FLAG_SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER | INCLUDE_GATEWAYS
-        let r = unsafe { GetAdaptersAddresses(0, 0x2 | 0x4 | 0x8 | 0x80, null_mut(), buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut size) };
+        let r = unsafe {
+            GetAdaptersAddresses(
+                0,
+                0x2 | 0x4 | 0x8 | 0x80,
+                null_mut(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            )
+        };
         if r == 0 {
             break;
         }
@@ -150,7 +167,17 @@ fn wifi_signal() -> Option<u32> {
                     continue;
                 }
                 let (mut sz, mut data) = (0u32, null_mut());
-                if WlanQueryInterface(h, &it.InterfaceGuid, wlan_intf_opcode_current_connection, null_mut(), &mut sz, &mut data, null_mut()) == 0 && !data.is_null() {
+                if WlanQueryInterface(
+                    h,
+                    &it.InterfaceGuid,
+                    wlan_intf_opcode_current_connection,
+                    null_mut(),
+                    &mut sz,
+                    &mut data,
+                    null_mut(),
+                ) == 0
+                    && !data.is_null()
+                {
                     let c = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
                     out = Some(c.wlanAssociationAttributes.wlanSignalQuality);
                     WlanFreeMemory(data);
@@ -191,7 +218,11 @@ fn icon_font(px: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
         lf.lfHeight = -px;
         lf.lfQuality = CLEARTYPE_QUALITY as u8;
         lf.lfCharSet = DEFAULT_CHARSET as u8;
-        let name = if crate::sys::has_font("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" };
+        let name = if crate::sys::has_font("Segoe Fluent Icons") {
+            "Segoe Fluent Icons"
+        } else {
+            "Segoe MDL2 Assets"
+        };
         for (i, ch) in name.encode_utf16().enumerate() {
             lf.lfFaceName[i] = ch;
         }
@@ -212,7 +243,13 @@ fn glyph(dc: HDC, r: &RECT, px: i32, ch: u16, color: u32) {
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, color);
         let mut rr = *r;
-        DrawTextW(dc, &ch, 1, &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(
+            dc,
+            &ch,
+            1,
+            &mut rr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
         SelectObject(dc, old);
     }
 }
@@ -238,10 +275,26 @@ pub fn draw_link(dc: HDC, r: &RECT, s: i32, link: Link, level: i32, color: u32, 
     }
     let x0 = r.left + (r.right - r.left - s) / 2;
     let base = r.top + (r.bottom - r.top + s) / 2;
-    let mark = POINT { x: x0 + s * 7 / 8, y: base - s / 8 };
+    let mark = POINT {
+        x: x0 + s * 7 / 8,
+        y: base - s / 8,
+    };
     if level == NET_LOCAL || level == NET_CONSTRAINED {
         with_pen_brush(dc, 0x0000_C8F0, 1, || unsafe {
-            let tri = [POINT { x: mark.x, y: mark.y - s / 4 }, POINT { x: mark.x + s / 4, y: mark.y + s / 6 }, POINT { x: mark.x - s / 4, y: mark.y + s / 6 }];
+            let tri = [
+                POINT {
+                    x: mark.x,
+                    y: mark.y - s / 4,
+                },
+                POINT {
+                    x: mark.x + s / 4,
+                    y: mark.y + s / 6,
+                },
+                POINT {
+                    x: mark.x - s / 4,
+                    y: mark.y + s / 6,
+                },
+            ];
             Polygon(dc, tri.as_ptr(), 3);
         });
     } else if !online || link == Link::None {
@@ -265,7 +318,11 @@ pub fn draw_bt(dc: HDC, r: &RECT, s: i32, color: u32, connected: bool) {
             for dir in [-1, 1] {
                 let base = cx + dir * off;
                 let tip = base + dir * h;
-                let pts = [POINT { x: base, y: cy - h }, POINT { x: tip, y: cy }, POINT { x: base, y: cy + h }];
+                let pts = [
+                    POINT { x: base, y: cy - h },
+                    POINT { x: tip, y: cy },
+                    POINT { x: base, y: cy + h },
+                ];
                 Polygon(dc, pts.as_ptr(), 3);
             }
             SelectObject(dc, op);
@@ -278,7 +335,10 @@ pub fn draw_bt(dc: HDC, r: &RECT, s: i32, color: u32, connected: bool) {
 /// Copy of `src` resampled to `px` x `px` with proper filtering (area average when
 /// shrinking, bilinear when growing): DrawIconEx's own stretching looks jagged.
 /// None if `src` already has that size or can't be read (monochrome icons).
-pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HICON> {
+pub fn fit_icon(
+    src: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+    px: i32,
+) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::HICON> {
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, GetIconInfo, ICONINFO};
     if src.is_null() || px <= 0 || px > 256 {
@@ -294,7 +354,13 @@ pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32
             DeleteObject(ii.hbmMask);
         };
         let mut bm: BITMAP = std::mem::zeroed();
-        if ii.hbmColor.is_null() || GetObjectW(ii.hbmColor, size_of::<BITMAP>() as i32, &mut bm as *mut BITMAP as _) == 0 {
+        if ii.hbmColor.is_null()
+            || GetObjectW(
+                ii.hbmColor,
+                size_of::<BITMAP>() as i32,
+                &mut bm as *mut BITMAP as _,
+            ) == 0
+        {
             free(&ii);
             return None;
         }
@@ -304,12 +370,36 @@ pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32
             return None;
         }
         let mut bi: BITMAPINFO = std::mem::zeroed();
-        bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
         let dc = GetDC(null_mut());
         let mut c = vec![0u32; (w * h) as usize];
         let mut m = vec![0u32; (w * h) as usize];
-        let ok = GetDIBits(dc, ii.hbmColor, 0, h as u32, c.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) == h
-            && GetDIBits(dc, ii.hbmMask, 0, h as u32, m.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) == h;
+        let ok = GetDIBits(
+            dc,
+            ii.hbmColor,
+            0,
+            h as u32,
+            c.as_mut_ptr() as _,
+            &mut bi,
+            DIB_RGB_COLORS,
+        ) == h
+            && GetDIBits(
+                dc,
+                ii.hbmMask,
+                0,
+                h as u32,
+                m.as_mut_ptr() as _,
+                &mut bi,
+                DIB_RGB_COLORS,
+            ) == h;
         ReleaseDC(null_mut(), dc);
         free(&ii);
         if !ok {
@@ -321,8 +411,19 @@ pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32
             .iter()
             .zip(&m)
             .map(|(&p, &k)| {
-                let a = if has_a { (p >> 24) as f32 } else if k & 0xFFFFFF == 0 { 255.0 } else { 0.0 } / 255.0;
-                [((p >> 16) & 0xFF) as f32 * a, ((p >> 8) & 0xFF) as f32 * a, (p & 0xFF) as f32 * a, a]
+                let a = if has_a {
+                    (p >> 24) as f32
+                } else if k & 0xFFFFFF == 0 {
+                    255.0
+                } else {
+                    0.0
+                } / 255.0;
+                [
+                    ((p >> 16) & 0xFF) as f32 * a,
+                    ((p >> 8) & 0xFF) as f32 * a,
+                    (p & 0xFF) as f32 * a,
+                    a,
+                ]
             })
             .collect();
         let at = |x: i32, y: i32| src_px[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
@@ -333,7 +434,12 @@ pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32
                 let mut acc = [0f32; 4];
                 if sx > 1.0 || sy > 1.0 {
                     // Area average over the source footprint.
-                    let (x0, x1, y0, y1) = (x as f32 * sx, (x + 1) as f32 * sx, y as f32 * sy, (y + 1) as f32 * sy);
+                    let (x0, x1, y0, y1) = (
+                        x as f32 * sx,
+                        (x + 1) as f32 * sx,
+                        y as f32 * sy,
+                        (y + 1) as f32 * sy,
+                    );
                     let mut wsum = 0.0;
                     for iy in y0.floor() as i32..(y1.ceil() as i32).min(h) {
                         let wy = (y1.min(iy as f32 + 1.0) - y0.max(iy as f32)).max(0.0);
@@ -354,14 +460,29 @@ pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32
                     let (fx, fy) = ((x as f32 + 0.5) * sx - 0.5, (y as f32 + 0.5) * sy - 0.5);
                     let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);
                     let (tx, ty) = (fx - ix as f32, fy - iy as f32);
-                    let (p00, p10, p01, p11) = (at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1));
+                    let (p00, p10, p01, p11) = (
+                        at(ix, iy),
+                        at(ix + 1, iy),
+                        at(ix, iy + 1),
+                        at(ix + 1, iy + 1),
+                    );
                     for k in 0..4 {
-                        acc[k] = (p00[k] * (1.0 - tx) + p10[k] * tx) * (1.0 - ty) + (p01[k] * (1.0 - tx) + p11[k] * tx) * ty;
+                        acc[k] = (p00[k] * (1.0 - tx) + p10[k] * tx) * (1.0 - ty)
+                            + (p01[k] * (1.0 - tx) + p11[k] * tx) * ty;
                     }
                 }
                 let a = acc[3];
-                let un = |v: f32| if a > 0.0 { (v / a).round().clamp(0.0, 255.0) as u32 } else { 0 };
-                out[(y * px + x) as usize] = ((a * 255.0).round().clamp(0.0, 255.0) as u32) << 24 | un(acc[0]) << 16 | un(acc[1]) << 8 | un(acc[2]);
+                let un = |v: f32| {
+                    if a > 0.0 {
+                        (v / a).round().clamp(0.0, 255.0) as u32
+                    } else {
+                        0
+                    }
+                };
+                out[(y * px + x) as usize] = ((a * 255.0).round().clamp(0.0, 255.0) as u32) << 24
+                    | un(acc[0]) << 16
+                    | un(acc[1]) << 8
+                    | un(acc[2]);
             }
         }
         bi.bmiHeader.biWidth = px;
@@ -374,7 +495,13 @@ pub fn fit_icon(src: windows_sys::Win32::UI::WindowsAndMessaging::HICON, px: i32
         std::ptr::copy_nonoverlapping(out.as_ptr(), bits as *mut u32, out.len());
         let zero = vec![0u8; ((px as usize + 15) / 16 * 2) * px as usize];
         let mask = CreateBitmap(px, px, 1, 1, zero.as_ptr() as _);
-        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let info = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
         let icon = CreateIconIndirect(&info);
         DeleteObject(color);
         DeleteObject(mask);

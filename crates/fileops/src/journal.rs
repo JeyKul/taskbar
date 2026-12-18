@@ -92,7 +92,10 @@ impl Journal {
         for it in items {
             let (a, b) = (it.src.to_string_lossy(), it.dst.to_string_lossy());
             if !valid(&a) || !valid(&b) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "control char in path"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "control char in path",
+                ));
             }
             s.push_str(&format!("I {} {a}\t{b}\n", it.kind.ch()));
         }
@@ -101,19 +104,37 @@ impl Journal {
             std::fs::create_dir_all(d)?;
         }
         // Exclusive (share mode 0): a running job's journal cannot be opened for resume.
-        let mut f = OpenOptions::new().create(true).write(true).truncate(true).share_mode(0).open(path)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .share_mode(0)
+            .open(path)?;
         f.write_all(s.as_bytes())?;
         f.sync_all()?;
-        Ok(Journal { file: Mutex::new(f), path: path.to_owned() })
+        Ok(Journal {
+            file: Mutex::new(f),
+            path: path.to_owned(),
+        })
     }
 
     /// Open an existing journal exclusively and read it. Fails while its job runs.
     pub fn open_existing(path: &Path) -> io::Result<(Journal, Option<Loaded>)> {
-        let mut f = OpenOptions::new().read(true).append(true).share_mode(0).open(path)?;
+        let mut f = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .share_mode(0)
+            .open(path)?;
         let mut b = Vec::new();
         f.read_to_end(&mut b)?;
         let loaded = parse(&String::from_utf8_lossy(&b));
-        Ok((Journal { file: Mutex::new(f), path: path.to_owned() }, loaded))
+        Ok((
+            Journal {
+                file: Mutex::new(f),
+                path: path.to_owned(),
+            },
+            loaded,
+        ))
     }
 
     fn line(&self, s: &str) {
@@ -165,7 +186,11 @@ pub enum Loaded {
     Incomplete,
     /// `items` = full plan, `pending[i]` = item i still has to run,
     /// `started[i]` = a copy of item i began (its dst may be a partial file of ours).
-    Resume { items: Vec<Item>, pending: Vec<bool>, started: Vec<bool> },
+    Resume {
+        items: Vec<Item>,
+        pending: Vec<bool>,
+        started: Vec<bool>,
+    },
 }
 
 pub fn parse(text: &str) -> Option<Loaded> {
@@ -181,14 +206,20 @@ pub fn parse(text: &str) -> Option<Loaded> {
         if l.is_empty() {
             continue;
         }
-        let (Some(tag), Some(rest)) = (l.get(..1), l.get(1..)) else { continue };
+        let (Some(tag), Some(rest)) = (l.get(..1), l.get(1..)) else {
+            continue;
+        };
         let rest = rest.strip_prefix(' ').unwrap_or(rest);
         match tag {
             "I" if !planned => {
                 let mut c = rest.chars();
                 let kind = Kind::from_ch(c.next()?)?;
                 let (src, dst) = c.as_str().strip_prefix(' ')?.split_once('\t')?;
-                items.push(Item { kind, src: src.into(), dst: dst.into() });
+                items.push(Item {
+                    kind,
+                    src: src.into(),
+                    dst: dst.into(),
+                });
             }
             "P" => {
                 planned = true;
@@ -211,38 +242,68 @@ pub fn parse(text: &str) -> Option<Loaded> {
                 }
             }
             "F" if planned => {
-                if let Some(p) = rest.split(' ').next().and_then(|n| n.parse::<usize>().ok()).and_then(|i| pending.get_mut(i)) {
+                if let Some(p) = rest
+                    .split(' ')
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|i| pending.get_mut(i))
+                {
                     *p = false;
                 }
             }
             _ => {}
         }
     }
-    Some(if planned { Loaded::Resume { items, pending, started } } else { Loaded::Incomplete })
+    Some(if planned {
+        Loaded::Resume {
+            items,
+            pending,
+            started,
+        }
+    } else {
+        Loaded::Incomplete
+    })
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn it(kind: Kind, s: &str, d: &str) -> Item {
-        Item { kind, src: s.into(), dst: d.into() }
+        Item {
+            kind,
+            src: s.into(),
+            dst: d.into(),
+        }
     }
 
     #[test]
     fn roundtrip_and_resume() {
         let dir = std::env::temp_dir().join(format!("tbj-test-{}", std::process::id()));
         let p = dir.join("a.journal");
-        let items = vec![it(Kind::Mkdir, "", r"D:\x"), it(Kind::Copy, r"C:\a b.txt", r"D:\x\a b.txt"), it(Kind::DelFile, r"C:\z", "")];
+        let items = vec![
+            it(Kind::Mkdir, "", r"D:\x"),
+            it(Kind::Copy, r"C:\a b.txt", r"D:\x\a b.txt"),
+            it(Kind::DelFile, r"C:\z", ""),
+        ];
         let j = Journal::create(&p, &items).unwrap();
         j.done_many(&[0]);
         j.begin_many(&[1]);
         j.failed(2, 5);
-        assert!(Journal::open_existing(&p).is_err(), "exclusive while running");
+        assert!(
+            Journal::open_existing(&p).is_err(),
+            "exclusive while running"
+        );
         drop(j);
         let (j, l) = Journal::open_existing(&p).unwrap();
-        let Some(Loaded::Resume { items: got, pending, started }) = l else { panic!() };
+        let Some(Loaded::Resume {
+            items: got,
+            pending,
+            started,
+        }) = l
+        else {
+            panic!()
+        };
         assert_eq!(got, items);
         assert_eq!(pending, vec![false, true, false]);
         assert_eq!(started, vec![false, true, false]);
@@ -254,10 +315,16 @@ mod tests {
     #[test]
     fn incomplete_plan_and_torn_lines() {
         assert_eq!(parse("TBJ1\nI C a\tb\n"), Some(Loaded::Incomplete));
-        let Some(Loaded::Resume { pending, .. }) = parse("TBJ1\nI C a\tb\nI C c\td\nI C e\tf\nP\nD 1 9\nD 2 x") else { panic!() };
+        let Some(Loaded::Resume { pending, .. }) =
+            parse("TBJ1\nI C a\tb\nI C c\td\nI C e\tf\nP\nD 1 9\nD 2 x")
+        else {
+            panic!()
+        };
         assert_eq!(pending, vec![true, false, false]);
         assert_eq!(parse("nope"), None);
-        assert!(matches!(parse("TBJ1\nI C a\tb\nP\n\u{e9}x\nB 0\nB 7\n"), Some(Loaded::Resume { started, .. }) if started == vec![true]));
+        assert!(
+            matches!(parse("TBJ1\nI C a\tb\nP\n\u{e9}x\nB 0\nB 7\n"), Some(Loaded::Resume { started, .. }) if started == vec![true])
+        );
         assert_eq!(parse("TBJ1\nI Q a\tb\nP\n"), None);
     }
 

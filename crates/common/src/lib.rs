@@ -1,23 +1,23 @@
 //! Shared code for all Taskbar processes: IPC protocol, pipes, logging, single-instance.
 
-pub mod child;
-pub mod log;
-pub mod pipe;
-pub mod proto;
-pub mod menuicon;
 pub mod anim;
 pub mod apphost;
 pub mod assoc;
 pub mod audio;
-pub mod bt;
-pub mod net;
-pub mod look;
 pub mod backdrop;
+pub mod bt;
+pub mod child;
+pub mod log;
+pub mod look;
+pub mod menuicon;
+pub mod net;
+pub mod pipe;
+pub mod proto;
 pub mod reg;
-pub mod wifi;
-pub mod tbopts;
 pub mod search;
 pub mod shell;
+pub mod tbopts;
+pub mod wifi;
 
 pub use proto::{Msg, Role};
 
@@ -29,7 +29,11 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 
 /// Remote desktop session (no GPU composition worth animating): skip fades and glass.
 pub fn remote() -> bool {
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(0x1000 /* SM_REMOTESESSION */) != 0 }
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            0x1000, /* SM_REMOTESESSION */
+        ) != 0
+    }
 }
 
 /// NUL-terminated UTF-16.
@@ -64,7 +68,10 @@ pub fn host_pipe_name() -> String {
 
 /// `%LOCALAPPDATA%\Taskbar`
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Taskbar")
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Taskbar")
 }
 
 /// Held for the process lifetime; releases the named mutex on drop.

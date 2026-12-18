@@ -33,10 +33,14 @@ impl Link {
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(o..o.checked_add(2)?)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        b.get(o..o.checked_add(2)?)?.try_into().ok()?,
+    ))
 }
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(o..o.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        b.get(o..o.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 /// NUL-terminated single-byte string starting at `o` (ASCII/Latin-1, lossy).
@@ -98,7 +102,13 @@ pub fn parse(b: &[u8]) -> Option<Link> {
         o += size;
     }
     let unit = if flags & IS_UNICODE != 0 { 2 } else { 1 };
-    for f in [HAS_NAME, HAS_REL_PATH, HAS_WORKING_DIR, HAS_ARGS, HAS_ICON_LOCATION] {
+    for f in [
+        HAS_NAME,
+        HAS_REL_PATH,
+        HAS_WORKING_DIR,
+        HAS_ARGS,
+        HAS_ICON_LOCATION,
+    ] {
         if flags & f == 0 {
             continue;
         }
@@ -106,7 +116,11 @@ pub fn parse(b: &[u8]) -> Option<Link> {
         let s = b.get(o + 2..o + 2 + n * unit)?;
         if f == HAS_ICON_LOCATION {
             let txt = if unit == 2 {
-                String::from_utf16_lossy(&s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+                String::from_utf16_lossy(
+                    &s.chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .collect::<Vec<_>>(),
+                )
             } else {
                 s.iter().map(|&c| c as char).collect()
             };
@@ -166,7 +180,10 @@ mod tests {
 
     #[test]
     fn skips_strings_and_idlist() {
-        let mut b = header(HAS_ID_LIST | HAS_NAME | HAS_ARGS | HAS_ICON_LOCATION | IS_UNICODE, 2);
+        let mut b = header(
+            HAS_ID_LIST | HAS_NAME | HAS_ARGS | HAS_ICON_LOCATION | IS_UNICODE,
+            2,
+        );
         b.extend(3u16.to_le_bytes());
         b.extend([9, 9, 9]);
         ustr(&mut b, "name");
@@ -197,7 +214,10 @@ mod tests {
         }
         b.extend(blk);
         b.extend(0u32.to_le_bytes());
-        assert_eq!(parse(&b).unwrap().target.as_deref(), Some(r"%windir%\b.exe"));
+        assert_eq!(
+            parse(&b).unwrap().target.as_deref(),
+            Some(r"%windir%\b.exe")
+        );
     }
 
     #[test]

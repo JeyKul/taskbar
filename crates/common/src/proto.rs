@@ -49,21 +49,46 @@ impl Role {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
-    Hello { role: Role, pid: u32, minor: u16 },
-    Welcome { minor: u16 },
+    Hello {
+        role: Role,
+        pid: u32,
+        minor: u16,
+    },
+    Welcome {
+        minor: u16,
+    },
     Shutdown,
     Closing,
-    StateSave { key: String, data: Vec<u8> },
-    StateLoad { key: String },
-    StateData { key: String, data: Option<Vec<u8>> },
-    Ensure { role: Role },
-    Open { path: String },
-    Event { name: String },
+    StateSave {
+        key: String,
+        data: Vec<u8>,
+    },
+    StateLoad {
+        key: String,
+    },
+    StateData {
+        key: String,
+        data: Option<Vec<u8>>,
+    },
+    Ensure {
+        role: Role,
+    },
+    Open {
+        path: String,
+    },
+    Event {
+        name: String,
+    },
     Ping,
     Pong,
     /// File operation request (minor 1). op: 0 copy, 1 move, 2 delete. conflict: 0 skip, 1 overwrite.
     /// Routed by host to fileops; receivers must validate everything.
-    Job { op: u8, conflict: u8, sources: Vec<String>, dest: String },
+    Job {
+        op: u8,
+        conflict: u8,
+        sources: Vec<String>,
+        dest: String,
+    },
 }
 
 mod kind {
@@ -87,7 +112,8 @@ pub fn valid_key(k: &str) -> bool {
     !k.is_empty()
         && k.len() <= 64
         && !k.starts_with('.')
-        && k.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+        && k.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
 fn bad() -> io::Error {
@@ -151,7 +177,12 @@ pub fn encode(m: &Msg) -> Vec<u8> {
         }
         Msg::Ping => kind::PING,
         Msg::Pong => kind::PONG,
-        Msg::Job { op, conflict, sources, dest } => {
+        Msg::Job {
+            op,
+            conflict,
+            sources,
+            dest,
+        } => {
             b.push(*op);
             b.push(*conflict);
             put_u32(&mut b, sources.len() as u32);
@@ -175,7 +206,10 @@ pub fn parse_header(h: &[u8; HEADER]) -> io::Result<(usize, u16)> {
     let major = u16::from_le_bytes([h[4], h[5]]);
     let kind = u16::from_le_bytes([h[6], h[7]]);
     if major != PROTO_MAJOR {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "protocol major mismatch"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "protocol major mismatch",
+        ));
     }
     if len > MAX_PAYLOAD {
         return Err(bad());
@@ -222,17 +256,27 @@ impl<'a> Rd<'a> {
 pub fn decode(k: u16, p: &[u8]) -> io::Result<Option<Msg>> {
     let mut r = Rd { b: p, i: 0 };
     let m = match k {
-        kind::HELLO => Msg::Hello { role: r.role()?, pid: r.u32()?, minor: r.u16()? },
+        kind::HELLO => Msg::Hello {
+            role: r.role()?,
+            pid: r.u32()?,
+            minor: r.u16()?,
+        },
         kind::WELCOME => Msg::Welcome { minor: r.u16()? },
         kind::SHUTDOWN => Msg::Shutdown,
         kind::CLOSING => Msg::Closing,
-        kind::STATE_SAVE => Msg::StateSave { key: r.str()?, data: r.bytes()? },
+        kind::STATE_SAVE => Msg::StateSave {
+            key: r.str()?,
+            data: r.bytes()?,
+        },
         kind::STATE_LOAD => Msg::StateLoad { key: r.str()? },
         kind::STATE_DATA => {
             let key = r.str()?;
             let present = r.u8()? != 0;
             let data = r.bytes()?;
-            Msg::StateData { key, data: present.then_some(data) }
+            Msg::StateData {
+                key,
+                data: present.then_some(data),
+            }
         }
         kind::ENSURE => Msg::Ensure { role: r.role()? },
         kind::OPEN => Msg::Open { path: r.str()? },
@@ -250,7 +294,12 @@ pub fn decode(k: u16, p: &[u8]) -> io::Result<Option<Msg>> {
             for _ in 0..n {
                 sources.push(r.str()?);
             }
-            Msg::Job { op, conflict, sources, dest: r.str()? }
+            Msg::Job {
+                op,
+                conflict,
+                sources,
+                dest: r.str()?,
+            }
         }
         _ => return Ok(None),
     };
@@ -271,20 +320,44 @@ mod tests {
 
     #[test]
     fn roundtrip_all() {
-        rt(Msg::Hello { role: Role::Files, pid: 1234, minor: 7 });
+        rt(Msg::Hello {
+            role: Role::Files,
+            pid: 1234,
+            minor: 7,
+        });
         rt(Msg::Welcome { minor: 0 });
         rt(Msg::Shutdown);
         rt(Msg::Closing);
-        rt(Msg::StateSave { key: "files.session".into(), data: vec![1, 2, 3] });
+        rt(Msg::StateSave {
+            key: "files.session".into(),
+            data: vec![1, 2, 3],
+        });
         rt(Msg::StateLoad { key: "k".into() });
-        rt(Msg::StateData { key: "k".into(), data: None });
-        rt(Msg::StateData { key: "k".into(), data: Some(vec![]) });
-        rt(Msg::Ensure { role: Role::FileOps });
-        rt(Msg::Open { path: "C:\\Users\\ä".into() });
-        rt(Msg::Event { name: "taskbar.ready".into() });
+        rt(Msg::StateData {
+            key: "k".into(),
+            data: None,
+        });
+        rt(Msg::StateData {
+            key: "k".into(),
+            data: Some(vec![]),
+        });
+        rt(Msg::Ensure {
+            role: Role::FileOps,
+        });
+        rt(Msg::Open {
+            path: "C:\\Users\\ä".into(),
+        });
+        rt(Msg::Event {
+            name: "taskbar.ready".into(),
+        });
         rt(Msg::Ping);
         rt(Msg::Pong);
-        rt(Msg::Job { op: 1, conflict: 0, sources: vec!["C:\\a".into(), "C:\\b c".into()], dest: "D:\\".into() });
+        rt(Msg::Job {
+            op: 1,
+            conflict: 0,
+            sources: vec!["C:\\a".into(), "C:\\b c".into()],
+            dest: "D:\\".into(),
+        });
     }
 
     #[test]

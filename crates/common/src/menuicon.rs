@@ -9,7 +9,10 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemInfoW, SetMenuItemInfoW, HMENU, MENUITEMINFOW, MFS_CHECKED, MIIM_BITMAP, MIIM_ID, MIIM_STATE, MIIM_STRING};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetMenuItemCount, GetMenuItemInfoW, SetMenuItemInfoW, HMENU, MENUITEMINFOW, MFS_CHECKED,
+    MIIM_BITMAP, MIIM_ID, MIIM_STATE, MIIM_STRING,
+};
 
 thread_local! {
     static CACHE: RefCell<HashMap<u16, HBITMAP>> = RefCell::new(HashMap::new());
@@ -81,7 +84,12 @@ pub fn glyph_for(text: &str) -> Option<u16> {
 fn font_name() -> &'static str {
     static NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
-        unsafe extern "system" fn found(_: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, lp: isize) -> i32 {
+        unsafe extern "system" fn found(
+            _: *const LOGFONTW,
+            _: *const TEXTMETRICW,
+            _: u32,
+            lp: isize,
+        ) -> i32 {
             *(lp as *mut bool) = true;
             0
         }
@@ -137,8 +145,19 @@ fn bitmap(ch: u16) -> HBITMAP {
         let of = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, 0x00FF_FFFF);
-        let mut r = RECT { left: 0, top: 0, right: px, bottom: px };
-        DrawTextW(dc, &ch, 1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: px,
+            bottom: px,
+        };
+        DrawTextW(
+            dc,
+            &ch,
+            1,
+            &mut r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
         GdiFlush();
         let color = windows_sys::Win32::Graphics::Gdi::GetSysColor(COLOR_MENUTEXT);
         let (cr, cg, cb) = (color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF);
@@ -169,7 +188,10 @@ pub fn apply(menu: HMENU) {
             mi.dwTypeData = buf.as_mut_ptr();
             mi.cch = buf.len() as u32;
             // Toggles keep their check mark (a bitmap would replace it).
-            if GetMenuItemInfoW(menu, i as u32, 1, &mut mi) == 0 || mi.cch == 0 || mi.fState & MFS_CHECKED != 0 {
+            if GetMenuItemInfoW(menu, i as u32, 1, &mut mi) == 0
+                || mi.cch == 0
+                || mi.fState & MFS_CHECKED != 0
+            {
                 continue;
             }
             let text = String::from_utf16_lossy(&buf[..mi.cch as usize]);

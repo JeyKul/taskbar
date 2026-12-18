@@ -12,7 +12,11 @@ pub const EXIT_DUP: i32 = 3;
 /// Connect and handshake.
 pub fn connect(role: Role) -> io::Result<Pipe> {
     let p = Pipe::client(&host_pipe_name())?;
-    p.send(&Msg::Hello { role, pid: std::process::id(), minor: PROTO_MINOR })?;
+    p.send(&Msg::Hello {
+        role,
+        pid: std::process::id(),
+        minor: PROTO_MINOR,
+    })?;
     match p.recv()? {
         Some(Msg::Welcome { .. }) => Ok(p),
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, "no welcome")),
@@ -48,7 +52,9 @@ pub fn run(role: Role, mut on: impl FnMut(Msg)) -> ! {
     slog!("stub start");
     loop {
         let p = connect_retry(role);
-        let _ = p.send(&Msg::Event { name: format!("{}.ready", role.name()) });
+        let _ = p.send(&Msg::Event {
+            name: format!("{}.ready", role.name()),
+        });
         loop {
             match p.recv() {
                 Ok(Some(Msg::Shutdown)) => {

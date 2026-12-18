@@ -20,7 +20,10 @@ pub fn init(name: &str) {
 }
 
 pub fn write(args: std::fmt::Arguments) {
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     if let Some(m) = LOG.get() {
         if let Ok(mut f) = m.lock() {
             let _ = writeln!(f, "{t} [{}] {args}", std::process::id());

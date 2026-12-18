@@ -5,7 +5,9 @@ use windows_sys::Win32::Devices::Bluetooth::*;
 
 /// A Bluetooth radio is present and on (Windows hides off radios from this API).
 pub fn radio() -> bool {
-    let p = BLUETOOTH_FIND_RADIO_PARAMS { dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32 };
+    let p = BLUETOOTH_FIND_RADIO_PARAMS {
+        dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
+    };
     let mut radio = null_mut();
     let f = unsafe { BluetoothFindFirstRadio(&p, &mut radio) };
     if f.is_null() {
@@ -50,11 +52,21 @@ pub fn devices(inquiry: bool) -> Vec<Dev> {
             return out;
         }
         loop {
-            let n = d.szName.iter().position(|&c| c == 0).unwrap_or(d.szName.len());
+            let n = d
+                .szName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(d.szName.len());
             let name = String::from_utf16_lossy(&d.szName[..n]);
             let addr = d.Address.Anonymous.ullLong;
             if !name.is_empty() && !out.iter().any(|o| o.addr == addr) {
-                out.push(Dev { name, addr, connected: d.fConnected != 0, paired: d.fAuthenticated != 0 || d.fRemembered != 0, major: (d.ulClassofDevice >> 8) & 0x1F });
+                out.push(Dev {
+                    name,
+                    addr,
+                    connected: d.fConnected != 0,
+                    paired: d.fAuthenticated != 0 || d.fRemembered != 0,
+                    major: (d.ulClassofDevice >> 8) & 0x1F,
+                });
             }
             if BluetoothFindNextDevice(f, &mut d) == 0 {
                 break;
@@ -80,7 +92,10 @@ pub fn pair(addr: u64, done: impl FnOnce(bool) + Send + 'static) {
         use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
         use windows::Devices::Enumeration::{DeviceInformation, DevicePairingResultStatus};
         unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_MULTITHREADED,
+            );
         }
         let run = |info: windows::core::Result<DeviceInformation>| -> windows::core::Result<bool> {
             let p = info?.Pairing()?;
@@ -89,10 +104,19 @@ pub fn pair(addr: u64, done: impl FnOnce(bool) + Send + 'static) {
             }
             let s = p.PairAsync()?.get()?.Status()?;
             crate::slog!("bt pair {addr:012X}: {}", s.0);
-            Ok(s == DevicePairingResultStatus::Paired || s == DevicePairingResultStatus::AlreadyPaired)
+            Ok(s == DevicePairingResultStatus::Paired
+                || s == DevicePairingResultStatus::AlreadyPaired)
         };
-        let classic = || BluetoothDevice::FromBluetoothAddressAsync(addr)?.get()?.DeviceInformation();
-        let le = || BluetoothLEDevice::FromBluetoothAddressAsync(addr)?.get()?.DeviceInformation();
+        let classic = || {
+            BluetoothDevice::FromBluetoothAddressAsync(addr)?
+                .get()?
+                .DeviceInformation()
+        };
+        let le = || {
+            BluetoothLEDevice::FromBluetoothAddressAsync(addr)?
+                .get()?
+                .DeviceInformation()
+        };
         let ok = match run(classic()) {
             Ok(ok) => ok,
             Err(_) => match run(le()) {
@@ -103,7 +127,13 @@ pub fn pair(addr: u64, done: impl FnOnce(bool) + Send + 'static) {
                         let mut d: BLUETOOTH_DEVICE_INFO = std::mem::zeroed();
                         d.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
                         d.Address.Anonymous.ullLong = addr;
-                        BluetoothAuthenticateDeviceEx(null_mut(), null_mut(), &mut d, null_mut(), MITMProtectionNotRequiredGeneralBonding) == 0
+                        BluetoothAuthenticateDeviceEx(
+                            null_mut(),
+                            null_mut(),
+                            &mut d,
+                            null_mut(),
+                            MITMProtectionNotRequiredGeneralBonding,
+                        ) == 0
                     }
                 }
             },
@@ -114,7 +144,9 @@ pub fn pair(addr: u64, done: impl FnOnce(bool) + Send + 'static) {
 
 /// Remove (unpair) a device. Returns true on success.
 pub fn remove(addr: u64) -> bool {
-    let a = BLUETOOTH_ADDRESS { Anonymous: BLUETOOTH_ADDRESS_0 { ullLong: addr } };
+    let a = BLUETOOTH_ADDRESS {
+        Anonymous: BLUETOOTH_ADDRESS_0 { ullLong: addr },
+    };
     let r = unsafe { BluetoothRemoveDevice(&a) };
     crate::slog!("bt remove: {r}");
     r == 0

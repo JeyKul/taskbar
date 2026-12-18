@@ -67,11 +67,34 @@ fn job_cmd() -> Option<i32> {
         Some("delete-permanent") => 2,
         _ => return Some(2),
     };
-    let conflict = if a.iter().any(|x| x == "--overwrite") { 1 } else if a.iter().any(|x| x == "--skip") { 0 } else { 2 };
-    let mut paths: Vec<String> = a[2..].iter().filter(|x| *x != "--overwrite" && *x != "--skip").cloned().collect();
-    let dest = if op == 2 { String::new() } else { paths.pop().unwrap_or_default() };
-    let abs = |p: String| std::path::absolute(&p).map(|p| p.to_string_lossy().into_owned()).unwrap_or(p);
-    let msg = Msg::Job { op, conflict, sources: paths.into_iter().map(abs).collect(), dest: if dest.is_empty() { dest } else { abs(dest) } };
+    let conflict = if a.iter().any(|x| x == "--overwrite") {
+        1
+    } else if a.iter().any(|x| x == "--skip") {
+        0
+    } else {
+        2
+    };
+    let mut paths: Vec<String> = a[2..]
+        .iter()
+        .filter(|x| *x != "--overwrite" && *x != "--skip")
+        .cloned()
+        .collect();
+    let dest = if op == 2 {
+        String::new()
+    } else {
+        paths.pop().unwrap_or_default()
+    };
+    let abs = |p: String| {
+        std::path::absolute(&p)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(p)
+    };
+    let msg = Msg::Job {
+        op,
+        conflict,
+        sources: paths.into_iter().map(abs).collect(),
+        dest: if dest.is_empty() { dest } else { abs(dest) },
+    };
     Some(match common::child::connect(Role::Ctl) {
         Ok(p) => p.send(&msg).map(|_| 0).unwrap_or(1),
         Err(e) => {

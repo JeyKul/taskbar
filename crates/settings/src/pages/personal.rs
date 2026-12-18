@@ -28,31 +28,122 @@ impl Page for Colors {
             _ => 2,
         };
         let lt = || vec!["Light".to_string(), "Dark".to_string()];
-        let mut r = vec![card(1, '\u{E790}', "Choose your mode", "Light or dark for Windows and apps", Ctl::Choice(vec!["Light".into(), "Dark".into(), "Custom".into()], mode))];
+        let mut r = vec![card(
+            1,
+            '\u{E790}',
+            "Choose your mode",
+            "Light or dark for Windows and apps",
+            Ctl::Choice(vec!["Light".into(), "Dark".into(), "Custom".into()], mode),
+        )];
         if mode == 2 {
-            r.push(card(2, '\u{E7F8}', "Choose your default Windows mode", "", Ctl::Choice(lt(), !sys as usize)));
-            r.push(card(3, '\u{E71D}', "Choose your default app mode", "", Ctl::Choice(lt(), !apps as usize)));
+            r.push(card(
+                2,
+                '\u{E7F8}',
+                "Choose your default Windows mode",
+                "",
+                Ctl::Choice(lt(), !sys as usize),
+            ));
+            r.push(card(
+                3,
+                '\u{E71D}',
+                "Choose your default app mode",
+                "",
+                Ctl::Choice(lt(), !apps as usize),
+            ));
         }
-        r.push(card(4, '\u{E727}', "Transparency effects", "Windows and surfaces appear translucent", Ctl::Toggle(reg::dw(HKCU, PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0)));
-        r.push(card(5, '\u{E737}', "Show accent color on title bars and window borders", "", Ctl::Toggle(reg::dw(HKCU, DWM, "ColorPrevalence").unwrap_or(0) != 0)));
+        r.push(card(
+            4,
+            '\u{E727}',
+            "Transparency effects",
+            "Windows and surfaces appear translucent",
+            Ctl::Toggle(reg::dw(HKCU, PERSONALIZE, "EnableTransparency").unwrap_or(1) != 0),
+        ));
+        r.push(card(
+            5,
+            '\u{E737}',
+            "Show accent color on title bars and window borders",
+            "",
+            Ctl::Toggle(reg::dw(HKCU, DWM, "ColorPrevalence").unwrap_or(0) != 0),
+        ));
         let (mut c, mut op) = (0u32, 0i32);
-        let accent = if unsafe { windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut c, &mut op) } == 0 { format!("#{:06X}", c & 0xFFFFFF) } else { String::new() };
-        r.push(card(6, '\u{E790}', "Accent color", "Opens Windows Settings to pick another", Ctl::Value(accent)));
+        let accent = if unsafe {
+            windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut c, &mut op)
+        } == 0
+        {
+            format!("#{:06X}", c & 0xFFFFFF)
+        } else {
+            String::new()
+        };
+        r.push(card(
+            6,
+            '\u{E790}',
+            "Accent color",
+            "Opens Windows Settings to pick another",
+            Ctl::Value(accent),
+        ));
         let (look, aero) = crate::ui::look();
         r.push(head("Taskbar apps"));
-        r.push(card(9, '\u{E771}', "App theme", "Settings, Files and the copy window", Ctl::Choice(vec!["Same as Windows".into(), "Light".into(), "Dark".into()], look as usize)));
-        r.push(card(10, '\u{E81E}', "Aero glass", "Blurred see-through background behind the cards", Ctl::Toggle(aero)));
+        r.push(card(
+            9,
+            '\u{E771}',
+            "App theme",
+            "Settings, Files and the copy window",
+            Ctl::Choice(
+                vec!["Same as Windows".into(), "Light".into(), "Dark".into()],
+                look as usize,
+            ),
+        ));
+        r.push(card(
+            10,
+            '\u{E81E}',
+            "Aero glass",
+            "Blurred see-through background behind the cards",
+            Ctl::Toggle(aero),
+        ));
         if aero {
             let o = crate::ui::look_opacity();
-            r.push(card(11, '\u{E793}', "Card opacity", "How much of the glass shows through the cards", Ctl::Slider(o as f32 / 100.0, format!("{o}%"))));
+            r.push(card(
+                11,
+                '\u{E793}',
+                "Card opacity",
+                "How much of the glass shows through the cards",
+                Ctl::Slider(o as f32 / 100.0, format!("{o}%")),
+            ));
             let t = common::look::tint();
-            r.push(card(12, '\u{E790}', "Glass tint", "Theme colour over the blur behind everything", Ctl::Slider(t as f32 / 100.0, format!("{t}%"))));
+            r.push(card(
+                12,
+                '\u{E790}',
+                "Glass tint",
+                "Theme colour over the blur behind everything",
+                Ctl::Slider(t as f32 / 100.0, format!("{t}%")),
+            ));
             let solid = common::look::inactive_solid();
-            r.push(card(13, '\u{E737}', "When not focused", "Fade to the solid theme or stay glass", Ctl::Choice(vec!["Fade to solid".into(), "Keep glass".into()], (!solid) as usize)));
+            r.push(card(
+                13,
+                '\u{E737}',
+                "When not focused",
+                "Fade to the solid theme or stay glass",
+                Ctl::Choice(
+                    vec!["Fade to solid".into(), "Keep glass".into()],
+                    (!solid) as usize,
+                ),
+            ));
         }
         r.push(head("Related"));
-        r.push(card(7, '\u{E771}', "Themes", "Opens Windows Settings", Ctl::Ext));
-        r.push(card(8, '\u{E7F4}', "Contrast themes", "Opens Windows Settings", Ctl::Ext));
+        r.push(card(
+            7,
+            '\u{E771}',
+            "Themes",
+            "Opens Windows Settings",
+            Ctl::Ext,
+        ));
+        r.push(card(
+            8,
+            '\u{E7F4}',
+            "Contrast themes",
+            "Opens Windows Settings",
+            Ctl::Ext,
+        ));
         r
     }
 
@@ -128,7 +219,14 @@ impl Page for Colors {
 pub struct Background;
 
 /// (label, WallpaperStyle, TileWallpaper)
-const FITS: [(&str, &str, &str); 6] = [("Fill", "10", "0"), ("Fit", "6", "0"), ("Stretch", "2", "0"), ("Tile", "0", "1"), ("Center", "0", "0"), ("Span", "22", "0")];
+const FITS: [(&str, &str, &str); 6] = [
+    ("Fill", "10", "0"),
+    ("Fit", "6", "0"),
+    ("Stretch", "2", "0"),
+    ("Tile", "0", "1"),
+    ("Center", "0", "0"),
+    ("Span", "22", "0"),
+];
 
 fn current() -> String {
     reg::sz(HKCU, DESKTOP, "WallPaper")
@@ -141,18 +239,27 @@ fn set_wallpaper(path: &str) -> bool {
 
 fn history() -> Vec<String> {
     let k = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers";
-    (0..5).map(|i| reg::sz(HKCU, k, &format!("BackgroundHistoryPath{i}"))).filter(|p| !p.is_empty() && std::path::Path::new(p).exists()).collect()
+    (0..5)
+        .map(|i| reg::sz(HKCU, k, &format!("BackgroundHistoryPath{i}")))
+        .filter(|p| !p.is_empty() && std::path::Path::new(p).exists())
+        .collect()
 }
 
 fn file_name(p: &str) -> String {
-    std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+    std::path::Path::new(p)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.to_string())
 }
 
 /// Windows' file picker for pictures.
 fn pick(h: HWND) -> Option<String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 1024];
-    let filter: Vec<u16> = "Pictures\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.jfif\0All files\0*.*\0\0".encode_utf16().collect();
+    let filter: Vec<u16> =
+        "Pictures\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.jfif\0All files\0*.*\0\0"
+            .encode_utf16()
+            .collect();
     let title = wide("Choose a picture");
     let mut of: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     of.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -170,20 +277,54 @@ impl Page for Background {
         let cur = current();
         let style = reg::sz(HKCU, DESKTOP, "WallpaperStyle");
         let tile = reg::sz(HKCU, DESKTOP, "TileWallpaper");
-        let fit = FITS.iter().position(|f| f.1 == style && (f.2 == tile || f.0 != "Tile" && tile != "1")).unwrap_or(0);
+        let fit = FITS
+            .iter()
+            .position(|f| f.1 == style && (f.2 == tile || f.0 != "Tile" && tile != "1"))
+            .unwrap_or(0);
         let mut r = vec![
-            card(1, '\u{E91B}', "Current picture", if cur.is_empty() { "None (solid color)".to_string() } else { cur.clone() }, Ctl::Button("Browse photos".into())),
-            card(2, '\u{E740}', "Choose a fit for your desktop image", "", Ctl::Choice(FITS.iter().map(|f| f.0.to_string()).collect(), fit)),
+            card(
+                1,
+                '\u{E91B}',
+                "Current picture",
+                if cur.is_empty() {
+                    "None (solid color)".to_string()
+                } else {
+                    cur.clone()
+                },
+                Ctl::Button("Browse photos".into()),
+            ),
+            card(
+                2,
+                '\u{E740}',
+                "Choose a fit for your desktop image",
+                "",
+                Ctl::Choice(FITS.iter().map(|f| f.0.to_string()).collect(), fit),
+            ),
         ];
-        let hist: Vec<String> = history().into_iter().filter(|p| !p.eq_ignore_ascii_case(&cur)).collect();
+        let hist: Vec<String> = history()
+            .into_iter()
+            .filter(|p| !p.eq_ignore_ascii_case(&cur))
+            .collect();
         if !hist.is_empty() {
             r.push(head("Recent pictures"));
             for (i, p) in hist.iter().enumerate() {
-                r.push(card(100 + i as u32, '\u{EB9F}', file_name(p), p.clone(), Ctl::Button("Use".into())));
+                r.push(card(
+                    100 + i as u32,
+                    '\u{EB9F}',
+                    file_name(p),
+                    p.clone(),
+                    Ctl::Button("Use".into()),
+                ));
             }
         }
         r.push(head("Related"));
-        r.push(card(3, '\u{E713}', "Slideshow, solid color, Spotlight", "Opens Windows Settings", Ctl::Ext));
+        r.push(card(
+            3,
+            '\u{E713}',
+            "Slideshow, solid color, Spotlight",
+            "Opens Windows Settings",
+            Ctl::Ext,
+        ));
         r
     }
 
@@ -197,7 +338,9 @@ impl Page for Background {
                 }
             }
             (2, Act::Choose(i)) => {
-                let Some(f) = FITS.get(i) else { return Go::None };
+                let Some(f) = FITS.get(i) else {
+                    return Go::None;
+                };
                 reg::set_sz(HKCU, DESKTOP, "WallpaperStyle", f.1);
                 reg::set_sz(HKCU, DESKTOP, "TileWallpaper", f.2);
                 set_wallpaper(&current());
@@ -208,7 +351,10 @@ impl Page for Background {
             }
             (k, _) if k >= 100 => {
                 let cur = current();
-                let hist: Vec<String> = history().into_iter().filter(|p| !p.eq_ignore_ascii_case(&cur)).collect();
+                let hist: Vec<String> = history()
+                    .into_iter()
+                    .filter(|p| !p.eq_ignore_ascii_case(&cur))
+                    .collect();
                 if let Some(p) = hist.get((k - 100) as usize) {
                     set_wallpaper(p);
                 }
@@ -225,7 +371,9 @@ pub struct Taskbar;
 
 /// Tell the running taskbar to re-read its options.
 fn notify_taskbar() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, PostMessageW, RegisterWindowMessageW,
+    };
     let (cls, m) = (wide("Shell_TrayWnd"), wide(tbopts::CHANGED_MSG));
     unsafe {
         let bar = FindWindowW(cls.as_ptr(), null());

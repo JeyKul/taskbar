@@ -22,11 +22,29 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 const SMALL_STACK: usize = 64 * 1024;
 
 pub enum Ev {
-    Exited { role: Role, pid: u32, code: u32 },
-    Connected { role: Role, pid: u32, pipe: Arc<Pipe> },
-    Msg { role: Role, pid: u32, msg: Msg, pipe: Arc<Pipe> },
-    Gone { role: Role, pid: u32 },
-    Respawn { role: Role },
+    Exited {
+        role: Role,
+        pid: u32,
+        code: u32,
+    },
+    Connected {
+        role: Role,
+        pid: u32,
+        pipe: Arc<Pipe>,
+    },
+    Msg {
+        role: Role,
+        pid: u32,
+        msg: Msg,
+        pipe: Arc<Pipe>,
+    },
+    Gone {
+        role: Role,
+        pid: u32,
+    },
+    Respawn {
+        role: Role,
+    },
     StartupTimer,
     Kill,
 }
@@ -50,21 +68,25 @@ fn always(r: Role) -> bool {
 
 fn timer(tx: &Sender<Ev>, d: Duration, ev: Ev) {
     let tx = tx.clone();
-    let _ = thread::Builder::new().stack_size(SMALL_STACK).spawn(move || {
-        thread::sleep(d);
-        let _ = tx.send(ev);
-    });
+    let _ = thread::Builder::new()
+        .stack_size(SMALL_STACK)
+        .spawn(move || {
+            thread::sleep(d);
+            let _ = tx.send(ev);
+        });
 }
 
 /// Wait on a process we did not spawn (adopted after a host restart).
 fn watch_pid(tx: &Sender<Ev>, role: Role, pid: u32) {
     let tx = tx.clone();
-    let _ = thread::Builder::new().stack_size(SMALL_STACK).spawn(move || match win::wait_pid(pid) {
-        Some(code) => {
-            let _ = tx.send(Ev::Exited { role, pid, code });
-        }
-        None => slog!("cannot watch {} pid {pid}", role.name()),
-    });
+    let _ = thread::Builder::new()
+        .stack_size(SMALL_STACK)
+        .spawn(move || match win::wait_pid(pid) {
+            Some(code) => {
+                let _ = tx.send(Ev::Exited { role, pid, code });
+            }
+            None => slog!("cannot watch {} pid {pid}", role.name()),
+        });
 }
 
 struct Sup {
@@ -83,7 +105,10 @@ struct Sup {
 pub fn run(shell: bool, no_children: bool) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     server::start(tx.clone())?;
-    let exe_dir = std::env::current_exe()?.parent().map(PathBuf::from).unwrap_or_default();
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let mut s = Sup {
         tx,
         slots: HashMap::new(),
@@ -132,7 +157,12 @@ impl Sup {
                     s.pipe = None;
                 }
             }
-            Ev::Msg { role, pid, msg, pipe } => self.message(role, pid, msg, pipe),
+            Ev::Msg {
+                role,
+                pid,
+                msg,
+                pipe,
+            } => self.message(role, pid, msg, pipe),
             Ev::Respawn { role } => {
                 let shutting = self.shutting;
                 let s = self.slots.entry(role).or_default();
@@ -167,10 +197,12 @@ impl Sup {
                 s.pipe = None;
                 slog!("spawned {} pid {pid} restore={restore}", role.name());
                 let tx = self.tx.clone();
-                let _ = thread::Builder::new().stack_size(SMALL_STACK).spawn(move || {
-                    let code = child.wait().ok().and_then(|st| st.code()).unwrap_or(-1) as u32;
-                    let _ = tx.send(Ev::Exited { role, pid, code });
-                });
+                let _ = thread::Builder::new()
+                    .stack_size(SMALL_STACK)
+                    .spawn(move || {
+                        let code = child.wait().ok().and_then(|st| st.code()).unwrap_or(-1) as u32;
+                        let _ = tx.send(Ev::Exited { role, pid, code });
+                    });
             }
             Err(e) => {
                 slog!("spawn {} failed: {e}", path.display());
@@ -206,7 +238,10 @@ impl Sup {
         let n = s.crashes.len();
         if n > MAX_RESTARTS {
             s.failed = true;
-            slog!("{}: {n} restarts in {CRASH_WINDOW:?}, giving up", role.name());
+            slog!(
+                "{}: {n} restarts in {CRASH_WINDOW:?}, giving up",
+                role.name()
+            );
             if self.shell && always(role) {
                 self.fallback_explorer();
             }

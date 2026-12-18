@@ -8,7 +8,9 @@ use windows::Win32::Foundation::BOOL;
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
-use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA};
+use windows::Win32::Media::Audio::{
+    eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_USER};
@@ -78,7 +80,8 @@ pub fn set(level: f32) {
     VOL.with(|c| {
         if let Some(v) = c.borrow().as_ref() {
             unsafe {
-                let _ = v.ep.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), null());
+                let _ =
+                    v.ep.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), null());
                 if level > 0.0 {
                     let _ = v.ep.SetMute(BOOL::from(false), null());
                 }

@@ -25,9 +25,11 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, LockWorkStation, EWX_LOGOFF};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::Shell::{
-    SHGetKnownFolderPath, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, SHGetKnownFolderPath,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -84,13 +86,26 @@ struct Row {
 
 impl Row {
     fn item(text: String, act: Act, icon: Option<PathBuf>, big: bool) -> Row {
-        Row { text, act: Some(act), icon, big, ..Default::default() }
+        Row {
+            text,
+            act: Some(act),
+            icon,
+            big,
+            ..Default::default()
+        }
     }
     fn header(text: &str) -> Row {
-        Row { text: text.into(), header: true, ..Default::default() }
+        Row {
+            text: text.into(),
+            header: true,
+            ..Default::default()
+        }
     }
     fn sep() -> Row {
-        Row { sep: true, ..Default::default() }
+        Row {
+            sep: true,
+            ..Default::default()
+        }
     }
     fn selectable(&self) -> bool {
         !self.header && !self.sep
@@ -161,7 +176,12 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> Option<R> {
 }
 
 fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
-    RECT { left: l, top: t, right: rr, bottom: b }
+    RECT {
+        left: l,
+        top: t,
+        right: rr,
+        bottom: b,
+    }
 }
 fn inside(rc: &RECT, x: i32, y: i32) -> bool {
     x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
@@ -187,8 +207,14 @@ fn disp(p: &Path) -> String {
     if let Some(id) = p.to_str().and_then(|s| s.strip_prefix(apps::PREFIX)) {
         return apps::name_of(id).unwrap_or_else(|| id.to_string());
     }
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let stem = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     if ext == "exe" {
         match stem.to_lowercase().as_str() {
             "tb-files" => return "Files".into(),
@@ -204,7 +230,9 @@ fn disp(p: &Path) -> String {
     if ext == "lnk" || ext == "url" || ext == "exe" {
         stem
     } else {
-        p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        p.file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 }
 
@@ -212,7 +240,9 @@ fn build_tree(dirs: &[PathBuf]) -> Vec<Node> {
     let mut folders: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for d in dirs {
-        let Ok(rd) = std::fs::read_dir(d) else { continue };
+        let Ok(rd) = std::fs::read_dir(d) else {
+            continue;
+        };
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
@@ -234,10 +264,23 @@ fn build_tree(dirs: &[PathBuf]) -> Vec<Node> {
     }
     files.sort_by_key(|f| f.0.to_lowercase());
     folders.sort_by_key(|f| f.0.to_lowercase());
-    let mut out: Vec<Node> = files.into_iter().map(|(name, path)| Node { name, path, dir: false, kids: Vec::new() }).collect();
+    let mut out: Vec<Node> = files
+        .into_iter()
+        .map(|(name, path)| Node {
+            name,
+            path,
+            dir: false,
+            kids: Vec::new(),
+        })
+        .collect();
     for (name, paths) in folders {
         let kids = build_tree(&paths);
-        out.push(Node { name, path: paths[0].clone(), dir: true, kids });
+        out.push(Node {
+            name,
+            path: paths[0].clone(),
+            dir: true,
+            kids,
+        });
     }
     out
 }
@@ -256,12 +299,23 @@ fn flatten(nodes: &[Node], depth: i32, expanded: &HashSet<PathBuf>, rows: &mut V
     for n in nodes {
         if n.dir {
             let open = expanded.contains(&n.path);
-            rows.push(Row { text: n.name.clone(), icon: Some(n.path.clone()), depth, tree: Some(n.path.clone()), ..Default::default() });
+            rows.push(Row {
+                text: n.name.clone(),
+                icon: Some(n.path.clone()),
+                depth,
+                tree: Some(n.path.clone()),
+                ..Default::default()
+            });
             if open {
                 flatten(&n.kids, depth + 1, expanded, rows);
             }
         } else {
-            let mut row = Row::item(n.name.clone(), Act::File(n.path.clone()), Some(n.path.clone()), false);
+            let mut row = Row::item(
+                n.name.clone(),
+                Act::File(n.path.clone()),
+                Some(n.path.clone()),
+                false,
+            );
             row.depth = depth;
             rows.push(row);
         }
@@ -283,7 +337,10 @@ fn mru_load() -> Vec<(u32, PathBuf)> {
 }
 fn mru_save(v: &[(u32, PathBuf)]) {
     let _ = std::fs::create_dir_all(common::data_dir());
-    let s: String = v.iter().map(|(c, p)| format!("{c}\t{}\n", p.display())).collect();
+    let s: String = v
+        .iter()
+        .map(|(c, p)| format!("{c}\t{}\n", p.display()))
+        .collect();
     let _ = std::fs::write(mru_file(), s);
 }
 fn mru_bump(p: &Path) {
@@ -306,7 +363,11 @@ fn is_program(p: &Path) -> bool {
     if is_app(p) {
         return true;
     }
-    p.extension().is_some_and(|e| ["lnk", "exe", "msc", "bat", "cmd"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    p.extension().is_some_and(|e| {
+        ["lnk", "exe", "msc", "bat", "cmd"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
 }
 
 fn is_app(p: &Path) -> bool {
@@ -322,23 +383,45 @@ fn home_rows() -> Vec<Row> {
     let mut pinned: Vec<PathBuf> = Vec::new();
     if let Some(dir) = shell::start_pins() {
         if let Ok(rd) = std::fs::read_dir(&dir) {
-            pinned = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
+            pinned = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
+                .collect();
         }
     }
     pinned.sort_by_key(|p| disp(p).to_lowercase());
     for p in &pinned {
-        rows.push(Row::item(disp(p), Act::File(p.clone()), Some(p.clone()), true));
+        rows.push(Row::item(
+            disp(p),
+            Act::File(p.clone()),
+            Some(p.clone()),
+            true,
+        ));
     }
-    let mut freq: Vec<PathBuf> = mru_load().into_iter().map(|e| e.1).filter(|p| is_app(p) || p.exists()).collect();
+    let mut freq: Vec<PathBuf> = mru_load()
+        .into_iter()
+        .map(|e| e.1)
+        .filter(|p| is_app(p) || p.exists())
+        .collect();
     if freq.is_empty() {
-        freq = [shell::sibling("tb-files.exe"), shell::sibling("tb-settings.exe"), Some(sys_dir().join(r"System32\cmd.exe")), Some(sys_dir().join(r"System32\notepad.exe"))]
-            .into_iter()
-            .flatten()
-            .filter(|p| p.exists())
-            .collect();
+        freq = [
+            shell::sibling("tb-files.exe"),
+            shell::sibling("tb-settings.exe"),
+            Some(sys_dir().join(r"System32\cmd.exe")),
+            Some(sys_dir().join(r"System32\notepad.exe")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|p| p.exists())
+        .collect();
     }
     let names: Vec<String> = pinned.iter().map(|p| disp(p).to_lowercase()).collect();
-    let freq: Vec<PathBuf> = freq.into_iter().filter(|p| !names.contains(&disp(p).to_lowercase())).take(10).collect();
+    let freq: Vec<PathBuf> = freq
+        .into_iter()
+        .filter(|p| !names.contains(&disp(p).to_lowercase()))
+        .take(10)
+        .collect();
     if !pinned.is_empty() && !freq.is_empty() {
         rows.push(Row::sep());
     }
@@ -352,9 +435,16 @@ fn home_rows() -> Vec<Row> {
 
 fn links() -> Vec<(String, Act)> {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "User".into());
-    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+    let profile = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let mut v = vec![(user, Act::Folder(profile))];
-    for (name, id) in [("Documents", &FOLDERID_Documents), ("Pictures", &FOLDERID_Pictures), ("Music", &FOLDERID_Music), ("Downloads", &FOLDERID_Downloads)] {
+    for (name, id) in [
+        ("Documents", &FOLDERID_Documents),
+        ("Pictures", &FOLDERID_Pictures),
+        ("Music", &FOLDERID_Music),
+        ("Downloads", &FOLDERID_Downloads),
+    ] {
         if let Some(p) = known(id) {
             v.push((name.into(), Act::Folder(p)));
         }
@@ -367,7 +457,10 @@ fn links() -> Vec<(String, Act)> {
             None => Act::Cmd("control.exe".into(), String::new()),
         },
     ));
-    v.push(("Devices and Printers".into(), Act::Cmd("ms-settings:devices".into(), String::new())));
+    v.push((
+        "Devices and Printers".into(),
+        Act::Cmd("ms-settings:devices".into(), String::new()),
+    ));
     v.push(("Run...".into(), Act::Run));
     v
 }
@@ -385,7 +478,10 @@ fn score(name: &str, words: &[String]) -> Option<u32> {
     let first = &words[0];
     Some(if low.starts_with(first.as_str()) {
         0
-    } else if low.split(|c: char| !c.is_alphanumeric()).any(|t| t.starts_with(first.as_str())) {
+    } else if low
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|t| t.starts_with(first.as_str()))
+    {
         1
     } else {
         2
@@ -403,11 +499,21 @@ impl St {
     }
     fn list_rect(&self) -> RECT {
         let p = self.panel();
-        r(p.left + self.s(4), p.top + self.s(5), p.right - self.s(4), p.bottom - self.s(44))
+        r(
+            p.left + self.s(4),
+            p.top + self.s(5),
+            p.right - self.s(4),
+            p.bottom - self.s(44),
+        )
     }
     fn toggle_rect(&self) -> RECT {
         let p = self.panel();
-        r(p.left + self.s(5), p.bottom - self.s(38), p.right - self.s(5), p.bottom - self.s(8))
+        r(
+            p.left + self.s(5),
+            p.bottom - self.s(38),
+            p.right - self.s(5),
+            p.bottom - self.s(8),
+        )
     }
     fn search_rect(&self) -> RECT {
         r(self.s(10), self.s(H - 38), self.s(LW), self.s(H - 10))
@@ -424,7 +530,12 @@ impl St {
         r(self.s(LW + 10), y, self.s(W - 10), y + h)
     }
     fn power_rect(&self) -> RECT {
-        r(self.s(LW + 14), self.s(H - 38), self.s(LW + 96), self.s(H - 10))
+        r(
+            self.s(LW + 14),
+            self.s(H - 38),
+            self.s(LW + 96),
+            self.s(H - 10),
+        )
     }
     fn arrow_rect(&self) -> RECT {
         let p = self.power_rect();
@@ -498,7 +609,11 @@ impl St {
     fn set_rows(&mut self, rows: Vec<Row>, sel_first: bool) {
         self.rows = rows;
         self.scroll = 0;
-        self.sel = if sel_first { self.rows.iter().position(Row::selectable) } else { None };
+        self.sel = if sel_first {
+            self.rows.iter().position(Row::selectable)
+        } else {
+            None
+        };
         unsafe { InvalidateRect(self.h, null(), 0) };
     }
 
@@ -523,7 +638,12 @@ impl St {
     }
 
     fn search_rows(&self) -> Vec<Row> {
-        let words: Vec<String> = self.query.to_lowercase().split_whitespace().map(String::from).collect();
+        let words: Vec<String> = self
+            .query
+            .to_lowercase()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
         let mut rows = Vec::new();
         if words.is_empty() {
             return rows;
@@ -534,17 +654,41 @@ impl St {
             .iter()
             .filter_map(|(n, p)| {
                 // Store apps also match on their app id ("Editor" is Microsoft.WindowsNotepad).
-                let by_id = || p.to_str().filter(|_| is_app(p)).and_then(|id| score(id, &words)).map(|s| s + 3);
+                let by_id = || {
+                    p.to_str()
+                        .filter(|_| is_app(p))
+                        .and_then(|id| score(id, &words))
+                        .map(|s| s + 3)
+                };
                 score(n, &words).or_else(by_id).map(|s| (s, n, p))
             })
             .collect();
         progs.sort_by_key(|(s, n, _)| (*s, n.to_lowercase()));
-        let mut prog_rows: Vec<Row> = progs.iter().take(10).map(|(_, n, p)| Row::item((*n).clone(), Act::File((*p).clone()), Some((*p).clone()), false)).collect();
+        let mut prog_rows: Vec<Row> = progs
+            .iter()
+            .take(10)
+            .map(|(_, n, p)| {
+                Row::item(
+                    (*n).clone(),
+                    Act::File((*p).clone()),
+                    Some((*p).clone()),
+                    false,
+                )
+            })
+            .collect();
         if words.len() == 1 && words[0].chars().all(|c| c.is_ascii_alphanumeric()) {
             for d in [sys_dir().join("System32"), sys_dir()] {
                 let exe = d.join(format!("{}.exe", words[0]));
                 if exe.exists() {
-                    prog_rows.insert(0, Row::item(format!("{}.exe", words[0]), Act::File(exe.clone()), Some(exe), false));
+                    prog_rows.insert(
+                        0,
+                        Row::item(
+                            format!("{}.exe", words[0]),
+                            Act::File(exe.clone()),
+                            Some(exe),
+                            false,
+                        ),
+                    );
                     break;
                 }
             }
@@ -567,15 +711,27 @@ impl St {
         if !sets.is_empty() {
             rows.push(Row::header(&format!("Control Panel ({})", sets.len())));
             for (_, i) in sets.into_iter().take(6) {
-                rows.push(Row::item(si::ITEMS[i].name.into(), Act::Setting(i), Some(cp.clone()), false));
+                rows.push(Row::item(
+                    si::ITEMS[i].name.into(),
+                    Act::Setting(i),
+                    Some(cp.clone()),
+                    false,
+                ));
             }
         }
         // Files (arrive asynchronously).
         if !self.files.is_empty() {
             rows.push(Row::header(&format!("Files ({})", self.files.len())));
             for p in &self.files {
-                let act = if p.is_dir() { Act::Folder(p.clone()) } else { Act::File(p.clone()) };
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let act = if p.is_dir() {
+                    Act::Folder(p.clone())
+                } else {
+                    Act::File(p.clone())
+                };
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let mut row = Row::item(name, act, Some(p.clone()), false);
                 row.hint = short_dir(p);
                 rows.push(row);
@@ -646,23 +802,59 @@ impl St {
                 let row = self.rows[i].clone();
                 if row.sep {
                     let m = (rc.top + rc.bottom) / 2;
-                    fill(dc, r(rc.left + self.s(8), m, rc.right - self.s(8), m + 1), SEP);
+                    fill(
+                        dc,
+                        r(rc.left + self.s(8), m, rc.right - self.s(8), m + 1),
+                        SEP,
+                    );
                     continue;
                 }
                 if row.header {
-                    text(dc, self.bold, HEAD, &row.text, r(rc.left + self.s(6), rc.top, rc.right, rc.bottom), one);
-                    fill(dc, r(rc.left + self.s(6), rc.bottom - self.s(3), rc.right - self.s(6), rc.bottom - self.s(2)), SEP);
+                    text(
+                        dc,
+                        self.bold,
+                        HEAD,
+                        &row.text,
+                        r(rc.left + self.s(6), rc.top, rc.right, rc.bottom),
+                        one,
+                    );
+                    fill(
+                        dc,
+                        r(
+                            rc.left + self.s(6),
+                            rc.bottom - self.s(3),
+                            rc.right - self.s(6),
+                            rc.bottom - self.s(2),
+                        ),
+                        SEP,
+                    );
                     continue;
                 }
                 if self.sel == Some(i) || self.hot == Hit::Row(i) {
-                    round(dc, r(rc.left, rc.top + 1, rc.right, rc.bottom - 1), self.s(3), SEL_FILL, SEL_LINE);
+                    round(
+                        dc,
+                        r(rc.left, rc.top + 1, rc.right, rc.bottom - 1),
+                        self.s(3),
+                        SEL_FILL,
+                        SEL_LINE,
+                    );
                 }
                 let size = self.s(if row.big { 32 } else { 16 });
                 let ix = rc.left + self.s(6) + row.depth * self.s(16);
                 if let Some(ip) = &row.icon {
                     let ic = self.icon(ip, size);
                     if !ic.is_null() {
-                        DrawIconEx(dc, ix, rc.top + (rc.bottom - rc.top - size) / 2, ic, size, size, 0, null_mut(), DI_NORMAL);
+                        DrawIconEx(
+                            dc,
+                            ix,
+                            rc.top + (rc.bottom - rc.top - size) / 2,
+                            ic,
+                            size,
+                            size,
+                            0,
+                            null_mut(),
+                            DI_NORMAL,
+                        );
                     }
                 }
                 let mut left = ix + size + self.s(8);
@@ -672,36 +864,84 @@ impl St {
                     // the folder part gets what is left (shortened with '...').
                     let nw = text_width(dc, self.font, &row.text);
                     let hw = text_width(dc, self.font, &row.hint).min((right - left - nw).max(0));
-                    text(dc, self.font, HINT, &row.hint, r(left, rc.top, left + hw, rc.bottom), (one & !DT_END_ELLIPSIS) | DT_PATH_ELLIPSIS);
+                    text(
+                        dc,
+                        self.font,
+                        HINT,
+                        &row.hint,
+                        r(left, rc.top, left + hw, rc.bottom),
+                        (one & !DT_END_ELLIPSIS) | DT_PATH_ELLIPSIS,
+                    );
                     left += hw;
                 }
-                text(dc, self.font, TEXT, &row.text, r(left, rc.top, right, rc.bottom), one);
+                text(
+                    dc,
+                    self.font,
+                    TEXT,
+                    &row.text,
+                    r(left, rc.top, right, rc.bottom),
+                    one,
+                );
             }
             RestoreDC(dc, saved);
 
             // All Programs / Back.
             if self.mode != Mode::Search {
                 let t = self.toggle_rect();
-                fill(dc, r(t.left, t.top - self.s(5), t.right, t.top - self.s(4)), SEP);
+                fill(
+                    dc,
+                    r(t.left, t.top - self.s(5), t.right, t.top - self.s(4)),
+                    SEP,
+                );
                 if self.hot == Hit::Toggle {
                     round(dc, t, self.s(3), SEL_FILL, SEL_LINE);
                 }
-                let (g, label) = if self.mode == Mode::All { ("\u{E76B}", "Back") } else { ("\u{E76C}", "All Programs") };
+                let (g, label) = if self.mode == Mode::All {
+                    ("\u{E76B}", "Back")
+                } else {
+                    ("\u{E76C}", "All Programs")
+                };
                 let gl = r(t.left + self.s(6), t.top, t.left + self.s(26), t.bottom);
                 let tl = r(t.left + self.s(28), t.top, t.right, t.bottom);
                 if self.mode == Mode::All {
                     text(dc, self.glyph, TEXT, g, gl, one);
                     text(dc, self.font, TEXT, label, tl, one);
                 } else {
-                    text(dc, self.font, TEXT, label, r(t.left + self.s(10), t.top, t.right, t.bottom), one);
-                    text(dc, self.glyph, TEXT, g, r(t.right - self.s(26), t.top, t.right - self.s(6), t.bottom), one);
+                    text(
+                        dc,
+                        self.font,
+                        TEXT,
+                        label,
+                        r(t.left + self.s(10), t.top, t.right, t.bottom),
+                        one,
+                    );
+                    text(
+                        dc,
+                        self.glyph,
+                        TEXT,
+                        g,
+                        r(t.right - self.s(26), t.top, t.right - self.s(6), t.bottom),
+                        one,
+                    );
                 }
             }
 
             // Search box.
             let sr = self.search_rect();
             round(dc, sr, self.s(3), WHITE, PANEL_LINE);
-            text(dc, self.glyph, rgb(0x5A6E86), "\u{E721}", r(sr.right - self.s(24), sr.top, sr.right - self.s(6), sr.bottom), one);
+            text(
+                dc,
+                self.glyph,
+                rgb(0x5A6E86),
+                "\u{E721}",
+                r(
+                    sr.right - self.s(24),
+                    sr.top,
+                    sr.right - self.s(6),
+                    sr.bottom,
+                ),
+                one,
+            );
 
             // Right column.
             for i in 0..self.links.len() {
@@ -710,15 +950,46 @@ impl St {
                     round(dc, rc, self.s(3), LINK_FILL, LINK_LINE);
                 }
                 let f = if i == 0 { self.big } else { self.font };
-                text(dc, f, WHITE, &self.links[i].0.clone(), r(rc.left + self.s(10), rc.top, rc.right - self.s(6), rc.bottom), one);
+                text(
+                    dc,
+                    f,
+                    WHITE,
+                    &self.links[i].0.clone(),
+                    r(
+                        rc.left + self.s(10),
+                        rc.top,
+                        rc.right - self.s(6),
+                        rc.bottom,
+                    ),
+                    one,
+                );
             }
             let pr = self.power_rect();
             let ar = self.arrow_rect();
-            round(dc, r(pr.left, pr.top, ar.right, ar.bottom), self.s(3), if self.hot == Hit::Power || self.hot == Hit::Arrow { LINK_FILL } else { rgb(0x23466E) }, LINK_LINE);
+            round(
+                dc,
+                r(pr.left, pr.top, ar.right, ar.bottom),
+                self.s(3),
+                if self.hot == Hit::Power || self.hot == Hit::Arrow {
+                    LINK_FILL
+                } else {
+                    rgb(0x23466E)
+                },
+                LINK_LINE,
+            );
             if self.hot == Hit::Arrow {
                 round(dc, ar, self.s(3), rgb(0x4E7DAE), LINK_LINE);
             }
-            fill(dc, r(ar.left, ar.top + self.s(4), ar.left + 1, ar.bottom - self.s(4)), LINK_LINE);
+            fill(
+                dc,
+                r(
+                    ar.left,
+                    ar.top + self.s(4),
+                    ar.left + 1,
+                    ar.bottom - self.s(4),
+                ),
+                LINK_LINE,
+            );
             text(dc, self.font, WHITE, "Shut down", pr, one | DT_CENTER);
             text(dc, self.glyph, WHITE, "\u{E76C}", ar, one | DT_CENTER);
         }
@@ -741,10 +1012,29 @@ fn frame(dc: HDC, rc: RECT, c: u32) {
     fill(dc, r(rc.right - 1, rc.top, rc.right, rc.bottom), c);
 }
 fn vgrad(dc: HDC, rc: RECT, a: u32, b: u32) {
-    let v = |x: i32, y: i32, c: u32| TRIVERTEX { x, y, Red: ((c & 0xFF) << 8) as u16, Green: (c & 0xFF00) as u16, Blue: ((c >> 8) & 0xFF00) as u16, Alpha: 0 };
+    let v = |x: i32, y: i32, c: u32| TRIVERTEX {
+        x,
+        y,
+        Red: ((c & 0xFF) << 8) as u16,
+        Green: (c & 0xFF00) as u16,
+        Blue: ((c >> 8) & 0xFF00) as u16,
+        Alpha: 0,
+    };
     let vs = [v(rc.left, rc.top, a), v(rc.right, rc.bottom, b)];
-    let m = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
-    unsafe { GradientFill(dc, vs.as_ptr(), 2, &m as *const _ as _, 1, GRADIENT_FILL_RECT_V) };
+    let m = GRADIENT_RECT {
+        UpperLeft: 0,
+        LowerRight: 1,
+    };
+    unsafe {
+        GradientFill(
+            dc,
+            vs.as_ptr(),
+            2,
+            &m as *const _ as _,
+            1,
+            GRADIENT_FILL_RECT_V,
+        )
+    };
 }
 fn round(dc: HDC, rc: RECT, rad: i32, f: u32, l: u32) {
     unsafe {
@@ -763,13 +1053,40 @@ fn text(dc: HDC, font: HFONT, c: u32, s: &str, mut rc: RECT, f: u32) {
     unsafe {
         let o = SelectObject(dc, font);
         SetTextColor(dc, c);
-        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut rc, f);
+        DrawTextW(
+            dc,
+            if w.is_empty() {
+                [0u16].as_ptr()
+            } else {
+                w.as_ptr()
+            },
+            w.len() as i32,
+            &mut rc,
+            f,
+        );
         SelectObject(dc, o);
     }
 }
 fn font(dpi: u32, px: i32, weight: i32, face: &str) -> HFONT {
     let f = wide(face);
-    unsafe { CreateFontW(-(px * dpi as i32 / 96), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr()) }
+    unsafe {
+        CreateFontW(
+            -(px * dpi as i32 / 96),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            f.as_ptr(),
+        )
+    }
 }
 
 // ---------- actions ----------
@@ -825,13 +1142,19 @@ fn power(cmd: usize) {
             LockWorkStation();
         },
         3 => {
-            let _ = std::process::Command::new("rundll32.exe").args(["powrprof.dll,SetSuspendState", "0,1,0"]).spawn();
+            let _ = std::process::Command::new("rundll32.exe")
+                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                .spawn();
         }
         4 => {
-            let _ = std::process::Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
+            let _ = std::process::Command::new("shutdown.exe")
+                .args(["/r", "/t", "0"])
+                .spawn();
         }
         5 => {
-            let _ = std::process::Command::new("shutdown.exe").args(["/s", "/hybrid", "/t", "0"]).spawn();
+            let _ = std::process::Command::new("shutdown.exe")
+                .args(["/s", "/hybrid", "/t", "0"])
+                .spawn();
         }
         _ => {}
     }
@@ -882,8 +1205,16 @@ fn row_menu(h: HWND, row: Row) {
     items.push((3, "Open file location"));
     if prog {
         items.push((0, ""));
-        items.push(if on_tb { (5, "Unpin from taskbar") } else { (4, "Pin to taskbar") });
-        items.push(if on_sm { (7, "Unpin from Start menu") } else { (6, "Pin to Start menu") });
+        items.push(if on_tb {
+            (5, "Unpin from taskbar")
+        } else {
+            (4, "Pin to taskbar")
+        });
+        items.push(if on_sm {
+            (7, "Unpin from Start menu")
+        } else {
+            (6, "Pin to Start menu")
+        });
     }
     items.push((0, ""));
     items.push((9, "Copy"));
@@ -897,7 +1228,10 @@ fn row_menu(h: HWND, row: Row) {
         9 => copy_path(h, &p),
         10 => {
             if let Some(d) = desktop_dir() {
-                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Shortcut".into());
+                let stem = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Shortcut".into());
                 let dst = d.join(format!("{stem}.lnk"));
                 if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
                     let _ = std::fs::copy(&p, dst);
@@ -915,7 +1249,9 @@ fn row_menu(h: HWND, row: Row) {
             hide();
             shell_exec(&p.to_string_lossy(), "", Some("runas"));
         }
-        3 => activate(Act::Folder(p.parent().map(Path::to_path_buf).unwrap_or_default())),
+        3 => activate(Act::Folder(
+            p.parent().map(Path::to_path_buf).unwrap_or_default(),
+        )),
         4 => {
             if let Some(d) = tb {
                 shell::pin(&d, &p);
@@ -991,7 +1327,9 @@ fn set_query(q: &str) {
 }
 
 fn start_file_search() {
-    let Some((h, gen, q)) = with(|s| (s.h as usize, s.gen, s.query.clone())) else { return };
+    let Some((h, gen, q)) = with(|s| (s.h as usize, s.gen, s.query.clone())) else {
+        return;
+    };
     std::thread::spawn(move || {
         let v = Box::new(search::files(&q, 10));
         unsafe {
@@ -1045,14 +1383,45 @@ fn create(dpi: u32) -> bool {
             ..zeroed()
         };
         RegisterClassExW(&wc);
-        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.as_ptr(), wide("Start menu").as_ptr(), WS_POPUP | WS_CLIPCHILDREN, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            cls.as_ptr(),
+            wide("Start menu").as_ptr(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            inst,
+            null(),
+        );
         if h.is_null() {
             return false;
         }
         let corner: u32 = 2; // DWMWCP_ROUND
         DwmSetWindowAttribute(h, 33, &corner as *const _ as _, 4);
-        let edit = CreateWindowExW(0, wide("Edit").as_ptr(), null(), WS_CHILD | WS_VISIBLE | 0x80, 0, 0, 0, 0, h, 1usize as _, inst, null());
-        SendMessageW(edit, EM_SETCUEBANNER, 1, wide("Search programs and files").as_ptr() as isize);
+        let edit = CreateWindowExW(
+            0,
+            wide("Edit").as_ptr(),
+            null(),
+            WS_CHILD | WS_VISIBLE | 0x80,
+            0,
+            0,
+            0,
+            0,
+            h,
+            1usize as _,
+            inst,
+            null(),
+        );
+        SendMessageW(
+            edit,
+            EM_SETCUEBANNER,
+            1,
+            wide("Search programs and files").as_ptr() as isize,
+        );
         let st = St {
             h,
             edit,
@@ -1132,8 +1501,16 @@ pub fn toggle(button: RECT, bottom: bool, dpi: u32) {
         apps::refresh();
         let mut tree = build_tree(&startmenu::programs_dirs());
         for (name, id) in apps::list() {
-            if !tree.iter().any(|n| !n.dir && n.name.eq_ignore_ascii_case(&name)) {
-                tree.push(Node { name, path: PathBuf::from(format!("{}{id}", apps::PREFIX)), dir: false, kids: Vec::new() });
+            if !tree
+                .iter()
+                .any(|n| !n.dir && n.name.eq_ignore_ascii_case(&name))
+            {
+                tree.push(Node {
+                    name,
+                    path: PathBuf::from(format!("{}{id}", apps::PREFIX)),
+                    dir: false,
+                    kids: Vec::new(),
+                });
             }
         }
         tree.sort_by_key(|n| (n.dir, n.name.to_lowercase()));
@@ -1155,13 +1532,26 @@ pub fn toggle(button: RECT, bottom: bool, dpi: u32) {
         s.hot = Hit::None;
         s.rebuild();
         let sr = s.search_rect();
-        unsafe { MoveWindow(s.edit, sr.left + s.s(8), sr.top + s.s(6), sr.right - sr.left - s.s(36), sr.bottom - sr.top - s.s(11), 0) };
+        unsafe {
+            MoveWindow(
+                s.edit,
+                sr.left + s.s(8),
+                sr.top + s.s(6),
+                sr.right - sr.left - s.s(36),
+                sr.bottom - sr.top - s.s(11),
+                0,
+            )
+        };
         (s.h, s.edit, s.s(W), s.s(H))
     }) else {
         return;
     };
     let x = button.left;
-    let y = if bottom { button.top - ht } else { button.bottom };
+    let y = if bottom {
+        button.top - ht
+    } else {
+        button.bottom
+    };
     unsafe {
         common::anim::fade_in(h, 140);
         SetWindowPos(h, HWND_TOPMOST, x, y, w, ht, SWP_SHOWWINDOW);
@@ -1189,12 +1579,16 @@ pub fn pre_translate(m: &MSG) -> bool {
     if m.message != WM_KEYDOWN {
         return false;
     }
-    let Some((h, edit, mode, empty)) = with(|s| (s.h, s.edit, s.mode, s.query.is_empty())) else { return false };
+    let Some((h, edit, mode, empty)) = with(|s| (s.h, s.edit, s.mode, s.query.is_empty())) else {
+        return false;
+    };
     if m.hwnd != edit && m.hwnd != h {
         return false;
     }
     if m.wParam == 0x41 && unsafe { GetKeyState(0x11) } < 0 {
-        unsafe { SendMessageW(edit, 0xB1 /* EM_SETSEL */, 0, -1) };
+        unsafe {
+            SendMessageW(edit, 0xB1 /* EM_SETSEL */, 0, -1)
+        };
         return true;
     }
     match m.wParam as u16 {
@@ -1243,7 +1637,12 @@ pub fn pre_translate(m: &MSG) -> bool {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let xy = || ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+    let xy = || {
+        (
+            (lp & 0xFFFF) as i16 as i32,
+            ((lp >> 16) & 0xFFFF) as i16 as i32,
+        )
+    };
     match msg {
         WM_ERASEBKGND => return 1,
         WM_PAINT => {
@@ -1282,7 +1681,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 st
             });
             if start == Some(true) {
-                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: h,
+                    dwHoverTime: 0,
+                };
                 TrackMouseEvent(&mut t);
             }
             return 0;
@@ -1297,12 +1701,18 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_LBUTTONUP => {
             let (x, y) = xy();
-            let Some(hit) = with(|s| s.hit(x, y)) else { return 0 };
+            let Some(hit) = with(|s| s.hit(x, y)) else {
+                return 0;
+            };
             match hit {
                 Hit::Row(i) => click_row(i),
                 Hit::Toggle => {
                     with(|s| {
-                        s.mode = if s.mode == Mode::All { Mode::Home } else { Mode::All };
+                        s.mode = if s.mode == Mode::All {
+                            Mode::Home
+                        } else {
+                            Mode::All
+                        };
                         s.sel = None;
                         s.scroll = 0;
                         s.rebuild();
@@ -1315,7 +1725,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 Hit::Power => power(5),
                 Hit::Arrow => {
-                    let c = popup(h, &[(1, "Sign out"), (2, "Lock"), (0, ""), (3, "Sleep"), (4, "Restart"), (5, "Shut down")]);
+                    let c = popup(
+                        h,
+                        &[
+                            (1, "Sign out"),
+                            (2, "Lock"),
+                            (0, ""),
+                            (3, "Sleep"),
+                            (4, "Restart"),
+                            (5, "Shut down"),
+                        ],
+                    );
                     power(c);
                 }
                 Hit::None => {}
@@ -1361,7 +1781,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     s.files = *v;
                     let rows = s.search_rows();
                     s.rows = rows;
-                    s.sel = sel.filter(|&i| i < s.rows.len() && s.rows[i].selectable()).or_else(|| s.rows.iter().position(Row::selectable));
+                    s.sel = sel
+                        .filter(|&i| i < s.rows.len() && s.rows[i].selectable())
+                        .or_else(|| s.rows.iter().position(Row::selectable));
                     s.clamp_scroll();
                     InvalidateRect(h, null(), 0);
                 }
@@ -1389,10 +1811,25 @@ const HINT: u32 = 0x0080_7870;
 
 fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
     let w: Vec<u16> = s.encode_utf16().collect();
-    let mut rc = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     unsafe {
         let o = SelectObject(dc, font);
-        DrawTextW(dc, if w.is_empty() { [0u16].as_ptr() } else { w.as_ptr() }, w.len() as i32, &mut rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(
+            dc,
+            if w.is_empty() {
+                [0u16].as_ptr()
+            } else {
+                w.as_ptr()
+            },
+            w.len() as i32,
+            &mut rc,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
         SelectObject(dc, o);
     }
     rc.right
@@ -1400,7 +1837,9 @@ fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
 
 /// The last two folders above `p`, as a prefix: `drivers\etc\`.
 fn short_dir(p: &std::path::Path) -> String {
-    let Some(dir) = p.parent() else { return String::new() };
+    let Some(dir) = p.parent() else {
+        return String::new();
+    };
     use std::path::Component;
     let parts: Vec<String> = dir
         .components()
@@ -1416,13 +1855,19 @@ fn short_dir(p: &std::path::Path) -> String {
 }
 
 fn desktop_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("USERPROFILE").map(|u| std::path::PathBuf::from(u).join("Desktop")).filter(|d| d.is_dir())
+    std::env::var_os("USERPROFILE")
+        .map(|u| std::path::PathBuf::from(u).join("Desktop"))
+        .filter(|d| d.is_dir())
 }
 
 /// Puts `p` on the clipboard as a file (CF_HDROP), like Explorer's Copy.
 fn copy_path(h: HWND, p: &Path) {
-    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use windows_sys::Win32::UI::Shell::DROPFILES;
     let mut list: Vec<u16> = p.to_string_lossy().encode_utf16().collect();
     list.extend([0, 0]);
@@ -1433,7 +1878,12 @@ fn copy_path(h: HWND, p: &Path) {
             return;
         }
         let m = GlobalLock(g) as *mut u8;
-        let df = DROPFILES { pFiles: head as u32, pt: POINT { x: 0, y: 0 }, fNC: 0, fWide: 1 };
+        let df = DROPFILES {
+            pFiles: head as u32,
+            pt: POINT { x: 0, y: 0 },
+            fNC: 0,
+            fWide: 1,
+        };
         std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, m, head);
         std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, m.add(head), list.len() * 2);
         GlobalUnlock(g);
