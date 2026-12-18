@@ -201,3 +201,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 | 2026-12-18 | (this) | Plug in / pull a USB stick or disconnect a mapped network drive with Files open on it; open a new window while a drive spins up | drive appears/disappears in the sidebar without restart, window on it moves to Computer, new window opens at once |
 | 2026-12-18 | (this) | Kill an app with a tray icon in Task Manager; restart an app that re-adds its icon | icon disappears within a second, no hover needed; no duplicate icon |
 | 2026-12-18 | (this) | Over Remote Desktop: open Files, Settings, Start, tray flyouts | windows appear drawn at once, no fade, no glass |
+| 2026-12-18 | (this) | VM: unzip a release, run Install.cmd, sign out/in; run Install.cmd again from a newer zip; run Uninstall.cmd (also via Task Manager > Run new task) | Taskbar starts after sign-in; update restarts on the new version; Explorer comes back |
