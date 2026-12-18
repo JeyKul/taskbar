@@ -151,6 +151,49 @@ pub fn drive_gone(p: &Path) -> bool {
     ok == 0
 }
 
+/// Bit per drive letter: CD and removable drives that have a medium in them right now.
+/// Asks the drive itself (IOCTL_STORAGE_CHECK_VERIFY2: no spin-up, no file system), with a
+/// handle that is closed at once so a USB stick can still be removed safely.
+pub fn media_mask() -> u32 {
+    use windows_sys::Win32::Storage::FileSystem::CreateFileW;
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = 0;
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let l = (b'A' + i as u8) as char;
+        let root = wide(&format!("{l}:\\"));
+        let t = unsafe { GetDriveTypeW(root.as_ptr()) };
+        if t != 2 && t != 5 {
+            continue;
+        }
+        let dev = wide(&format!(r"\\.\{l}:"));
+        unsafe {
+            let h = CreateFileW(dev.as_ptr(), 0, 3, std::ptr::null(), 3 /* OPEN_EXISTING */, 0, std::ptr::null_mut());
+            if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut n = 0u32;
+            let ok = windows_sys::Win32::System::IO::DeviceIoControl(h, 0x2D_0800, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut n, std::ptr::null_mut());
+            windows_sys::Win32::Foundation::CloseHandle(h);
+            if ok != 0 {
+                out |= 1 << i;
+            }
+        }
+    }
+    out
+}
+
+/// The file system on drive `l` can be read (disc spun up and mounted).
+pub fn volume_ready(l: char) -> bool {
+    let root = wide(&format!("{l}:\\"));
+    let mut total = 0u64;
+    // A volume can answer before it is mounted; its size shows up only once it is.
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(root.as_ptr(), std::ptr::null_mut(), &mut total, std::ptr::null_mut()) };
+    ok != 0 && total > 0
+}
+
 /// A CD or removable drive letter that exists but has nothing inserted.
 pub fn no_media(p: &Path) -> bool {
     let s = p.to_string_lossy();

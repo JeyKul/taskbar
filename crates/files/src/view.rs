@@ -38,6 +38,61 @@ pub const WM_CHANGED: u32 = WM_APP + 2;
 pub const WM_NAV: u32 = WM_APP + 4;
 /// Drive labels/icons read on a worker: Box<(u32 gen, Vec<(PathBuf, String, i32)>)>.
 const WM_DRIVES: u32 = WM_APP + 8;
+/// The open folder's drive or disc went away: Box<PathBuf> (the path that was checked).
+const WM_GONE: u32 = WM_APP + 9;
+/// A disc or card came, went or finished mounting.
+const WM_MEDIA: u32 = WM_APP + 12;
+
+thread_local! {
+    /// Media state from the last check (see `media_tick`).
+    static MEDIA: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Without Explorer, Windows only notices an inserted or ejected disc when something asks
+/// the drive (no WM_DEVICECHANGE otherwise). So while Files has windows open, ask the CD
+/// and removable drives every 2 s and tell the windows when that changes. One timer for
+/// the process, a handful of tiny IOCTLs; recorded as a deliberate exception to no-polling.
+fn start_media_watch() {
+    MEDIA.with(|m| m.set(model::media_mask()));
+    unsafe { SetTimer(null_mut(), 0, 2000, Some(media_tick)) };
+}
+
+unsafe extern "system" fn media_tick(_: HWND, _: u32, _: usize, _: u32) {
+    let now = model::media_mask();
+    let prev = MEDIA.with(|m| m.replace(now));
+    if now == prev {
+        return;
+    }
+    let tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+    EnumThreadWindows(tid, Some(post_media), 0);
+    let added = now & !prev;
+    if added != 0 {
+        // A disc is readable only once it has spun up and mounted (often 10+ s later):
+        // wait for that off the window thread, then refresh again.
+        std::thread::spawn(move || {
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if (0..26).filter(|i| added & (1 << i) != 0).all(|i| model::volume_ready((b'A' + i as u8) as char)) {
+                    break;
+                }
+            }
+            unsafe { EnumThreadWindows(tid, Some(post_media), 0) };
+        });
+    }
+}
+
+unsafe extern "system" fn post_media(h: HWND, added: LPARAM) -> i32 {
+    if state(h).is_some() && is_files_window(h) {
+        PostMessageW(h, WM_MEDIA, added as usize, 0);
+    }
+    1
+}
+
+fn is_files_window(h: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    let n = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(h, buf.as_mut_ptr(), 64) } as usize;
+    String::from_utf16_lossy(&buf[..n]) == CLASS
+}
 pub const CLASS: &str = "TbFilesWindow";
 
 // WM_NAV codes (keyboard shortcuts from the message loop).
@@ -1811,11 +1866,32 @@ impl Win {
         self.fill_drives();
         if self.path.as_os_str().is_empty() {
             self.reload();
-        } else if model::drive_gone(&self.path) {
-            self.hist.retain(|p| !model::drive_gone(p));
-            self.hi = self.hist.len().saturating_sub(1);
-            self.navigate(PathBuf::new(), true);
+        } else {
+            self.check_gone();
         }
+    }
+
+    /// Ask a worker whether the open folder's drive or disc is gone: a disc that is still
+    /// spinning up can block that question for seconds, never on the window's thread.
+    fn check_gone(&self) {
+        let (p, h) = (self.path.clone(), self.h as usize);
+        std::thread::spawn(move || {
+            if model::drive_gone(&p) {
+                let b = Box::new(p);
+                unsafe { PostMessageW(h as HWND, WM_GONE, 0, Box::into_raw(b) as isize) };
+            }
+        });
+    }
+
+    fn on_gone(&mut self, p: PathBuf) {
+        let letter = |q: &Path| q.to_string_lossy().get(..2).map(str::to_ascii_uppercase);
+        let l = letter(&p);
+        if letter(&self.path) != l {
+            return; // moved elsewhere meanwhile
+        }
+        self.hist.retain(|q| letter(q) != l);
+        self.hi = self.hist.len().saturating_sub(1);
+        self.navigate(PathBuf::new(), true);
     }
 
     fn build_tree(&mut self) {
@@ -2497,7 +2573,9 @@ pub fn open_window(path: PathBuf) {
         });
         let wp = Box::into_raw(w);
         SetWindowLongPtrW(h, GWLP_USERDATA, wp as isize);
-        COUNT.with(|c| c.set(c.get() + 1));
+        if COUNT.with(|c| c.replace(c.get() + 1)) == 0 {
+            start_media_watch();
+        }
         let w = &mut *wp;
         windows_sys::Win32::UI::Shell::DragAcceptFiles(h, 1);
         w.apply_look();
@@ -2584,8 +2662,11 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         // DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE (volumes, incl. mapped network drives).
+        WM_GONE => {
+            w.on_gone(*Box::from_raw(lp as *mut PathBuf));
+            0
+        }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_DEVICECHANGE if wp == 0x8000 || wp == 0x8004 => {
-            w.on_drives_changed();
             1
         }
         WM_DROPFILES => {
@@ -2688,14 +2769,17 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             SetTimer(h, TIMER_CHANGED, 250, None);
             0
         }
+        WM_MEDIA => {
+            w.on_drives_changed();
+            0
+        }
         WM_TIMER if wp == TIMER_CHANGED => {
             KillTimer(h, TIMER_CHANGED);
             // Disc ejected / card pulled under this folder: leave it like a removed drive.
-            if !w.path.as_os_str().is_empty() && model::drive_gone(&w.path) {
-                w.on_drives_changed();
-            } else {
-                w.refresh();
+            if !w.path.as_os_str().is_empty() {
+                w.check_gone();
             }
+            w.refresh();
             0
         }
         WM_NAV => {
