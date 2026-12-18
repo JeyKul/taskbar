@@ -155,10 +155,10 @@ impl Page for Colors {
                 r.push(card(
                     19,
                     '\u{E7F4}',
-                    "Glass shows",
-                    "Live screen: what is behind the window, but screenshots cannot see it",
+                    "Glass mode",
+                    "Normal shows the windows behind (hidden from screenshots); Performance shows only the wallpaper",
                     Ctl::Choice(
-                        vec!["Live screen".into(), "Wallpaper only".into()],
+                        vec!["Normal".into(), "Performance".into()],
                         common::look::wallpaper_backdrop() as usize,
                     ),
                 ));

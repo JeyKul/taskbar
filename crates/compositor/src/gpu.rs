@@ -196,6 +196,8 @@ pub struct Capture {
     src: Option<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>,
     pub pending: Arc<AtomicBool>,
     tex: Option<Tex>,
+    /// Wallpaper only: the whole monitor blurred once (sigma key, result, scratch).
+    blurred: Option<(u32, Tex, Tex)>,
 }
 
 impl Drop for Capture {
@@ -586,6 +588,7 @@ impl Gpu {
                     src: None,
                     pending: Arc::new(AtomicBool::new(false)),
                     tex: Some(t),
+                    blurred: None,
                 });
                 return Ok(());
             }
@@ -622,6 +625,7 @@ impl Gpu {
                 src: Some((pool, session)),
                 pending,
                 tex: None,
+                blurred: None,
             });
         }
         Ok(())
@@ -758,6 +762,60 @@ impl Gpu {
         }
     }
 
+    /// Performance mode: blur monitor `m`'s wallpaper once at `sigma` (low-res px); window
+    /// moves then only cut their part out of it.
+    fn wall_blur(&mut self, t: &Target, m: HMONITOR, sigma: f32) -> Result<()> {
+        let key = (sigma * 100.0) as u32;
+        let Some(i) = self.caps.iter().position(|c| c.mon == m && c.wall) else {
+            return Ok(());
+        };
+        if self.caps[i].blurred.as_ref().is_some_and(|b| b.0 == key) {
+            return Ok(());
+        }
+        let Some(ct) = self.caps[i].tex.as_ref() else {
+            return Ok(());
+        };
+        let (fw, fh) = (ct.w, ct.h);
+        let (w, h) = ((fw / DOWN).max(1), (fh / DOWN).max(1));
+        let (a, b) = (self.tex(w, h, true)?, self.tex(w, h, true)?);
+        let ct = self.caps[i].tex.as_ref().unwrap();
+        let rc = self.caps[i].rc;
+        let vp = (w as f32, h as f32);
+        let whole = |mut c: Consts| {
+            c.region = [0.0, 0.0, fw as f32, fh as f32];
+            c
+        };
+        let c = whole(self.consts(t, &rc, ct, [0.0, 0.0, 0.0]));
+        self.pass(
+            &self.ps_down,
+            a.rtv.as_ref().unwrap(),
+            vp,
+            [Some(ct.srv.clone()), None, None],
+            &c,
+            false,
+        );
+        let c = whole(self.consts(t, &rc, ct, [1.0 / w as f32, 0.0, sigma]));
+        self.pass(
+            &self.ps_blur,
+            b.rtv.as_ref().unwrap(),
+            vp,
+            [Some(a.srv.clone()), None, None],
+            &c,
+            false,
+        );
+        let c = whole(self.consts(t, &rc, ct, [0.0, 1.0 / h as f32, sigma]));
+        self.pass(
+            &self.ps_blur,
+            a.rtv.as_ref().unwrap(),
+            vp,
+            [Some(b.srv.clone()), None, None],
+            &c,
+            false,
+        );
+        self.caps[i].blurred = Some((key, a, b));
+        Ok(())
+    }
+
     /// Backdrop + the app's pixels into `rtv` (t.w x t.h). False = no frame of its monitor yet.
     fn draw(&mut self, t: &Target, rtv: &ID3D11RenderTargetView) -> Result<bool> {
         let m = unsafe { MonitorFromWindow(t.hwnd, MONITOR_DEFAULTTONEAREST) };
@@ -770,12 +828,6 @@ impl Gpu {
         }
         let (ps, sigma) = self.final_shader(&t.shader)?;
         let sigma = if t.fx[3] > 0.0 { t.fx[3] * 40.0 } else { sigma } / DOWN as f32;
-        let cap = self
-            .caps
-            .iter()
-            .find(|c| c.mon == m && c.wall == t.wall)
-            .unwrap();
-        let ct = cap.tex.as_ref().unwrap();
         unsafe {
             self.ctx
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -785,35 +837,56 @@ impl Gpu {
             self.ctx
                 .PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
         }
+        if t.wall {
+            self.wall_blur(t, m, sigma)?;
+        }
+        let cap = self
+            .caps
+            .iter()
+            .find(|c| c.mon == m && c.wall == t.wall)
+            .unwrap();
+        let ct = cap.tex.as_ref().unwrap();
         let (a, b) = &t.small;
         let small = (a.w as f32, a.h as f32);
         let c = self.consts(t, &cap.rc, ct, [0.0, 0.0, 0.0]);
-        self.pass(
-            &self.ps_down,
-            a.rtv.as_ref().unwrap(),
-            small,
-            [Some(ct.srv.clone()), None, None],
-            &c,
-            false,
-        );
-        let c = self.consts(t, &cap.rc, ct, [1.0 / a.w as f32, 0.0, sigma]);
-        self.pass(
-            &self.ps_blur,
-            b.rtv.as_ref().unwrap(),
-            small,
-            [Some(a.srv.clone()), None, None],
-            &c,
-            false,
-        );
-        let c = self.consts(t, &cap.rc, ct, [0.0, 1.0 / a.h as f32, sigma]);
-        self.pass(
-            &self.ps_blur,
-            a.rtv.as_ref().unwrap(),
-            small,
-            [Some(b.srv.clone()), None, None],
-            &c,
-            false,
-        );
+        if let Some((_, bl, _)) = cap.blurred.as_ref().filter(|_| t.wall) {
+            // Performance mode: cut this window's part out of the blurred wallpaper.
+            self.pass(
+                &self.ps_down,
+                a.rtv.as_ref().unwrap(),
+                small,
+                [Some(bl.srv.clone()), None, None],
+                &c,
+                false,
+            );
+        } else {
+            self.pass(
+                &self.ps_down,
+                a.rtv.as_ref().unwrap(),
+                small,
+                [Some(ct.srv.clone()), None, None],
+                &c,
+                false,
+            );
+            let c = self.consts(t, &cap.rc, ct, [1.0 / a.w as f32, 0.0, sigma]);
+            self.pass(
+                &self.ps_blur,
+                b.rtv.as_ref().unwrap(),
+                small,
+                [Some(a.srv.clone()), None, None],
+                &c,
+                false,
+            );
+            let c = self.consts(t, &cap.rc, ct, [0.0, 1.0 / a.h as f32, sigma]);
+            self.pass(
+                &self.ps_blur,
+                a.rtv.as_ref().unwrap(),
+                small,
+                [Some(b.srv.clone()), None, None],
+                &c,
+                false,
+            );
+        }
         let c = self.consts(t, &cap.rc, ct, [0.0, 0.0, 0.0]);
         let full = (t.w as f32, t.h as f32);
         self.pass(
