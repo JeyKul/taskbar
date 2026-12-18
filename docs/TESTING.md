@@ -218,3 +218,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 6. Glass style = Liquid glass: four sliders appear (Refraction, Edge width, Edge light, Blur). Releasing a slider updates Settings, Files and the copy window. Corners bend smoothly, no diagonal line.
 7. Glass shows = Wallpaper only: Print Screen / Snipping Tool show Settings, Files and the copy window with their glass. Change the wallpaper: the glass follows within a second. Glass shows = Live screen: windows behind show through, screenshots hide our windows (expected).
 8. Glass mode Normal vs Performance: drag a Files window around quickly in both; Performance should feel the same with lower CPU (Task Manager, tb-compositor). Normal shows windows behind; Performance only the wallpaper.
+9. Glass mode Normal: put Settings partly over a Files window. Settings' glass must show Files behind it (blurred), and a normal window (e.g. Notepad) between them must hide that part of Files.

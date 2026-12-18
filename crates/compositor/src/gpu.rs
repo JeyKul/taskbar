@@ -90,6 +90,11 @@ float4 main(V i) : SV_Target {
 }
 "#;
 
+/// A solid colour (a covered window's title bar, painted back into a backdrop).
+const FILL: &str = r#"
+float4 main(V i) : SV_Target { return float4(Tint.rgb, 1); }
+"#;
+
 /// The app's pixels over the backdrop (blend: one, inverse source alpha).
 const CONTENT: &str = r#"
 float4 main(V i) : SV_Target { return Content.Sample(Lin, i.uv); }
@@ -209,6 +214,17 @@ impl Drop for Capture {
     }
 }
 
+/// A glass window below the one being drawn. Capture cannot see it (excluded), so it is
+/// painted back in from its last picture: frame in its caption colour, then the client.
+/// Screen px; `vis` = the parts no ordinary window between the two covers.
+pub struct Under<'a> {
+    pub t: &'a Target,
+    pub frame: RECT,
+    pub client: RECT,
+    pub vis: Vec<RECT>,
+    pub caption: [f32; 3],
+}
+
 /// One app window.
 pub struct Target {
     pub hwnd: HWND,
@@ -224,6 +240,10 @@ pub struct Target {
     pub handle: HANDLE,
     content: Tex,
     small: (Tex, Tex),
+    /// What the window showed last (other glass windows above paint it into their backdrop:
+    /// capture cannot see it).
+    last: Tex,
+    pub has_last: std::cell::Cell<bool>,
     pub has_content: bool,
     /// Backdrop from the wallpaper instead of the live screen.
     pub wall: bool,
@@ -246,6 +266,8 @@ pub struct Gpu {
     ps_down: ID3D11PixelShader,
     ps_blur: ID3D11PixelShader,
     ps_content: ID3D11PixelShader,
+    ps_fill: ID3D11PixelShader,
+    rs_scissor: ID3D11RasterizerState,
     /// Final passes by name, with their blur sigma (full-size px).
     finals: HashMap<String, (ID3D11PixelShader, f32)>,
     cb: ID3D11Buffer,
@@ -365,6 +387,19 @@ impl Gpu {
                 ps_down: Self::pixel(&dev, DOWNSAMPLE)?,
                 ps_blur: Self::pixel(&dev, BLUR)?,
                 ps_content: Self::pixel(&dev, CONTENT)?,
+                ps_fill: Self::pixel(&dev, FILL)?,
+                rs_scissor: {
+                    let d = D3D11_RASTERIZER_DESC {
+                        FillMode: D3D11_FILL_SOLID,
+                        CullMode: D3D11_CULL_NONE,
+                        ScissorEnable: true.into(),
+                        DepthClipEnable: true.into(),
+                        ..Default::default()
+                    };
+                    let mut r = None;
+                    dev.CreateRasterizerState(&d, Some(&mut r))?;
+                    r.unwrap()
+                },
                 dev,
                 ctx,
                 media,
@@ -509,6 +544,8 @@ impl Gpu {
                 swap,
                 handle,
                 content: self.tex(w, h, false)?,
+                last: self.tex(w, h, true)?,
+                has_last: std::cell::Cell::new(false),
                 small: (self.tex(sw, sh, true)?, self.tex(sw, sh, true)?),
                 has_content: false,
                 wall: false,
@@ -528,6 +565,8 @@ impl Gpu {
         };
         let (sw, sh) = ((w / DOWN).max(1), (h / DOWN).max(1));
         t.content = self.tex(w, h, false)?;
+        t.last = self.tex(w, h, true)?;
+        t.has_last.set(false);
         t.small = (self.tex(sw, sh, true)?, self.tex(sw, sh, true)?);
         t.w = w;
         t.h = h;
@@ -762,6 +801,91 @@ impl Gpu {
         }
     }
 
+    /// Paint the glass windows below `t` into `dst` (t's client area at dst's size).
+    fn overlay(&self, t: &Target, dst: &Tex, under: &[Under], c: &Consts) {
+        if under.is_empty() {
+            return;
+        }
+        let mut p = POINT::default();
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(t.hwnd, &mut p);
+        }
+        let (kx, ky) = (dst.w as f32 / t.w as f32, dst.h as f32 / t.h as f32);
+        let map = |r: &RECT| {
+            (
+                (r.left - p.x) as f32 * kx,
+                (r.top - p.y) as f32 * ky,
+                (r.right - p.x) as f32 * kx,
+                (r.bottom - p.y) as f32 * ky,
+            )
+        };
+        let rects: Vec<Vec<RECT>> = under
+            .iter()
+            .map(|u| {
+                u.vis
+                    .iter()
+                    .map(|r| {
+                        let (l, t2, rr, b) = map(r);
+                        RECT {
+                            left: l.floor().max(0.0) as i32,
+                            top: t2.floor().max(0.0) as i32,
+                            right: (rr.ceil() as i32).min(dst.w as i32),
+                            bottom: (b.ceil() as i32).min(dst.h as i32),
+                        }
+                    })
+                    .filter(|r| r.right > r.left && r.bottom > r.top)
+                    .collect()
+            })
+            .collect();
+        unsafe {
+            self.ctx.RSSetState(&self.rs_scissor);
+            self.ctx
+                .OMSetRenderTargets(Some(&[Some(dst.rtv.clone().unwrap())]), None);
+            self.ctx.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            for (u, sc) in under.iter().zip(&rects) {
+                if sc.is_empty() {
+                    continue;
+                }
+                for (area, fill) in [(&u.frame, true), (&u.client, false)] {
+                    if !fill && !u.t.has_last.get() {
+                        continue;
+                    }
+                    let (l, t2, rr, b) = map(area);
+                    let v = D3D11_VIEWPORT {
+                        TopLeftX: l,
+                        TopLeftY: t2,
+                        Width: (rr - l).max(1.0),
+                        Height: (b - t2).max(1.0),
+                        MinDepth: 0.0,
+                        MaxDepth: 1.0,
+                    };
+                    let mut cc = *c;
+                    cc.tint = [u.caption[0], u.caption[1], u.caption[2], 1.0];
+                    self.ctx
+                        .UpdateSubresource(&self.cb, 0, None, &cc as *const Consts as _, 0, 0);
+                    self.ctx.RSSetViewports(Some(&[v]));
+                    if fill {
+                        self.ctx.PSSetShader(&self.ps_fill, None);
+                        self.ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+                    } else {
+                        self.ctx.PSSetShader(&self.ps_content, None);
+                        self.ctx.PSSetShaderResources(
+                            0,
+                            Some(&[None, None, Some(u.t.last.srv.clone())]),
+                        );
+                    }
+                    for chunk in sc.chunks(16) {
+                        self.ctx.RSSetScissorRects(Some(chunk));
+                        self.ctx.Draw(3, 0);
+                    }
+                }
+            }
+            self.ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx.RSSetState(None);
+        }
+    }
+
     /// Performance mode: blur monitor `m`'s wallpaper once at `sigma` (low-res px); window
     /// moves then only cut their part out of it.
     fn wall_blur(&mut self, t: &Target, m: HMONITOR, sigma: f32) -> Result<()> {
@@ -817,7 +941,7 @@ impl Gpu {
     }
 
     /// Backdrop + the app's pixels into `rtv` (t.w x t.h). False = no frame of its monitor yet.
-    fn draw(&mut self, t: &Target, rtv: &ID3D11RenderTargetView) -> Result<bool> {
+    fn draw(&mut self, t: &Target, rtv: &ID3D11RenderTargetView, under: &[Under]) -> Result<bool> {
         let m = unsafe { MonitorFromWindow(t.hwnd, MONITOR_DEFAULTTONEAREST) };
         if !self
             .caps
@@ -868,6 +992,7 @@ impl Gpu {
                 &c,
                 false,
             );
+            self.overlay(t, a, under, &c);
             let c = self.consts(t, &cap.rc, ct, [1.0 / a.w as f32, 0.0, sigma]);
             self.pass(
                 &self.ps_blur,
@@ -911,13 +1036,12 @@ impl Gpu {
     }
 
     /// Draw and present one window.
-    pub fn present(&mut self, t: &Target) -> Result<()> {
+    pub fn present(&mut self, t: &Target, under: &[Under]) -> Result<()> {
         unsafe {
-            let buf: ID3D11Texture2D = t.swap.GetBuffer(0)?;
-            let mut rtv = None;
-            self.dev
-                .CreateRenderTargetView(&buf, None, Some(&mut rtv))?;
-            if self.draw(t, rtv.as_ref().unwrap())? {
+            if self.draw(t, t.last.rtv.as_ref().unwrap(), under)? {
+                let buf: ID3D11Texture2D = t.swap.GetBuffer(0)?;
+                self.ctx.CopyResource(&buf, &t.last.tex);
+                t.has_last.set(true);
                 t.swap.Present(0, DXGI_PRESENT(0)).ok()?;
             }
         }
@@ -925,9 +1049,9 @@ impl Gpu {
     }
 
     /// Test aid: what the window shows, as a BMP.
-    pub fn dump(&mut self, t: &Target, path: &std::path::Path) -> Result<()> {
+    pub fn dump(&mut self, t: &Target, under: &[Under], path: &std::path::Path) -> Result<()> {
         let out = self.tex(t.w, t.h, true)?;
-        if !self.draw(t, out.rtv.as_ref().unwrap())? {
+        if !self.draw(t, out.rtv.as_ref().unwrap(), under)? {
             return Ok(());
         }
         unsafe {

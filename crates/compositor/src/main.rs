@@ -250,10 +250,212 @@ fn follow(i: usize) {
     }
 }
 
+use windows_sys::Win32::Foundation::{POINT, RECT};
+
+fn wrect(r: &RECT) -> windows::Win32::Foundation::RECT {
+    windows::Win32::Foundation::RECT {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+/// A glass window below another one, in screen px (see `gpu::Under`).
+struct Below {
+    j: usize,
+    frame: RECT,
+    client: RECT,
+    vis: Vec<RECT>,
+    caption: [f32; 3],
+}
+
+fn frame_rect(h: HWND) -> RECT {
+    let mut r: RECT = unsafe { zeroed() };
+    let ok = unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+            h,
+            9, /* DWMWA_EXTENDED_FRAME_BOUNDS: no invisible resize borders */
+            &mut r as *mut RECT as _,
+            size_of::<RECT>() as u32,
+        )
+    } == 0;
+    if !ok {
+        unsafe { GetWindowRect(h, &mut r) };
+    }
+    r
+}
+
+fn cloaked(h: HWND) -> bool {
+    let mut v = 0u32;
+    unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, 14, &mut v as *mut u32 as _, 4)
+            == 0
+            && v != 0
+    }
+}
+
+fn overlaps(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// `r` minus the `cut` rectangles, as rectangles.
+fn subtract(r: &RECT, cut: &[RECT]) -> Vec<RECT> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
+        let rgn = CreateRectRgnIndirect(r);
+        if rgn.is_null() {
+            return vec![*r];
+        }
+        for c in cut.iter().filter(|c| overlaps(r, c)) {
+            let t = CreateRectRgnIndirect(c);
+            if !t.is_null() {
+                CombineRgn(rgn, rgn, t, RGN_DIFF);
+                DeleteObject(t);
+            }
+        }
+        let n = GetRegionData(rgn, 0, null_mut());
+        let mut out = Vec::new();
+        if n as usize >= size_of::<RGNDATAHEADER>() {
+            let mut buf = vec![0u8; n as usize];
+            if GetRegionData(rgn, n, buf.as_mut_ptr() as *mut RGNDATA) == n {
+                let hd = std::ptr::read_unaligned(buf.as_ptr() as *const RGNDATAHEADER);
+                let at = hd.dwSize as usize;
+                for k in 0..hd.nCount as usize {
+                    let o = at + k * size_of::<RECT>();
+                    if o + size_of::<RECT>() <= buf.len() {
+                        out.push(std::ptr::read_unaligned(buf.as_ptr().add(o) as *const RECT));
+                    }
+                }
+            }
+        }
+        DeleteObject(rgn);
+        out
+    }
+}
+
+/// Title bar colour of a covered glass window (accent if Windows paints it so).
+fn caption(h: HWND, dark: bool) -> [f32; 3] {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER as HKCU;
+    let accent = common::reg::dw(HKCU, r"Software\Microsoft\Windows\DWM", "ColorPrevalence")
+        .unwrap_or(0)
+        != 0;
+    if accent && unsafe { GetForegroundWindow() } == h {
+        let (mut c, mut op) = (0u32, 0i32);
+        if unsafe { windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut c, &mut op) }
+            == 0
+        {
+            let f = |s: u32| ((c >> s) & 0xFF) as f32 / 255.0;
+            return [f(16), f(8), f(0)];
+        }
+    }
+    if dark {
+        [0.125, 0.125, 0.125]
+    } else {
+        [0.953, 0.953, 0.953]
+    }
+}
+
+/// Glass windows below client `i` (top first) and what of them ordinary windows between
+/// leave visible. Capture cannot see them, so the backdrop paints them back in.
+fn below(i: usize) -> Vec<Below> {
+    let s = st();
+    let w = s.clients[i].t.hwnd.0;
+    let wr = frame_rect(w);
+    let mut between: Vec<RECT> = Vec::new();
+    let mut out = Vec::new();
+    let mut h = unsafe { GetWindow(w, GW_HWNDNEXT) };
+    let mut n = 0;
+    while !h.is_null() && n < 2000 {
+        n += 1;
+        let next = unsafe { GetWindow(h, GW_HWNDNEXT) };
+        let shown = unsafe { IsWindowVisible(h) != 0 && IsIconic(h) == 0 } && !cloaked(h);
+        let r = if shown {
+            frame_rect(h)
+        } else {
+            unsafe { zeroed() }
+        };
+        if shown && r.right > r.left && r.bottom > r.top && overlaps(&r, &wr) {
+            match s.clients.iter().position(|c| c.t.hwnd.0 == h) {
+                Some(j) if !s.clients[j].t.wall => {
+                    let mut cr: RECT = unsafe { zeroed() };
+                    let mut p = POINT { x: 0, y: 0 };
+                    unsafe {
+                        GetClientRect(h, &mut cr);
+                        windows_sys::Win32::Graphics::Gdi::ClientToScreen(h, &mut p);
+                    }
+                    let client = RECT {
+                        left: p.x,
+                        top: p.y,
+                        right: p.x + cr.right,
+                        bottom: p.y + cr.bottom,
+                    };
+                    out.push(Below {
+                        j,
+                        frame: r,
+                        client,
+                        vis: subtract(&r, &between),
+                        caption: caption(h, s.clients[j].t.dark),
+                    });
+                }
+                Some(_) => {}
+                None => between.push(r),
+            }
+        }
+        h = next;
+    }
+    out
+}
+
+/// Clients bottom to top (z-order).
+fn zorder() -> Vec<usize> {
+    let s = st();
+    let mut top = Vec::new();
+    let mut h = unsafe { GetTopWindow(null_mut()) };
+    let mut n = 0;
+    while !h.is_null() && n < 5000 {
+        n += 1;
+        if let Some(j) = s.clients.iter().position(|c| c.t.hwnd.0 == h) {
+            top.push(j);
+        }
+        h = unsafe { GetWindow(h, GW_HWNDNEXT) };
+    }
+    let mut v: Vec<usize> = (0..s.clients.len()).filter(|j| !top.contains(j)).collect();
+    v.extend(top.into_iter().rev());
+    v
+}
+
 fn redraw(i: usize) {
     let s = st();
+    let bl = if s.clients[i].t.wall {
+        Vec::new()
+    } else {
+        below(i)
+    };
     let Some(g) = s.gpu.as_mut() else { return };
-    log_err("present", g.present(&s.clients[i].t)); // logged; the next frame tries again
+    let under: Vec<gpu::Under> = bl
+        .iter()
+        .rev()
+        .map(|b| gpu::Under {
+            t: &s.clients[b.j].t,
+            frame: wrect(&b.frame),
+            client: wrect(&b.client),
+            vis: b.vis.iter().map(wrect).collect(),
+            caption: b.caption,
+        })
+        .collect();
+    log_err("present", g.present(&s.clients[i].t, &under)); // logged; the next frame tries again
+}
+
+/// Redraw `i` and every glass window above it (they show it), bottom to top.
+fn redraw_up(i: usize) {
+    let z = zorder();
+    let from = z.iter().position(|&j| j == i).unwrap_or(0);
+    for &j in &z[from..] {
+        if j == i || st().clients[j].t.has_content {
+            redraw(j);
+        }
+    }
 }
 
 unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
@@ -388,7 +590,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if let Some(g) = s.gpu.as_ref() {
                     g.upload(&mut c.t, c.view.Value as *const u8);
                 }
-                redraw(i);
+                redraw_up(i);
             }
             0
         }
@@ -400,14 +602,27 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         proto::WM_DUMP => {
-            if let (Some(i), Some(g)) = (find(wp), s.gpu.as_mut()) {
-                log_err(
-                    "dump",
-                    g.dump(
-                        &s.clients[i].t,
-                        &common::data_dir().join("logs").join("backdrop.bmp"),
-                    ),
-                );
+            if let Some(i) = find(wp) {
+                let bl = if s.clients[i].t.wall {
+                    Vec::new()
+                } else {
+                    below(i)
+                };
+                if let Some(g) = s.gpu.as_mut() {
+                    let under: Vec<gpu::Under> = bl
+                        .iter()
+                        .rev()
+                        .map(|b| gpu::Under {
+                            t: &s.clients[b.j].t,
+                            frame: wrect(&b.frame),
+                            client: wrect(&b.client),
+                            vis: b.vis.iter().map(wrect).collect(),
+                            caption: b.caption,
+                        })
+                        .collect();
+                    let path = common::data_dir().join("logs").join("backdrop.bmp");
+                    log_err("dump", g.dump(&s.clients[i].t, &under, &path));
+                }
             }
             0
         }
@@ -415,7 +630,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             if let Some(i) = find(wp) {
                 follow(i);
                 if let Some(i) = find(wp) {
-                    redraw(i);
+                    redraw_up(i);
                 }
             }
             0
@@ -428,11 +643,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 .map(|g| log_err("frame", g.on_frame(mon)).unwrap_or(false))
                 .unwrap_or(false);
             if fresh {
-                let on: Vec<usize> = (0..s.clients.len())
-                    .filter(|&i| s.clients[i].mon == mon && s.clients[i].t.has_content)
-                    .collect();
-                for i in on.into_iter().rev() {
-                    redraw(i);
+                // Bottom to top: a window's backdrop shows the glass windows below it.
+                for i in zorder() {
+                    if st().clients[i].mon == mon && st().clients[i].t.has_content {
+                        redraw(i);
+                    }
                 }
             }
             0
