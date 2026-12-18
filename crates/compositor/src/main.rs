@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod gpu;
+mod wall;
 
 use common::backdrop::{self as proto, Attach};
 use common::wide;
@@ -100,6 +101,21 @@ fn main() {
             common::log::write(format_args!("no window"));
             return;
         }
+        // Message-only windows get no broadcasts: a hidden one hears wallpaper and display changes.
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            cls.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
         STATE = Some(State {
             h,
             gpu: None,
@@ -212,7 +228,7 @@ fn tidy() {
         }
         keep
     });
-    let mons: Vec<HMONITOR> = s.clients.iter().map(|c| c.mon).collect();
+    let mons: Vec<(HMONITOR, bool)> = s.clients.iter().map(|c| (c.mon, c.t.wall)).collect();
     if let Some(g) = s.gpu.as_mut() {
         g.prune_captures(&mons);
     }
@@ -228,7 +244,8 @@ fn follow(i: usize) {
     let Some(g) = s.gpu.as_mut() else { return };
     if m != s.clients[i].mon {
         s.clients[i].mon = m;
-        log_err("capture", g.ensure_capture(m, s.h as usize, WM_FRAME));
+        let wall = s.clients[i].t.wall;
+        log_err("capture", g.ensure_capture(m, wall, s.h as usize, WM_FRAME));
         tidy();
     }
 }
@@ -264,7 +281,7 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     } else {
         [0.0; 4]
     };
-    let Some(t) = log_err(
+    let Some(mut t) = log_err(
         "target",
         g.target(WHWND(hwnd), a.w, a.h, dark, &shader, tint, fx),
     ) else {
@@ -272,6 +289,7 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
         CloseHandle(map);
         return 0;
     };
+    t.wall = common::look::wallpaper_backdrop();
     // The surface handle goes to the app's process.
     let proc = OpenProcess(PROCESS_DUP_HANDLE, 0, pid);
     if proc.is_null() {
@@ -296,7 +314,10 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
         return 0;
     }
     let mon = MonitorFromWindow(WHWND(hwnd), MONITOR_DEFAULTTONEAREST);
-    log_err("capture", g.ensure_capture(mon, s.h as usize, WM_FRAME));
+    log_err(
+        "capture",
+        g.ensure_capture(mon, t.wall, s.h as usize, WM_FRAME),
+    );
     s.clients.push(Client {
         t,
         pid,
@@ -307,8 +328,14 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     });
     hook_pid(pid);
     common::log::write(format_args!(
-        "attach {hwnd:?} pid {pid} {}x{} {shader}",
-        a.w, a.h
+        "attach {hwnd:?} pid {pid} {}x{} {shader}{}",
+        a.w,
+        a.h,
+        if s.clients.last().is_some_and(|c| c.t.wall) {
+            " (wallpaper)"
+        } else {
+            ""
+        }
     ));
     out as LRESULT
 }
@@ -411,6 +438,24 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
 
+        // New wallpaper (SPI_SETDESKWALLPAPER) or monitors changed: reload the pictures.
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE if m == WM_DISPLAYCHANGE || wp == 0x14 => {
+            if let Some(g) = s.gpu.as_mut() {
+                g.drop_wallpapers();
+                for i in 0..s.clients.len() {
+                    if s.clients[i].t.wall {
+                        let (mon, h0) = (s.clients[i].mon, s.h as usize);
+                        log_err("capture", g.ensure_capture(mon, true, h0, WM_FRAME));
+                    }
+                }
+            }
+            for i in (0..s.clients.len()).rev() {
+                if s.clients[i].t.wall {
+                    redraw(i);
+                }
+            }
+            0
+        }
         WM_TIMER if wp == TIMER_IDLE => {
             KillTimer(h, TIMER_IDLE);
             tidy();

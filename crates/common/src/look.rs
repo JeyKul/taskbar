@@ -13,7 +13,7 @@ pub fn path() -> std::path::PathBuf {
 }
 
 pub fn val(k: &str) -> Option<u32> {
-    let s = std::fs::read_to_string(path()).unwrap_or_default();
+    let s = read();
     s.lines().find_map(|l| {
         l.trim()
             .strip_prefix(k)?
@@ -26,7 +26,7 @@ pub fn val(k: &str) -> Option<u32> {
 
 /// A text value (`key=text`), trimmed; empty when missing.
 pub fn text(k: &str) -> String {
-    let s = std::fs::read_to_string(path()).unwrap_or_default();
+    let s = read();
     s.lines()
         .find_map(|l| {
             Some(
@@ -51,6 +51,17 @@ pub fn liquid() -> [u32; 4] {
         n("liquid_light", 40),
         n("liquid_blur", 25),
     ]
+}
+
+/// Shader backdrops from the wallpaper (shows in screenshots) instead of the live screen.
+/// look.ini text; a byte-order mark (editors add one) would hide the first key.
+fn read() -> String {
+    let s = std::fs::read_to_string(path()).unwrap_or_default();
+    s.strip_prefix('\u{feff}').map(String::from).unwrap_or(s)
+}
+
+pub fn wallpaper_backdrop() -> bool {
+    text("backdrop_src") == "wallpaper"
 }
 
 pub fn shader() -> String {
@@ -134,7 +145,7 @@ pub fn shaders() -> Vec<String> {
 }
 
 pub fn set(key: &str, v: impl std::fmt::Display) {
-    let s = std::fs::read_to_string(path()).unwrap_or_default();
+    let s = read();
     let mut out: Vec<String> = s
         .lines()
         .filter(|l| !l.trim().is_empty() && l.split('=').next().map(str::trim) != Some(key))

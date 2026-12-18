@@ -216,3 +216,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 4. End tb-compositor in Task Manager: every window falls back to normal glass, nothing crashes.
 5. Settings > Personalization > Colors, Aero glass on: "Glass style" lists Windows acrylic, Aero (Windows 7), Liquid glass and any .hlsl in `%LOCALAPPDATA%\Taskbar\shaders`. Switching changes Settings, Files and the copy window at once. Liquid: corners look like the rest of the edge.
 6. Glass style = Liquid glass: four sliders appear (Refraction, Edge width, Edge light, Blur). Releasing a slider updates Settings, Files and the copy window. Corners bend smoothly, no diagonal line.
+7. Glass shows = Wallpaper only: Print Screen / Snipping Tool show Settings, Files and the copy window with their glass. Change the wallpaper: the glass follows within a second. Glass shows = Live screen: windows behind show through, screenshots hide our windows (expected).

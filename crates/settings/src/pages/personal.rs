@@ -151,6 +151,18 @@ impl Page for Colors {
                 "Own styles: .hlsl files in %LOCALAPPDATA%\\Taskbar\\shaders",
                 Ctl::Choice(names, list.iter().position(|s| *s == cur).unwrap_or(0)),
             ));
+            if !cur.is_empty() {
+                r.push(card(
+                    19,
+                    '\u{E7F4}',
+                    "Glass shows",
+                    "Live screen: what is behind the window, but screenshots cannot see it",
+                    Ctl::Choice(
+                        vec!["Live screen".into(), "Wallpaper only".into()],
+                        common::look::wallpaper_backdrop() as usize,
+                    ),
+                ));
+            }
             if cur == "liquid" {
                 let mut k = common::look::liquid();
                 if let Some((id, v)) = DRAG.with(|d| d.get()) {
@@ -251,6 +263,12 @@ impl Page for Colors {
             (14, Act::Choose(i)) => {
                 let s = common::look::shaders().get(i).cloned().unwrap_or_default();
                 common::look::set("shader", s);
+                common::look::notify();
+                crate::retheme_later();
+                return Go::Refresh;
+            }
+            (19, Act::Choose(i)) => {
+                common::look::set("backdrop_src", if i == 1 { "wallpaper" } else { "screen" });
                 common::look::notify();
                 crate::retheme_later();
                 return Go::Refresh;

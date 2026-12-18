@@ -187,19 +187,23 @@ pub struct Tex {
     pub h: u32,
 }
 
+/// What a backdrop is made from on one monitor: a live capture, or the wallpaper
+/// (`src` = None: a still picture, nothing captured).
 pub struct Capture {
     pub mon: HMONITOR,
+    pub wall: bool,
     rc: RECT,
-    pool: Direct3D11CaptureFramePool,
-    session: GraphicsCaptureSession,
+    src: Option<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>,
     pub pending: Arc<AtomicBool>,
     tex: Option<Tex>,
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        if let Some((pool, session)) = &self.src {
+            let _ = session.Close();
+            let _ = pool.Close();
+        }
     }
 }
 
@@ -219,6 +223,8 @@ pub struct Target {
     content: Tex,
     small: (Tex, Tex),
     pub has_content: bool,
+    /// Backdrop from the wallpaper instead of the live screen.
+    pub wall: bool,
 }
 
 impl Drop for Target {
@@ -503,6 +509,7 @@ impl Gpu {
                 content: self.tex(w, h, false)?,
                 small: (self.tex(sw, sh, true)?, self.tex(sw, sh, true)?),
                 has_content: false,
+                wall: false,
             })
         }
     }
@@ -537,8 +544,15 @@ impl Gpu {
 
     /// Make sure monitor `m` is being captured; frames are announced to `notify` as
     /// (msg, wParam = monitor).
-    pub fn ensure_capture(&mut self, m: HMONITOR, notify: usize, msg: u32) -> Result<()> {
-        if self.caps.iter().any(|c| c.mon == m) {
+    /// With `wall`, the monitor's wallpaper is loaded once instead.
+    pub fn ensure_capture(
+        &mut self,
+        m: HMONITOR,
+        wall: bool,
+        notify: usize,
+        msg: u32,
+    ) -> Result<()> {
+        if self.caps.iter().any(|c| c.mon == m && c.wall == wall) {
             return Ok(());
         }
         unsafe {
@@ -547,6 +561,34 @@ impl Gpu {
                 ..Default::default()
             };
             let _ = GetMonitorInfoW(m, &mut mi);
+            if wall {
+                let rc = mi.rcMonitor;
+                let virt = RECT {
+                    left: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    top: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    right: GetSystemMetrics(SM_XVIRTUALSCREEN)
+                        + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    bottom: GetSystemMetrics(SM_YVIRTUALSCREEN)
+                        + GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                };
+                let (w, h) = (
+                    (rc.right - rc.left).max(1) as u32,
+                    (rc.bottom - rc.top).max(1) as u32,
+                );
+                let px = crate::wall::pixels(rc, virt);
+                let t = self.tex(w, h, false)?;
+                self.ctx
+                    .UpdateSubresource(&t.tex, 0, None, px.as_ptr() as _, w * 4, 0);
+                self.caps.push(Capture {
+                    mon: m,
+                    wall: true,
+                    rc,
+                    src: None,
+                    pending: Arc::new(AtomicBool::new(false)),
+                    tex: Some(t),
+                });
+                return Ok(());
+            }
             let interop =
                 windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
             let item: GraphicsCaptureItem = interop.CreateForMonitor(m)?;
@@ -575,9 +617,9 @@ impl Gpu {
             session.StartCapture()?;
             self.caps.push(Capture {
                 mon: m,
+                wall: false,
                 rc: mi.rcMonitor,
-                pool,
-                session,
+                src: Some((pool, session)),
                 pending,
                 tex: None,
             });
@@ -586,18 +628,26 @@ impl Gpu {
     }
 
     /// Keep only the captures some window is on.
-    pub fn prune_captures(&mut self, used: &[HMONITOR]) {
-        self.caps.retain(|c| used.contains(&c.mon));
+    pub fn prune_captures(&mut self, used: &[(HMONITOR, bool)]) {
+        self.caps.retain(|c| used.contains(&(c.mon, c.wall)));
+    }
+
+    /// The wallpaper changed: drop the pictures (`ensure_capture` loads them again).
+    pub fn drop_wallpapers(&mut self) {
+        self.caps.retain(|c| !c.wall);
     }
 
     /// Copy the newest frame of monitor `m`. False = nothing new.
     pub fn on_frame(&mut self, m: HMONITOR) -> Result<bool> {
-        let Some(i) = self.caps.iter().position(|c| c.mon == m) else {
+        let Some(i) = self.caps.iter().position(|c| c.mon == m && !c.wall) else {
             return Ok(false);
         };
         self.caps[i].pending.store(false, Ordering::Release);
+        let Some(pool) = self.caps[i].src.as_ref().map(|s| s.0.clone()) else {
+            return Ok(false);
+        };
         let mut got = None;
-        while let Ok(f) = self.caps[i].pool.TryGetNextFrame() {
+        while let Ok(f) = pool.TryGetNextFrame() {
             if let Some(old) = got.replace(f) {
                 let _ = old.Close();
             }
@@ -617,7 +667,7 @@ impl Gpu {
             }
             let _ = f.Close();
             if size.Width as u32 != d.Width || size.Height as u32 != d.Height {
-                self.caps[i].pool.Recreate(
+                pool.Recreate(
                     &self.wrt,
                     DirectXPixelFormat::B8G8R8A8UIntNormalized,
                     2,
@@ -711,12 +761,20 @@ impl Gpu {
     /// Backdrop + the app's pixels into `rtv` (t.w x t.h). False = no frame of its monitor yet.
     fn draw(&mut self, t: &Target, rtv: &ID3D11RenderTargetView) -> Result<bool> {
         let m = unsafe { MonitorFromWindow(t.hwnd, MONITOR_DEFAULTTONEAREST) };
-        if !self.caps.iter().any(|c| c.mon == m && c.tex.is_some()) {
+        if !self
+            .caps
+            .iter()
+            .any(|c| c.mon == m && c.wall == t.wall && c.tex.is_some())
+        {
             return Ok(false);
         }
         let (ps, sigma) = self.final_shader(&t.shader)?;
         let sigma = if t.fx[3] > 0.0 { t.fx[3] * 40.0 } else { sigma } / DOWN as f32;
-        let cap = self.caps.iter().find(|c| c.mon == m).unwrap();
+        let cap = self
+            .caps
+            .iter()
+            .find(|c| c.mon == m && c.wall == t.wall)
+            .unwrap();
         let ct = cap.tex.as_ref().unwrap();
         unsafe {
             self.ctx
