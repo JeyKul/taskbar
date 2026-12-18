@@ -84,18 +84,30 @@ struct CompositionData {
     size: usize,
 }
 
-/// Blurred glass behind the whole window (or off). Uses the blur-behind accent policy
-/// (user32 SetWindowCompositionAttribute) instead of the DWM system backdrop, because
-/// that one turns flat grey when the window loses focus; the app paints its own
-/// inactive look. Per-pixel alpha comes from the frame extended over the client area.
+/// Blurred glass behind the whole window (or off). Per-pixel alpha comes from the frame
+/// extended over the client area; the app paints its own tint and inactive look.
 pub fn glass(h: windows_sys::Win32::Foundation::HWND, on: bool, dark: bool) {
     use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     unsafe {
         let m = windows_sys::Win32::UI::Controls::MARGINS { cxLeftWidth: if on { -1 } else { 0 }, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 0 };
         DwmExtendFrameIntoClientArea(h, &m);
-        let none: i32 = 0; // DWMSBT_AUTO: the accent provides the glass
-        DwmSetWindowAttribute(h, 38, &none as *const i32 as _, 4);
+        // Windows 11 22H2+: the system acrylic backdrop. Current builds ignore the accent
+        // blur below and paint the flat frame colour instead (accent colour when "show
+        // accent colour on title bars" is on), so it is only the fallback for older Windows.
+        let kind: i32 = if on { 3 /* DWMSBT_TRANSIENTWINDOW */ } else { 0 };
+        let system = DwmSetWindowAttribute(h, 38, &kind as *const i32 as _, 4) == 0;
+        if system && on {
+            set_accent(h, false, dark);
+            return;
+        }
+        set_accent(h, on, dark);
+    }
+}
+
+/// Accent-policy blur (Windows 10 / early 11).
+fn set_accent(h: windows_sys::Win32::Foundation::HWND, on: bool, dark: bool) {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    unsafe {
         let u = GetModuleHandleW(wide("user32.dll").as_ptr());
         if u.is_null() {
             return;

@@ -800,6 +800,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             InvalidateRect(h, null(), 0);
             0
         }
+        // "Keep glass": DWM turns the system backdrop off for inactive frames; keep ours active.
+        0x0086 /* WM_NCACTIVATE */ if solid_aero() && !common::look::inactive_solid() => DefWindowProcW(h, 0x0086, 1, lp),
         WM_ACTIVATE => {
             if th().aero {
                 SetTimer(h, TIMER_FADE, 16, None);

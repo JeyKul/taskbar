@@ -632,6 +632,9 @@ impl Win {
         send(self.list, 0x1024 /* LVM_SETTEXTCOLOR */, 0, fg);
         send(self.tree, 0x111D /* TVM_SETBKCOLOR */, 0, if p.dark { bk } else { -1 });
         send(self.tree, 0x111E /* TVM_SETTEXTCOLOR */, 0, if p.dark { fg } else { -1 });
+        // The tree's buffered paint leaves alpha 0 under GDI text and fills: black holes on
+        // glass. As a layered window it is buffered anyway.
+        send(self.tree, TVM_SETEXTENDEDSTYLE, TVS_EX_DOUBLEBUFFER, if p.aero { 0 } else { TVS_EX_DOUBLEBUFFER as isize });
         // GDI-drawn children have no alpha: on glass each becomes its own opaque layer.
         for c in [self.list, self.tree, self.search, self.addr] {
             let ex = GetWindowLongPtrW(c, GWL_EXSTYLE) as u32;
@@ -644,6 +647,15 @@ impl Win {
         let inactive = GetForegroundWindow() != h;
         self.fade = if inactive && common::look::inactive_solid() { 1.0 } else { 0.0 };
         windows_sys::Win32::Graphics::Gdi::RedrawWindow(h, null(), null_mut(), 0x1 | 0x4 | 0x80 | 0x400 /* INVALIDATE|ERASE|ALLCHILDREN|FRAME */);
+        self.repaint_children();
+    }
+
+    /// Layered children are their own surfaces: the parent's ALLCHILDREN redraw does not
+    /// reach them, and one that misses its first paint stays see-through.
+    fn repaint_children(&self) {
+        for c in [self.list, self.tree, self.search, self.addr] {
+            unsafe { InvalidateRect(c, null(), 1) };
+        }
     }
 
     fn nav_h(&self) -> i32 {
@@ -2584,6 +2596,7 @@ pub fn open_window(path: PathBuf) {
         w.layout();
         w.navigate(path, true);
         ShowWindow(h, SW_SHOWNORMAL);
+        w.repaint_children();
         windows_sys::Win32::Graphics::Gdi::UpdateWindow(h); // paint now, not when the queue idles
         SetForegroundWindow(h);
         SetFocus(list);
@@ -2745,6 +2758,8 @@ pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             w.apply_look();
             DefWindowProcW(h, m, wp, lp)
         }
+        // "Keep glass": DWM turns the system backdrop off for inactive frames; keep ours active.
+        0x0086 /* WM_NCACTIVATE */ if solid_aero() && !common::look::inactive_solid() => DefWindowProcW(h, 0x0086, 1, lp),
         windows_sys::Win32::UI::WindowsAndMessaging::WM_ACTIVATE => {
             if solid_aero() {
                 SetTimer(h, TIMER_FADE, 16, None);

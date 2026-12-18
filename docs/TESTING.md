@@ -205,3 +205,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 | 2026-12-18 | (this) | Fresh VM: install, type a file name in Start before Windows Search finished indexing; with and without tb-search set up | results appear within ~1 s |
 | 2026-12-18 | (this) | Open a CD/DVD in Files, eject it; open the empty drive | window moves to Computer, drive shows as empty; 'Insert a disc or medium into drive G:' |
 | 2026-12-18 | (this) | With Files on Computer: insert a disc / plug a card; with Files inside the disc: eject | label + size appear once mounted; window goes to Computer within ~2 s |
+| 2026-12-18 | (this) | Aero on, light and dark, accent-on-title-bars on and off: Settings and Files over a colourful wallpaper; click another window with 'Fade to solid' and with 'Keep glass'; RDP | wallpaper blurred behind (not one flat colour); fade -> solid / keep -> still glass; sidebar fully drawn; RDP solid |
