@@ -29,6 +29,8 @@ const WM_FRAME: u32 = WM_APP + 20; // wParam = monitor
 const WM_MOVED: u32 = WM_APP + 21; // wParam = app window
 const TIMER_IDLE: usize = 1;
 const IDLE_MS: u32 = 30_000;
+/// Picks up the GPU's change checks (they take well under a frame).
+const TIMER_PROBE: usize = 2;
 
 struct Client {
     t: gpu::Target,
@@ -57,6 +59,10 @@ struct State {
     gpu: Option<gpu::Gpu>,
     clients: Vec<Client>,
     hooks: Vec<(u32, HWINEVENTHOOK)>,
+    /// Change checks the GPU has not answered yet: (app window, query).
+    pending: Vec<(usize, windows::Win32::Graphics::Direct3D11::ID3D11Query)>,
+    /// look.ini compositor_gpu the device was made for.
+    pref: String,
 }
 
 static mut STATE: Option<State> = None;
@@ -121,6 +127,8 @@ fn main() {
             gpu: None,
             clients: Vec::new(),
             hooks: Vec::new(),
+            pending: Vec::new(),
+            pref: String::new(),
         });
         SetTimer(h, TIMER_IDLE, IDLE_MS, None);
         let mut m: MSG = zeroed();
@@ -425,6 +433,41 @@ fn zorder() -> Vec<usize> {
     v
 }
 
+/// App window `wp` moved: follow its monitor, redraw it and the glass windows above.
+fn moved(wp: usize) {
+    let find = |hw: usize| st().clients.iter().position(|c| c.t.hwnd.0 as usize == hw);
+    if let Some(i) = find(wp) {
+        follow(i);
+        if let Some(i) = find(wp) {
+            redraw_up(i, true);
+        }
+    }
+}
+
+/// The backdrops of `hits` (app windows) really changed: redraw them and the glass windows
+/// above them, bottom to top.
+fn changed_redraw(hits: &[usize]) {
+    if hits.is_empty() {
+        return;
+    }
+    let mut changed: Vec<RECT> = Vec::new();
+    for i in zorder() {
+        let c = &st().clients[i];
+        if !c.t.has_content || c.t.wall {
+            continue;
+        }
+        let r = frame_rect(c.t.hwnd.0);
+        if hits.contains(&(c.t.hwnd.0 as usize)) || changed.iter().any(|d| overlaps(d, &r)) {
+            c.t.blur_ok.set(false);
+            redraw(i);
+            changed.push(r);
+        }
+    }
+}
+
+/// How far outside a window a change still shows in its blurred backdrop (px).
+const MARGIN: i32 = 96;
+
 fn redraw(i: usize) {
     let s = st();
     let bl = if s.clients[i].t.wall {
@@ -448,12 +491,25 @@ fn redraw(i: usize) {
 }
 
 /// Redraw `i` and every glass window above it (they show it), bottom to top.
-fn redraw_up(i: usize) {
+/// `moved`: i's backdrop changed too (else only its own pixels did).
+fn redraw_up(i: usize, moved: bool) {
     let z = zorder();
     let from = z.iter().position(|&j| j == i).unwrap_or(0);
-    for &j in &z[from..] {
-        if j == i || st().clients[j].t.has_content {
+    let mut changed = vec![frame_rect(st().clients[i].t.hwnd.0)];
+    if moved {
+        st().clients[i].t.blur_ok.set(false);
+    }
+    redraw(i);
+    for &j in &z[from + 1..] {
+        let c = &st().clients[j];
+        if !c.t.has_content || c.t.wall {
+            continue;
+        }
+        let r = frame_rect(c.t.hwnd.0);
+        if changed.iter().any(|d| overlaps(d, &r)) {
+            c.t.blur_ok.set(false);
             redraw(j);
+            changed.push(r);
         }
     }
 }
@@ -464,6 +520,14 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     };
     let s = st();
     KillTimer(s.h, TIMER_IDLE);
+    // Other GPU asked for: start over on it (every app re-attaches after a look change).
+    let want = common::look::text("compositor_gpu");
+    if s.gpu.is_some() && want != s.pref {
+        s.pending.clear();
+        s.clients.clear();
+        s.gpu = None;
+    }
+    s.pref = want;
     if s.gpu.is_none() {
         s.gpu = log_err("gpu", gpu::Gpu::new());
     }
@@ -590,7 +654,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 if let Some(g) = s.gpu.as_ref() {
                     g.upload(&mut c.t, c.view.Value as *const u8);
                 }
-                redraw_up(i);
+                redraw_up(i, false);
             }
             0
         }
@@ -627,29 +691,64 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             0
         }
         WM_MOVED => {
-            if let Some(i) = find(wp) {
-                follow(i);
-                if let Some(i) = find(wp) {
-                    redraw_up(i);
+            // A drag sends many: handle each window once per batch.
+            let mut more: MSG = zeroed();
+            let mut ws = vec![wp];
+            while PeekMessageW(&mut more, h, WM_MOVED, WM_MOVED, PM_REMOVE) != 0 {
+                if !ws.contains(&more.wParam) {
+                    ws.push(more.wParam);
                 }
+            }
+            for wp in ws {
+                moved(wp);
             }
             0
         }
+
         WM_FRAME => {
             let mon = HMONITOR(wp as _);
-            let fresh = s
+            // Each glass window here, with the margin its blur reaches out to.
+            let z = zorder();
+            let mine: Vec<usize> = z
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    let c = &st().clients[i];
+                    c.mon == mon && c.t.has_content && !c.t.wall
+                })
+                .collect();
+            let near: Vec<RECT> = mine
+                .iter()
+                .map(|&i| {
+                    let r = frame_rect(st().clients[i].t.hwnd.0);
+                    RECT {
+                        left: r.left - MARGIN,
+                        top: r.top - MARGIN,
+                        right: r.right + MARGIN,
+                        bottom: r.bottom + MARGIN,
+                    }
+                })
+                .collect();
+            let regions: Vec<windows::Win32::Foundation::RECT> = near.iter().map(wrect).collect();
+            let probes = s
                 .gpu
                 .as_mut()
-                .map(|g| log_err("frame", g.on_frame(mon)).unwrap_or(false))
-                .unwrap_or(false);
-            if fresh {
-                // Bottom to top: a window's backdrop shows the glass windows below it.
-                for i in zorder() {
-                    if st().clients[i].mon == mon && st().clients[i].t.has_content {
-                        redraw(i);
+                .and_then(|g| log_err("frame", g.on_frame(mon, &regions)))
+                .unwrap_or_default();
+            let mut hits = Vec::new();
+            for (k, p) in probes.into_iter().enumerate() {
+                let hw = st().clients[mine[k]].t.hwnd.0 as usize;
+                match p {
+                    gpu::Probe::Yes => hits.push(hw),
+                    gpu::Probe::Wait(q) => {
+                        s.pending.retain(|(h0, _)| *h0 != hw);
+                        s.pending.push((hw, q));
+                        SetTimer(s.h, TIMER_PROBE, 1, None);
                     }
+                    gpu::Probe::No => {}
                 }
             }
+            changed_redraw(&hits);
             0
         }
 
@@ -669,6 +768,27 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                     redraw(i);
                 }
             }
+            0
+        }
+        WM_TIMER if wp == TIMER_PROBE => {
+            let mut hits = Vec::new();
+            if let Some(g) = s.gpu.as_ref() {
+                s.pending.retain(|(hw, q)| match g.answer(q) {
+                    Some(yes) => {
+                        if yes {
+                            hits.push(*hw);
+                        }
+                        false
+                    }
+                    None => true,
+                });
+            } else {
+                s.pending.clear();
+            }
+            if s.pending.is_empty() {
+                KillTimer(h, TIMER_PROBE);
+            }
+            changed_redraw(&hits);
             0
         }
         WM_TIMER if wp == TIMER_IDLE => {

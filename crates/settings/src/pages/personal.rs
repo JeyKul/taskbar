@@ -163,6 +163,18 @@ impl Page for Colors {
                     ),
                 ));
             }
+            if !cur.is_empty() {
+                r.push(card(
+                    20,
+                    '\u{E950}',
+                    "Glass GPU",
+                    "Power saving uses the integrated graphics (laptops: longer battery)",
+                    Ctl::Choice(
+                        vec!["Default".into(), "Power saving".into()],
+                        (common::look::text("compositor_gpu") == "power") as usize,
+                    ),
+                ));
+            }
             if cur == "liquid" {
                 let mut k = common::look::liquid();
                 if let Some((id, v)) = DRAG.with(|d| d.get()) {
@@ -263,6 +275,13 @@ impl Page for Colors {
             (14, Act::Choose(i)) => {
                 let s = common::look::shaders().get(i).cloned().unwrap_or_default();
                 common::look::set("shader", s);
+                common::look::notify();
+                crate::retheme_later();
+                return Go::Refresh;
+            }
+            (20, Act::Choose(i)) => {
+                common::look::set("compositor_gpu", if i == 1 { "power" } else { "default" });
+                // The apps re-attach on the notify; the compositor then switches GPU.
                 common::look::notify();
                 crate::retheme_later();
                 return Go::Refresh;

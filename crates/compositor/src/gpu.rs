@@ -90,6 +90,24 @@ float4 main(V i) : SV_Target {
 }
 "#;
 
+/// Did anything really change? 4x4 captured pixels per output pixel, old (t0) vs new (t1);
+/// unchanged blocks are discarded and an occlusion query counts the rest.
+const DIFF: &str = r#"
+Texture2D Old : register(t0);
+Texture2D New : register(t1);
+float4 main(V i) : SV_Target {
+    int2 b = int2(i.pos.xy) * 4;
+    bool same = true;
+    [unroll] for (int y = 0; y < 4; y++)
+        [unroll] for (int x = 0; x < 4; x++) {
+            int3 c = int3(b + int2(x, y), 0);
+            same = same && all(Old.Load(c) == New.Load(c));
+        }
+    if (same) discard;
+    return 1;
+}
+"#;
+
 /// A solid colour (a covered window's title bar, painted back into a backdrop).
 const FILL: &str = r#"
 float4 main(V i) : SV_Target { return float4(Tint.rgb, 1); }
@@ -201,6 +219,8 @@ pub struct Capture {
     src: Option<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>,
     pub pending: Arc<AtomicBool>,
     tex: Option<Tex>,
+    /// Live only: the previous frame (changed areas) and a 1/4-size probe target for DIFF.
+    prev: Option<(Tex, Tex)>,
     /// Wallpaper only: the whole monitor blurred once (sigma key, result, scratch).
     blurred: Option<(u32, Tex, Tex)>,
 }
@@ -225,6 +245,14 @@ pub struct Under<'a> {
     pub caption: [f32; 3],
 }
 
+/// Answer to "did this window's background really change?".
+pub enum Probe {
+    No,
+    Yes,
+    /// Asked the GPU; read with `Gpu::answer` a moment later (no waiting).
+    Wait(ID3D11Query),
+}
+
 /// One app window.
 pub struct Target {
     pub hwnd: HWND,
@@ -244,6 +272,10 @@ pub struct Target {
     /// capture cannot see it).
     last: Tex,
     pub has_last: std::cell::Cell<bool>,
+    /// The blurred backdrop in `small` is still right (only the app's pixels changed).
+    pub blur_ok: std::cell::Cell<bool>,
+    /// Downscale of the blur (2, or 4 for strong blurs).
+    down: u32,
     pub has_content: bool,
     /// Backdrop from the wallpaper instead of the live screen.
     pub wall: bool,
@@ -267,6 +299,7 @@ pub struct Gpu {
     ps_blur: ID3D11PixelShader,
     ps_content: ID3D11PixelShader,
     ps_fill: ID3D11PixelShader,
+    ps_diff: ID3D11PixelShader,
     rs_scissor: ID3D11RasterizerState,
     /// Final passes by name, with their blur sigma (full-size px).
     finals: HashMap<String, (ID3D11PixelShader, f32)>,
@@ -333,9 +366,41 @@ impl Gpu {
     pub fn new() -> Result<Self> {
         unsafe {
             let (mut dev, mut ctx) = (None, None);
+            // look.ini compositor_gpu=power: the power-saving GPU (usually the integrated one).
+            let adapter: Option<IDXGIAdapter1> = if common::look::text("compositor_gpu") == "power"
+            {
+                CreateDXGIFactory1::<IDXGIFactory6>()
+                    .and_then(|f| {
+                        f.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER)
+                    })
+                    .ok()
+            } else {
+                None
+            };
+            if let Some(a) = &adapter {
+                if let Ok(d) = a.GetDesc1() {
+                    let n = d
+                        .Description
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(d.Description.len());
+                    common::log::write(format_args!(
+                        "gpu: {}",
+                        String::from_utf16_lossy(&d.Description[..n])
+                    ));
+                }
+            }
             D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                adapter
+                    .as_ref()
+                    .map(|a| a.cast::<IDXGIAdapter>())
+                    .transpose()?
+                    .as_ref(),
+                if adapter.is_some() {
+                    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN
+                } else {
+                    D3D_DRIVER_TYPE_HARDWARE
+                },
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 None,
@@ -388,6 +453,7 @@ impl Gpu {
                 ps_blur: Self::pixel(&dev, BLUR)?,
                 ps_content: Self::pixel(&dev, CONTENT)?,
                 ps_fill: Self::pixel(&dev, FILL)?,
+                ps_diff: Self::pixel(&dev, DIFF)?,
                 rs_scissor: {
                     let d = D3D11_RASTERIZER_DESC {
                         FillMode: D3D11_FILL_SOLID,
@@ -501,6 +567,13 @@ impl Gpu {
         tint: [f32; 4],
         fx: [f32; 4],
     ) -> Result<Target> {
+        // Strong blurs lose nothing at 1/4 size: 4x less work per move (iGPUs).
+        let sig = if fx[3] > 0.0 {
+            fx[3] * 40.0
+        } else {
+            self.final_shader(shader)?.1
+        };
+        let down = if sig >= 8.0 { 4 } else { DOWN };
         unsafe {
             let handle = DCompositionCreateSurfaceHandle(
                 0x0003, /* COMPOSITIONOBJECT_ALL_ACCESS */
@@ -532,7 +605,7 @@ impl Gpu {
                 }
             };
             self.final_shader(shader)?;
-            let (sw, sh) = ((w / DOWN).max(1), (h / DOWN).max(1));
+            let (sw, sh) = ((w / down).max(1), (h / down).max(1));
             Ok(Target {
                 hwnd,
                 w,
@@ -546,6 +619,8 @@ impl Gpu {
                 content: self.tex(w, h, false)?,
                 last: self.tex(w, h, true)?,
                 has_last: std::cell::Cell::new(false),
+                blur_ok: std::cell::Cell::new(false),
+                down,
                 small: (self.tex(sw, sh, true)?, self.tex(sw, sh, true)?),
                 has_content: false,
                 wall: false,
@@ -563,10 +638,11 @@ impl Gpu {
                 DXGI_SWAP_CHAIN_FLAG(0),
             )?
         };
-        let (sw, sh) = ((w / DOWN).max(1), (h / DOWN).max(1));
+        let (sw, sh) = ((w / t.down).max(1), (h / t.down).max(1));
         t.content = self.tex(w, h, false)?;
         t.last = self.tex(w, h, true)?;
         t.has_last.set(false);
+        t.blur_ok.set(false);
         t.small = (self.tex(sw, sh, true)?, self.tex(sw, sh, true)?);
         t.w = w;
         t.h = h;
@@ -627,6 +703,7 @@ impl Gpu {
                     src: None,
                     pending: Arc::new(AtomicBool::new(false)),
                     tex: Some(t),
+                    prev: None,
                     blurred: None,
                 });
                 return Ok(());
@@ -656,6 +733,10 @@ impl Gpu {
             let session = pool.CreateCaptureSession(&item)?;
             let _ = session.SetIsCursorCaptureEnabled(false);
             let _ = session.SetIsBorderRequired(false);
+            // Tell us what changed: a still screen then costs nothing (fails before 24H2: full frames).
+            let _ = session.SetDirtyRegionMode(
+                windows::Graphics::Capture::GraphicsCaptureDirtyRegionMode::ReportOnly,
+            );
             session.StartCapture()?;
             self.caps.push(Capture {
                 mon: m,
@@ -664,6 +745,7 @@ impl Gpu {
                 src: Some((pool, session)),
                 pending,
                 tex: None,
+                prev: None,
                 blurred: None,
             });
         }
@@ -681,35 +763,58 @@ impl Gpu {
     }
 
     /// Copy the newest frame of monitor `m`. False = nothing new.
-    pub fn on_frame(&mut self, m: HMONITOR) -> Result<bool> {
+    /// Copy the newest frame of monitor `m`. For each of `regions` (screen px): did its
+    /// pixels really change? (Windows also reports our own hidden windows' redraws as changes;
+    /// trusting that would redraw forever.)
+    pub fn on_frame(&mut self, m: HMONITOR, regions: &[RECT]) -> Result<Vec<Probe>> {
         let Some(i) = self.caps.iter().position(|c| c.mon == m && !c.wall) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         self.caps[i].pending.store(false, Ordering::Release);
         let Some(pool) = self.caps[i].src.as_ref().map(|s| s.0.clone()) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
-        let mut got = None;
+        // All frames since the last call: the newest one's pixels, every one's changed areas.
+        let all = RECT {
+            left: -(1 << 28),
+            top: -(1 << 28),
+            right: 1 << 28,
+            bottom: 1 << 28,
+        };
+        let rc = self.caps[i].rc;
+        let mut dirty: Vec<RECT> = Vec::new();
+        let mut got: Option<windows::Graphics::Capture::Direct3D11CaptureFrame> = None;
         while let Ok(f) = pool.TryGetNextFrame() {
+            match f.DirtyRegions() {
+                Ok(v) => {
+                    for r in v {
+                        dirty.push(RECT {
+                            left: r.X,
+                            top: r.Y,
+                            right: r.X + r.Width,
+                            bottom: r.Y + r.Height,
+                        });
+                    }
+                }
+                Err(_) => dirty.push(all),
+            }
             if let Some(old) = got.replace(f) {
                 let _ = old.Close();
             }
         }
-        let Some(f) = got else { return Ok(false) };
+        let Some(f) = got else {
+            return Ok(Vec::new());
+        };
+        let none = || regions.iter().map(|_| Probe::No).collect::<Vec<_>>();
         unsafe {
             let size = f.ContentSize()?;
             let access: IDirect3DDxgiInterfaceAccess = f.Surface()?.cast()?;
             let src: ID3D11Texture2D = access.GetInterface()?;
             let mut d = D3D11_TEXTURE2D_DESC::default();
             src.GetDesc(&mut d);
-            if self.caps[i].tex.as_ref().map(|c| (c.w, c.h)) != Some((d.Width, d.Height)) {
-                self.caps[i].tex = Some(self.tex(d.Width, d.Height, false)?);
-            }
-            if let Some(c) = &self.caps[i].tex {
-                self.ctx.CopyResource(&c.tex, &src);
-            }
+            let (w, h) = (d.Width, d.Height);
             let _ = f.Close();
-            if size.Width as u32 != d.Width || size.Height as u32 != d.Height {
+            if size.Width as u32 != w || size.Height as u32 != h {
                 pool.Recreate(
                     &self.wrt,
                     DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -717,10 +822,149 @@ impl Gpu {
                     size,
                 )?;
             }
+            if self.caps[i].tex.as_ref().map(|c| (c.w, c.h)) != Some((w, h)) {
+                // First frame or new size: take all of it, everyone redraws.
+                let t = self.tex(w, h, false)?;
+                self.ctx.CopyResource(&t.tex, &src);
+                self.caps[i].tex = Some(t);
+                self.caps[i].prev = Some((
+                    self.tex(w, h, false)?,
+                    self.tex((w / 4).max(1), (h / 4).max(1), true)?,
+                ));
+                return Ok(regions.iter().map(|_| Probe::Yes).collect());
+            }
+            let whole = dirty.iter().any(|r| r.left == all.left);
+            let boxes: Vec<D3D11_BOX> = if whole {
+                vec![D3D11_BOX {
+                    left: 0,
+                    top: 0,
+                    front: 0,
+                    right: w,
+                    bottom: h,
+                    back: 1,
+                }]
+            } else {
+                dirty
+                    .iter()
+                    .map(|r| D3D11_BOX {
+                        left: r.left.clamp(0, w as i32) as u32,
+                        top: r.top.clamp(0, h as i32) as u32,
+                        front: 0,
+                        right: r.right.clamp(0, w as i32) as u32,
+                        bottom: r.bottom.clamp(0, h as i32) as u32,
+                        back: 1,
+                    })
+                    .filter(|b| b.right > b.left && b.bottom > b.top)
+                    .collect()
+            };
+            if boxes.is_empty() {
+                return Ok(none());
+            }
+            let cap = &self.caps[i];
+            let (Some(cur), Some((prev, probe))) = (cap.tex.as_ref(), cap.prev.as_ref()) else {
+                return Ok(none());
+            };
+            // Old pixels aside, new ones in: only the changed areas (bandwidth on iGPUs).
+            for b in &boxes {
+                self.ctx.CopySubresourceRegion(
+                    &prev.tex,
+                    0,
+                    b.left,
+                    b.top,
+                    0,
+                    &cur.tex,
+                    0,
+                    Some(b),
+                );
+                self.ctx
+                    .CopySubresourceRegion(&cur.tex, 0, b.left, b.top, 0, &src, 0, Some(b));
+            }
+            let mut out = Vec::with_capacity(regions.len());
+            for r in regions {
+                // This region's share of the changed areas, in probe px (1/4).
+                let (l, t, rr, bb) = (
+                    r.left - rc.left,
+                    r.top - rc.top,
+                    r.right - rc.left,
+                    r.bottom - rc.top,
+                );
+                let sc: Vec<RECT> = boxes
+                    .iter()
+                    .map(|b| RECT {
+                        left: (b.left as i32).max(l) / 4,
+                        top: (b.top as i32).max(t) / 4,
+                        right: ((b.right as i32).min(rr) + 3) / 4,
+                        bottom: ((b.bottom as i32).min(bb) + 3) / 4,
+                    })
+                    .filter(|s| s.right > s.left && s.bottom > s.top)
+                    .collect();
+                out.push(if sc.is_empty() {
+                    Probe::No
+                } else {
+                    self.differs(prev, cur, probe, &sc)?
+                });
+            }
+            self.ctx.Flush(); // start the GPU on the checks now
+            Ok(out)
         }
-        Ok(true)
     }
 
+    /// Ask the GPU: any pixel different between `a` and `b` inside the scissor rects (probe px)?
+    fn differs(&self, a: &Tex, b: &Tex, probe: &Tex, sc: &[RECT]) -> Result<Probe> {
+        unsafe {
+            let d = D3D11_QUERY_DESC {
+                Query: D3D11_QUERY_OCCLUSION,
+                MiscFlags: 0,
+            };
+            let mut q = None;
+            self.dev.CreateQuery(&d, Some(&mut q))?;
+            let q: ID3D11Query = q.unwrap();
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.IASetInputLayout(None);
+            self.ctx.VSSetShader(&self.vs, None);
+            self.ctx.RSSetState(&self.rs_scissor);
+            self.ctx
+                .OMSetRenderTargets(Some(&[Some(probe.rtv.clone().unwrap())]), None);
+            self.ctx.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            let v = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: probe.w as f32,
+                Height: probe.h as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            self.ctx.RSSetViewports(Some(&[v]));
+            self.ctx.PSSetShader(&self.ps_diff, None);
+            self.ctx
+                .PSSetShaderResources(0, Some(&[Some(a.srv.clone()), Some(b.srv.clone()), None]));
+            self.ctx.Begin(&q);
+            for chunk in sc.chunks(16) {
+                self.ctx.RSSetScissorRects(Some(chunk));
+                self.ctx.Draw(3, 0);
+            }
+            self.ctx.End(&q);
+            self.ctx.PSSetShaderResources(0, Some(&[None, None, None]));
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx.RSSetState(None);
+            Ok(Probe::Wait(q))
+        }
+    }
+
+    /// The GPU's answer to a `Probe::Wait`: None = not yet.
+    pub fn answer(&self, q: &ID3D11Query) -> Option<bool> {
+        let mut n = u64::MAX;
+        unsafe {
+            let _ = self.ctx.GetData(
+                q,
+                Some(&mut n as *mut u64 as _),
+                8,
+                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+            );
+        }
+        (n != u64::MAX).then_some(n != 0)
+    }
     fn consts(&self, t: &Target, rc: &RECT, cap: &Tex, dir: [f32; 3]) -> Consts {
         unsafe {
             let mut p = POINT::default();
@@ -951,7 +1195,7 @@ impl Gpu {
             return Ok(false);
         }
         let (ps, sigma) = self.final_shader(&t.shader)?;
-        let sigma = if t.fx[3] > 0.0 { t.fx[3] * 40.0 } else { sigma } / DOWN as f32;
+        let sigma = if t.fx[3] > 0.0 { t.fx[3] * 40.0 } else { sigma } / t.down as f32;
         unsafe {
             self.ctx
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -973,7 +1217,9 @@ impl Gpu {
         let (a, b) = &t.small;
         let small = (a.w as f32, a.h as f32);
         let c = self.consts(t, &cap.rc, ct, [0.0, 0.0, 0.0]);
-        if let Some((_, bl, _)) = cap.blurred.as_ref().filter(|_| t.wall) {
+        if t.blur_ok.get() {
+            // Backdrop unchanged: reuse the blur, redo only the final passes.
+        } else if let Some((_, bl, _)) = cap.blurred.as_ref().filter(|_| t.wall) {
             // Performance mode: cut this window's part out of the blurred wallpaper.
             self.pass(
                 &self.ps_down,
@@ -1012,6 +1258,7 @@ impl Gpu {
                 false,
             );
         }
+        t.blur_ok.set(true);
         let c = self.consts(t, &cap.rc, ct, [0.0, 0.0, 0.0]);
         let full = (t.w as f32, t.h as f32);
         self.pass(
