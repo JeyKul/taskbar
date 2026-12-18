@@ -982,6 +982,7 @@ fn main() {
         let p = pages::from_name(&page);
         app().open(p, false);
         ShowWindow(h, SW_SHOWNORMAL);
+        windows_sys::Win32::Graphics::Gdi::UpdateWindow(h);
         SetForegroundWindow(h);
         let mut m: MSG = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {

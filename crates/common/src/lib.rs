@@ -26,6 +26,11 @@ use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EX
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 
+/// Remote desktop session (no GPU composition worth animating): skip fades and glass.
+pub fn remote() -> bool {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(0x1000 /* SM_REMOTESESSION */) != 0 }
+}
+
 /// NUL-terminated UTF-16.
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()

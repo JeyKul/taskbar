@@ -25,7 +25,7 @@ thread_local! {
 /// window that is already visible is left alone (no flicker on repositioning).
 pub fn fade_in(h: HWND, ms: u32) {
     unsafe {
-        if IsWindowVisible(h) != 0 {
+        if IsWindowVisible(h) != 0 || crate::remote() {
             return;
         }
         let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;

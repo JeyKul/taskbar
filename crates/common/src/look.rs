@@ -22,7 +22,7 @@ pub fn mode() -> u32 {
 }
 
 pub fn aero() -> bool {
-    val("aero").unwrap_or(0) != 0
+    val("aero").unwrap_or(0) != 0 && !crate::remote()
 }
 
 pub fn opacity() -> u32 {

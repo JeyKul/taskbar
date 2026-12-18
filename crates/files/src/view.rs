@@ -2500,6 +2500,7 @@ pub fn open_window(path: PathBuf) {
         w.layout();
         w.navigate(path, true);
         ShowWindow(h, SW_SHOWNORMAL);
+        windows_sys::Win32::Graphics::Gdi::UpdateWindow(h); // paint now, not when the queue idles
         SetForegroundWindow(h);
         SetFocus(list);
     }
