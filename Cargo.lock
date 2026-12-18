@@ -41,6 +41,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tb-compositor"
+version = "0.1.0"
+dependencies = [
+ "tb-common",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
 name = "tb-desktop"
 version = "0.1.0"
 dependencies = [

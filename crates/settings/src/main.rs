@@ -102,10 +102,9 @@ fn solid_aero() -> bool {
 unsafe fn retheme(h: HWND, search: HWND) {
     let t = reload_theme();
     common::look::title_bar(h, t.dark);
-    // Shader backdrop (prototype) instead of DWM glass when asked for and available.
+    // Shader backdrop (tb-compositor) instead of DWM glass when asked for and available.
     let shader = common::look::shader();
-    let scale = GetDpiForWindow(h).max(96) as f32 / 96.0;
-    let shaded = t.aero && !shader.is_empty() && backdrop::start(h, &shader, t.dark, scale);
+    let shaded = t.aero && !shader.is_empty() && backdrop::start(h, &shader, t.dark);
     if !shaded {
         backdrop::stop();
     }
@@ -665,24 +664,14 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_ERASEBKGND => 1,
         backdrop::WM_BACKDROP_DUMP => {
-            backdrop::with(|b| b.dump());
+            backdrop::dump();
             0
         }
-        backdrop::WM_BACKDROP_FRAME => {
-            backdrop::with(|b| b.on_frame());
-            0
-        }
-        0x0003 /* WM_MOVE */ => {
-            if backdrop::active() {
-                PostMessageW(h, backdrop::WM_BACKDROP_MOVED, 0, 0);
-            }
-            0
-        }
-        backdrop::WM_BACKDROP_MOVED => {
-            backdrop::with(|b| {
-                b.follow_monitor()?;
-                b.render()
-            });
+        // tb-compositor ended: DWM glass again (a look change tries the backdrop again).
+        backdrop::WM_BACKDROP_LOST => {
+            backdrop::stop();
+            common::look::glass(h, th().aero, th().dark);
+            InvalidateRect(h, null(), 0);
             0
         }
         WM_PAINT => {
@@ -727,7 +716,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 a.paint(mem, cw, ch);
             }
             let shaded = solid_aero() && !bits.is_null() && backdrop::active();
-            if !(shaded && backdrop::with(|b| b.present_content(bits as *const u32, w as u32, hh as u32)).is_some()) {
+            if !(shaded && backdrop::present_content(bits as *const u32, w as u32, hh as u32)) {
                 if shaded {
                     common::look::glass(h, true, th().dark); // backdrop failed: DWM glass again
                 }
@@ -838,10 +827,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         // "Keep glass": DWM turns the system backdrop off for inactive frames; keep ours active.
         0x0086 /* WM_NCACTIVATE */ if solid_aero() && !common::look::inactive_solid() => DefWindowProcW(h, 0x0086, 1, lp),
         WM_ACTIVATE => {
-            backdrop::with(|b| {
-                b.focus = if wp & 0xFFFF != 0 { 1.0 } else { 0.0 };
-                Ok(())
-            });
             if th().aero {
                 SetTimer(h, TIMER_FADE, 16, None);
             }
