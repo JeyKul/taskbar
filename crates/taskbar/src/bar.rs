@@ -1541,6 +1541,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 return 0; // 0 = AppBar messages (later), 3 = icon rect query (later)
             }
             let data = std::slice::from_raw_parts(cd.lp_data, cd.cb_data as usize);
+            tray::set_bar(h);
             let ok = with(|s| tray::handle(&mut s.tray, data)).unwrap_or(false);
             InvalidateRect(h, null(), 0);
             return ok as LRESULT;
@@ -1548,6 +1549,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_TIMER if wp == TIMER_TIP => {
             KillTimer(h, TIMER_TIP);
             show_tip(h);
+            return 0;
+        }
+        tray::WM_TRAY_PRUNE => {
+            with(|s| tray::prune(&mut s.tray, wp as u32));
+            InvalidateRect(h, null(), 0);
             return 0;
         }
         volume::WM_VOLCHANGED => {

@@ -101,6 +101,62 @@ fn tray_px() -> i32 {
     }
 }
 
+/// Posted to the bar when a tray owner's process exits (wParam = pid).
+pub const WM_TRAY_PRUNE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 42;
+
+static BAR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Owner processes being waited on: pid -> (process handle, wait handle), as isize.
+static WATCHED: std::sync::Mutex<Vec<(u32, isize, isize)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_bar(h: HWND) {
+    BAR.store(h as isize, std::sync::atomic::Ordering::Relaxed);
+}
+
+unsafe extern "system" fn owner_exited(ctx: *mut core::ffi::c_void, _timeout: u8) {
+    let bar = BAR.load(std::sync::atomic::Ordering::Relaxed) as HWND;
+    if !bar.is_null() {
+        PostMessageW(bar, WM_TRAY_PRUNE, ctx as usize, 0);
+    }
+}
+
+/// Wait (no polling) for the owner's process to end, so its icons go away even when
+/// it never sent NIM_DELETE (crash, kill).
+fn watch_owner(hwnd: HWND) {
+    use windows_sys::Win32::System::Threading::{RegisterWaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE, WT_EXECUTEONLYONCE};
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    let Ok(mut w) = WATCHED.lock() else { return };
+    if pid == 0 || w.iter().any(|e| e.0 == pid) {
+        return;
+    }
+    unsafe {
+        let p = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if p.is_null() {
+            return;
+        }
+        let mut wait = null_mut();
+        if RegisterWaitForSingleObject(&mut wait, p, Some(owner_exited), pid as usize as _, INFINITE, WT_EXECUTEONLYONCE) == 0 {
+            CloseHandle(p);
+            return;
+        }
+        w.push((pid, p as isize, wait as isize));
+    }
+}
+
+/// An owner process ended: stop waiting on it and drop every icon whose window is gone.
+pub fn prune(list: &mut Vec<TrayIcon>, pid: u32) {
+    if let Ok(mut w) = WATCHED.lock() {
+        if let Some(i) = w.iter().position(|e| e.0 == pid) {
+            let (_, p, wait) = w.remove(i);
+            unsafe {
+                windows_sys::Win32::System::Threading::UnregisterWait(wait as _);
+                CloseHandle(p as _);
+            }
+        }
+    }
+    list.retain(|t| t.alive());
+}
+
 fn apply(t: &mut TrayIcon, nid: &Nid, flags: u32) {
     if flags & NIF_MESSAGE != 0 {
         t.callback = nid.u32(O_CALLBACK).unwrap_or(0);
@@ -139,10 +195,15 @@ pub fn handle(list: &mut Vec<TrayIcon>, data: &[u8]) -> bool {
         return false;
     };
     let guid = if flags & NIF_GUID != 0 { nid.guid() } else { None };
-    let pos = list.iter().position(|t| match guid {
-        Some(g) => t.guid == Some(g),
-        None => t.hwnd == hwnd && t.id == id,
-    });
+    // Icons whose owner window is gone are ghosts: drop them before matching.
+    if !cfg!(test) {
+        list.retain(|t| t.alive()); // tests use made-up window handles
+    }
+    // Same icon by GUID, else by (window, id) when one side has no GUID: apps that mix
+    // both forms must not end up with two icons.
+    let pos = guid
+        .and_then(|g| list.iter().position(|t| t.guid == Some(g)))
+        .or_else(|| list.iter().position(|t| t.hwnd == hwnd && t.id == id && (guid.is_none() || t.guid.is_none())));
     match (msg, pos) {
         (NIM_ADD, None) => {
             let key = match guid {
@@ -152,6 +213,15 @@ pub fn handle(list: &mut Vec<TrayIcon>, data: &[u8]) -> bool {
             let mut t = TrayIcon { hwnd, id, guid, callback: 0, icon: null_mut(), tip: String::new(), hidden: false, version: 0, key };
             apply(&mut t, &nid, flags);
             list.push(t);
+            watch_owner(hwnd as i32 as isize as HWND);
+            true
+        }
+        // Re-added (often after TaskbarCreated): update the existing one, never a second.
+        (NIM_ADD, Some(i)) => {
+            if guid.is_some() {
+                list[i].guid = guid;
+            }
+            apply(&mut list[i], &nid, flags);
             true
         }
         (NIM_MODIFY, Some(i)) => {
@@ -264,7 +334,8 @@ mod tests {
     fn add_modify_delete() {
         let mut l = Vec::new();
         assert!(handle(&mut l, &frame(NIM_ADD, 10, 1, NIF_MESSAGE | NIF_TIP)));
-        assert!(!handle(&mut l, &frame(NIM_ADD, 10, 1, 0)));
+        assert!(handle(&mut l, &frame(NIM_ADD, 10, 1, 0))); // re-add = modify
+    assert_eq!(l.len(), 1);
         assert_eq!(l[0].tip, "hi");
         assert_eq!(l[0].callback, 0x8001);
         assert!(handle(&mut l, &frame(NIM_MODIFY, 10, 1, NIF_STATE)));

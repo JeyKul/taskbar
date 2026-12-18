@@ -199,3 +199,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 | 2026-12-16 | (this) | Colors > Card opacity, drag 0..100 in dark and light | live update, 100 = solid cards, 0 = clear |
 | 2026-12-16 | (this) | Colors: App theme Light/Dark/Windows, Aero on/off, Card opacity, Glass tint, When not focused | Settings, Files and the copy window switch live; unfocused window fades to solid (or stays glass); context menus follow dark/light |
 | 2026-12-18 | (this) | Plug in / pull a USB stick or disconnect a mapped network drive with Files open on it; open a new window while a drive spins up | drive appears/disappears in the sidebar without restart, window on it moves to Computer, new window opens at once |
+| 2026-12-18 | (this) | Kill an app with a tray icon in Task Manager; restart an app that re-adds its icon | icon disappears within a second, no hover needed; no duplicate icon |
