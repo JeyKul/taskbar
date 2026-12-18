@@ -17,6 +17,21 @@ pub fn val(k: &str) -> Option<u32> {
     s.lines().find_map(|l| l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().parse::<u32>().ok())
 }
 
+/// A text value (`key=text`), trimmed; empty when missing.
+pub fn text(k: &str) -> String {
+    let s = std::fs::read_to_string(path()).unwrap_or_default();
+    s.lines().find_map(|l| Some(l.trim().strip_prefix(k)?.strip_prefix('=')?.trim().to_string())).unwrap_or_default()
+}
+
+/// Shader backdrop (prototype): "" = off (DWM glass), "aero" / "liquid" built in, or the
+/// name of `<data>\shaders\<name>.hlsl`. Only with Aero on, never in remote sessions.
+pub fn shader() -> String {
+    if !aero() {
+        return String::new();
+    }
+    text("shader")
+}
+
 pub fn mode() -> u32 {
     val("theme").unwrap_or(0).min(2)
 }

@@ -89,6 +89,7 @@ name = "tb-settings"
 version = "0.1.0"
 dependencies = [
  "tb-common",
+ "windows",
  "windows-sys",
 ]
 
