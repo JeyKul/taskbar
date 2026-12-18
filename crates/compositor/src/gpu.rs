@@ -148,11 +148,14 @@ float4 main(V i) : SV_Target {
     float2 e = float2(1, 0);
     float2 nrm = normalize(float2(rrect(p + e.xy, half, rl) - rrect(p - e.xy, half, rl),
                                   rrect(p + e.yx, half, rl) - rrect(p - e.yx, half, rl)) + 1e-6);
-    float x = saturate(-sl / rim) * 0.12;               // 0 at the edge .. 0.12 at the rim's end
-    float f = saturate(1 - b * pow(c * 2.718281828, -d * x - a));
+    float u = saturate(-sl / rim);                      // 0 at the edge .. 1 at the rim's end
+    float lens = 1 - b * pow(c * 2.718281828, -d * u * 0.12 - a);
+    float lens1 = 1 - b * pow(c * 2.718281828, -d * 0.12 - a);
+    // Bend falls to exactly 0 (with zero slope) at the rim's end: no creases further in.
+    float f = 1 - (lens1 - lens) / (lens1 - (1 - b * pow(c * 2.718281828, -a))) * (1 - u * u * (3 - 2 * u)) * 0.36;
     float2 sp = p - nrm * (1 - f) * rim * Fx.x * 4;      // pull samples inward near the edge
     float3 col = Blur.Sample(Lin, (sp + half) / Size.xy).rgb;
-    float t0 = saturate(1 + sd / (rim * 0.6));          // 1 at the edge, 0 inside
+    float t0 = saturate(1 + sl / (rim * 0.6));          // 1 at the edge, 0 inside
     float S = t0 * t0 * (3 - 2 * t0);
     float G = sin(atan2(p.y, p.x) - 0.5);
     col *= 1 + (G + 0.3) * Fx.z * S * lerp(0.6, 1.0, Misc.y);
