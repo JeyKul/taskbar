@@ -175,9 +175,33 @@ impl Page for Colors {
                     ),
                 ));
             }
+            if cur == "aero" {
+                let mut k = common::look::aero_knobs();
+                if let Some((id, v)) = DRAG.with(|d| d.get()).filter(|d| d.0 >= 21) {
+                    k[(id - 21) as usize] = v;
+                }
+                let rows = [
+                    (
+                        21,
+                        '\u{E790}',
+                        "Frost",
+                        "How solid the glass looks (less see-through)",
+                    ),
+                    (22, '\u{E727}', "Blur", "How soft the background looks"),
+                ];
+                for (n, (id, icon, t, sub)) in rows.into_iter().enumerate() {
+                    r.push(card(
+                        id,
+                        icon,
+                        t,
+                        sub,
+                        Ctl::Slider(k[n] as f32 / 100.0, format!("{}%", k[n])),
+                    ));
+                }
+            }
             if cur == "liquid" {
                 let mut k = common::look::liquid();
-                if let Some((id, v)) = DRAG.with(|d| d.get()) {
+                if let Some((id, v)) = DRAG.with(|d| d.get()).filter(|d| d.0 <= 18) {
                     k[(id - 15) as usize] = v;
                 }
                 let rows = [
@@ -290,6 +314,16 @@ impl Page for Colors {
                 common::look::set("backdrop_src", if i == 1 { "wallpaper" } else { "windows" });
                 common::look::notify();
                 crate::retheme_later();
+                return Go::Refresh;
+            }
+            (21..=22, Act::Slide(v, done)) => {
+                let val = (v * 100.0).round().clamp(0.0, 100.0) as u32;
+                DRAG.with(|d| d.set((!done).then_some((id, val))));
+                if done {
+                    common::look::set(["aero_frost", "aero_blur"][(id - 21) as usize], val);
+                    common::look::notify();
+                    crate::retheme_later();
+                }
                 return Go::Refresh;
             }
             (15..=18, Act::Slide(v, done)) => {

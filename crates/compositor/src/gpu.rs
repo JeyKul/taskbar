@@ -137,6 +137,9 @@ float4 main(V i) : SV_Target {
     float afterBal = 0.43 * (1 - 0.5 * t);
     float blurBal = 1 - (1 - (0.49 - 0.3 * t)) * op;
     float3 c = blurBal * b + luma(b) * Tint.rgb * afterBal + Tint.rgb * colorBal;
+    // Frost knob (Fx.x): towards a solid, slightly accent-tinted theme colour.
+    float3 solid = lerp(Misc.z > 0.5 ? float3(0.13, 0.13, 0.14) : float3(0.93, 0.94, 0.95), Tint.rgb, 0.2);
+    c = lerp(c, solid, Fx.x * 0.85);
     // Reflection: desktop-anchored, parallax 13% of the window's offset from centre.
     float2 px = Screen.xy + i.uv * Size.xy;
     float2 centre = Desk.xy + Screen.zw * 0.5;

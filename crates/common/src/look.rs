@@ -53,6 +53,12 @@ pub fn liquid() -> [u32; 4] {
     ]
 }
 
+/// Aero glass knobs 0..=100: frost (how solid the glass is), blur.
+pub fn aero_knobs() -> [u32; 2] {
+    let n = |k: &str, d: u32| text(k).parse::<u32>().unwrap_or(d).min(100);
+    [n("aero_frost", 0), n("aero_blur", 8)]
+}
+
 /// Shader backdrops from the wallpaper (shows in screenshots) instead of the live screen.
 /// look.ini text; a byte-order mark (editors add one) would hide the first key.
 fn read() -> String {

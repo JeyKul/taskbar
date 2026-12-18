@@ -677,6 +677,9 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     let fx = if shader == "liquid" {
         let k = common::look::liquid().map(|v| v as f32 / 100.0);
         [k[0], k[1], k[2], k[3].max(0.02)] // blur 0 = nearly sharp, not "shader default"
+    } else if shader == "aero" {
+        let k = common::look::aero_knobs().map(|v| v as f32 / 100.0);
+        [k[0], 0.0, 0.0, k[1].max(0.02)]
     } else {
         [0.0; 4]
     };
