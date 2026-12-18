@@ -214,3 +214,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 2. `shader=liquid`: glass looks like a lens, the edges magnify the background.
 3. Several Files windows at once: each gets its own backdrop. Report tb-compositor RAM (`tools/mem.ps1`).
 4. End tb-compositor in Task Manager: every window falls back to normal glass, nothing crashes.
+5. Settings > Personalization > Colors, Aero glass on: "Glass style" lists Windows acrylic, Aero (Windows 7), Liquid glass and any .hlsl in `%LOCALAPPDATA%\Taskbar\shaders`. Switching changes Settings, Files and the copy window at once. Liquid: corners look like the rest of the edge.

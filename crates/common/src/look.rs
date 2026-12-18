@@ -104,7 +104,25 @@ pub fn inactive_solid() -> bool {
 }
 
 /// Set one key, keeping the others.
-pub fn set(key: &str, v: u32) {
+/// Glass styles: "" (Windows acrylic), the built-in shaders, then `<data>\shaders\*.hlsl`.
+pub fn shaders() -> Vec<String> {
+    let mut v = vec![String::new(), "aero".to_string(), "liquid".to_string()];
+    if let Ok(d) = std::fs::read_dir(crate::data_dir().join("shaders")) {
+        let mut own: Vec<String> = d
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                (p.extension()? == "hlsl").then(|| p.file_stem()?.to_str().map(String::from))?
+            })
+            .filter(|n| crate::backdrop::valid_shader(n) && !v.contains(n))
+            .collect();
+        own.sort();
+        v.extend(own);
+    }
+    v
+}
+
+pub fn set(key: &str, v: impl std::fmt::Display) {
     let s = std::fs::read_to_string(path()).unwrap_or_default();
     let mut out: Vec<String> = s
         .lines()

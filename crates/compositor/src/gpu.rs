@@ -123,26 +123,37 @@ float4 main(V i) : SV_Target {
 }
 "#;
 
-/// Liquid glass after OverShifted/LiquidGlass (MIT): a superellipse pane (n = 3); near its
-/// rim the background is sampled closer to the centre along f(dist) = 1 - b * (c e)^(-d dist - a),
-/// a magnifying lens edge; noise; edge light that varies with the angle.
+/// Liquid glass after OverShifted/LiquidGlass (MIT): its lens profile
+/// f(x) = 1 - b * (c e)^(-d x - a), but along the window's own rounded edge (radius 8 px,
+/// like Windows 11 corners) with a rim of fixed width, so corners stay part of the pane.
+/// Inside the rim the background is pulled inward (a magnifying edge); edge light varies
+/// with the angle; fine noise.
 const LIQUID: &str = r#"
 // blur: 10
+float rrect(float2 p, float2 half, float r) {
+    float2 q = abs(p) - (half - r);
+    return length(max(q, 0)) + min(max(q.x, q.y), 0) - r;
+}
 float4 main(V i) : SV_Target {
-    const float n = 3.0, a = 0.7, b = 2.3, c = 5.2, d = 6.9;
-    float2 p = (i.uv - 0.5) * 2;
-    float2 q = abs(p) + 1e-6;
-    float sd = (pow(q.x, n) + pow(q.y, n) - 1) / (n * sqrt(pow(q.x, 2 * n - 2) + pow(q.y, 2 * n - 2)) + 1e-5);
-    float dist = -sd;                                   // 0 at the rim, grows inward
-    float f = saturate(1 - b * pow(c * 2.718281828, -d * dist - a));
-    float2 uv = p * f * 0.5 + 0.5;
-    float3 col = Blur.Sample(Lin, uv).rgb;
-    float t0 = saturate(0.5 - dist);
+    const float a = 0.7, b = 2.3, c = 5.2, d = 6.9;
+    float s = max(Misc.w, 1);
+    float2 half = Size.xy * 0.5;
+    float2 p = i.uv * Size.xy - half;
+    float r = 8 * s, rim = 36 * s;
+    float sd = rrect(p, half, r);
+    float2 e = float2(0.5, 0);
+    float2 nrm = normalize(float2(rrect(p + e.xy, half, r) - rrect(p - e.xy, half, r),
+                                  rrect(p + e.yx, half, r) - rrect(p - e.yx, half, r)) + 1e-6);
+    float x = saturate(-sd / rim) * 0.12;               // 0 at the edge .. 0.12 at the rim's end
+    float f = saturate(1 - b * pow(c * 2.718281828, -d * x - a));
+    float2 sp = p - nrm * (1 - f) * rim * 1.6;           // pull samples inward near the edge
+    float3 col = Blur.Sample(Lin, (sp + half) / Size.xy).rgb;
+    float t0 = saturate(1 + sd / (rim * 0.6));          // 1 at the edge, 0 inside
     float S = t0 * t0 * (3 - 2 * t0);
     float G = sin(atan2(p.y, p.x) - 0.5);
-    col *= 1 + G * S * 0.25 * lerp(0.6, 1.0, Misc.y);
+    col *= 1 + (G * 0.25 + 0.08) * S * lerp(0.6, 1.0, Misc.y);
     float nz = frac(sin(dot(i.uv * Size.xy * 1e-3, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    col += nz * 0.06;
+    col += nz * 0.03;
     col = lerp(col, Misc.z > 0.5 ? float3(0.06, 0.06, 0.08) : float3(1, 1, 1), 0.06);
     return float4(saturate(col), 1);
 }

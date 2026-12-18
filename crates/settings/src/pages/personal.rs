@@ -128,6 +128,24 @@ impl Page for Colors {
                     (!solid) as usize,
                 ),
             ));
+            let list = common::look::shaders();
+            let cur = common::look::text("shader");
+            let names = list
+                .iter()
+                .map(|s| match s.as_str() {
+                    "" => "Windows acrylic".to_string(),
+                    "aero" => "Aero (Windows 7)".to_string(),
+                    "liquid" => "Liquid glass".to_string(),
+                    n => n.to_string(),
+                })
+                .collect();
+            r.push(card(
+                14,
+                '\u{E81E}',
+                "Glass style",
+                "Own styles: .hlsl files in %LOCALAPPDATA%\\Taskbar\\shaders",
+                Ctl::Choice(names, list.iter().position(|s| *s == cur).unwrap_or(0)),
+            ));
         }
         r.push(head("Related"));
         r.push(card(
@@ -192,6 +210,13 @@ impl Page for Colors {
             }
             (12, Act::Slide(v, done)) => {
                 crate::ui::set_tint((v * 100.0).round() as u32, done);
+                return Go::Refresh;
+            }
+            (14, Act::Choose(i)) => {
+                let s = common::look::shaders().get(i).cloned().unwrap_or_default();
+                common::look::set("shader", s);
+                common::look::notify();
+                crate::retheme_later();
                 return Go::Refresh;
             }
             (13, Act::Choose(i)) => {
