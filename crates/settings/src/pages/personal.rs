@@ -156,7 +156,7 @@ impl Page for Colors {
                     19,
                     '\u{E7F4}',
                     "Glass mode",
-                    "Normal shows the windows behind (hidden from screenshots); Performance shows only the wallpaper",
+                    "Normal shows the windows behind; Performance shows only the wallpaper",
                     Ctl::Choice(
                         vec!["Normal".into(), "Performance".into()],
                         common::look::wallpaper_backdrop() as usize,
@@ -287,7 +287,7 @@ impl Page for Colors {
                 return Go::Refresh;
             }
             (19, Act::Choose(i)) => {
-                common::look::set("backdrop_src", if i == 1 { "wallpaper" } else { "screen" });
+                common::look::set("backdrop_src", if i == 1 { "wallpaper" } else { "windows" });
                 common::look::notify();
                 crate::retheme_later();
                 return Go::Refresh;

@@ -31,6 +31,13 @@ const TIMER_IDLE: usize = 1;
 const IDLE_MS: u32 = 30_000;
 /// Picks up the GPU's change checks (they take well under a frame).
 const TIMER_PROBE: usize = 2;
+/// A captured window has a new frame (wParam = that window).
+const WM_WINFRAME: u32 = WM_APP + 22;
+/// Some other window moved, showed, hid or came to the front.
+const WM_OTHER: u32 = WM_APP + 23;
+/// Drops window captures no glass window needs any more (a while later: drags come back).
+const TIMER_PRUNE: usize = 3;
+static OTHER_POSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct Client {
     t: gpu::Target,
@@ -39,6 +46,8 @@ struct Client {
     map: HANDLE,
     view: MEMORY_MAPPED_VIEW_ADDRESS,
     mon: HMONITOR,
+    /// What was below it at the last draw: (window, frame).
+    sig: Vec<(isize, [i32; 4])>,
 }
 
 impl Drop for Client {
@@ -63,6 +72,8 @@ struct State {
     pending: Vec<(usize, windows::Win32::Graphics::Direct3D11::ID3D11Query)>,
     /// look.ini compositor_gpu the device was made for.
     pref: String,
+    /// Normal mode: hooks telling us about every window's moves.
+    ghooks: Vec<HWINEVENTHOOK>,
 }
 
 static mut STATE: Option<State> = None;
@@ -129,6 +140,7 @@ fn main() {
             hooks: Vec::new(),
             pending: Vec::new(),
             pref: String::new(),
+            ghooks: Vec::new(),
         });
         SetTimer(h, TIMER_IDLE, IDLE_MS, None);
         let mut m: MSG = zeroed();
@@ -212,6 +224,49 @@ unsafe extern "system" fn on_move(
     }
 }
 
+/// Any top-level window changed place, visibility or order (Normal mode): look again, once.
+unsafe extern "system" fn on_other(
+    _: HWINEVENTHOOK,
+    _ev: u32,
+    h: HWND,
+    obj: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    use std::sync::atomic::Ordering;
+    if obj != 0 /* OBJID_WINDOW */ || child != 0 || h.is_null() || GetAncestor(h, GA_ROOT) != h {
+        return;
+    }
+    if !OTHER_POSTED.swap(true, Ordering::AcqRel) {
+        PostMessageW(st().h, WM_OTHER, 0, 0);
+    }
+}
+
+/// Global hooks on while any window is in Normal mode.
+fn hook_all(on: bool) {
+    let s = st();
+    if on && s.ghooks.is_empty() {
+        // Foreground, minimize start/end, destroy/show/hide, location, cloak/uncloak.
+        for (a, b) in [
+            (0x3, 0x3),
+            (0x16, 0x17),
+            (0x8001, 0x8003),
+            (0x800B, 0x800B),
+            (0x8017, 0x8018),
+        ] {
+            let k = unsafe { SetWinEventHook(a, b, null_mut(), Some(on_other), 0, 0, 0) };
+            if !k.is_null() {
+                s.ghooks.push(k);
+            }
+        }
+    } else if !on {
+        for k in s.ghooks.drain(..) {
+            unsafe { UnhookWinEvent(k) };
+        }
+    }
+}
+
 fn hook_pid(pid: u32) {
     let s = st();
     if s.hooks.iter().any(|&(p, _)| p == pid) {
@@ -236,7 +291,12 @@ fn tidy() {
         }
         keep
     });
-    let mons: Vec<(HMONITOR, bool)> = s.clients.iter().map(|c| (c.mon, c.t.wall)).collect();
+    let mons: Vec<(HMONITOR, bool)> = s
+        .clients
+        .iter()
+        .map(|c| (c.mon, c.t.wall || c.t.wins))
+        .collect();
+    hook_all(s.clients.iter().any(|c| c.t.wins));
     if let Some(g) = s.gpu.as_mut() {
         g.prune_captures(&mons);
     }
@@ -252,7 +312,7 @@ fn follow(i: usize) {
     let Some(g) = s.gpu.as_mut() else { return };
     if m != s.clients[i].mon {
         s.clients[i].mon = m;
-        let wall = s.clients[i].t.wall;
+        let wall = s.clients[i].t.wall || s.clients[i].t.wins;
         log_err("capture", g.ensure_capture(m, wall, s.h as usize, WM_FRAME));
         tidy();
     }
@@ -269,15 +329,21 @@ fn wrect(r: &RECT) -> windows::Win32::Foundation::RECT {
     }
 }
 
-/// A glass window below another one, in screen px (see `gpu::Under`).
-struct Below {
-    j: usize,
-    frame: RECT,
-    client: RECT,
-    vis: Vec<RECT>,
-    caption: [f32; 3],
+/// What lies below a glass window (see `gpu::Kind`), in screen px.
+enum What {
+    Glass {
+        j: usize,
+        client: RECT,
+        caption: [f32; 3],
+    },
+    Win(isize),
 }
 
+struct Below {
+    what: What,
+    frame: RECT,
+    vis: Vec<RECT>,
+}
 fn frame_rect(h: HWND) -> RECT {
     let mut r: RECT = unsafe { zeroed() };
     let ok = unsafe {
@@ -364,10 +430,25 @@ fn caption(h: HWND, dark: bool) -> [f32; 3] {
     }
 }
 
-/// Glass windows below client `i` (top first) and what of them ordinary windows between
-/// leave visible. Capture cannot see them, so the backdrop paints them back in.
+/// Ordinary windows Normal mode paints in (not the desktop: the wallpaper is under all,
+/// not see-through overlays).
+fn paintable(h: HWND) -> bool {
+    let mut cls = [0u16; 16];
+    let n = unsafe { GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32) } as usize;
+    let name = String::from_utf16_lossy(&cls[..n]);
+    let ex = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
+    name != "Progman" && name != "WorkerW" && ex & WS_EX_TRANSPARENT == 0
+}
+
+/// What is below client `i` (top first). Glass windows: capture cannot see them, they are
+/// painted back in. Normal mode: the ordinary windows too, each from its own capture, down
+/// to where they cover the glass window completely.
 fn below(i: usize) -> Vec<Below> {
     let s = st();
+    if s.clients[i].t.wall {
+        return Vec::new();
+    }
+    let wins = s.clients[i].t.wins;
     let w = s.clients[i].t.hwnd.0;
     let wr = frame_rect(w);
     let mut between: Vec<RECT> = Vec::new();
@@ -399,15 +480,38 @@ fn below(i: usize) -> Vec<Below> {
                         bottom: p.y + cr.bottom,
                     };
                     out.push(Below {
-                        j,
+                        what: What::Glass {
+                            j,
+                            client,
+                            caption: caption(h, s.clients[j].t.dark),
+                        },
                         frame: r,
-                        client,
                         vis: subtract(&r, &between),
-                        caption: caption(h, s.clients[j].t.dark),
                     });
                 }
                 Some(_) => {}
-                None => between.push(r),
+                None if !wins => between.push(r),
+                None if paintable(h) => {
+                    let clip = RECT {
+                        left: r.left.max(wr.left),
+                        top: r.top.max(wr.top),
+                        right: r.right.min(wr.right),
+                        bottom: r.bottom.min(wr.bottom),
+                    };
+                    let vis = subtract(&clip, &between);
+                    if !vis.is_empty() {
+                        out.push(Below {
+                            what: What::Win(h as isize),
+                            frame: r,
+                            vis,
+                        });
+                    }
+                    between.push(r);
+                    if subtract(&wr, &between).is_empty() {
+                        break; // nothing further down shows
+                    }
+                }
+                None => {}
             }
         }
         h = next;
@@ -415,6 +519,53 @@ fn below(i: usize) -> Vec<Below> {
     out
 }
 
+fn sig(bl: &[Below]) -> Vec<(isize, [i32; 4])> {
+    bl.iter()
+        .map(|b| {
+            let h = match b.what {
+                What::Glass { j, .. } => st().clients[j].t.hwnd.0 as isize,
+                What::Win(h) => h,
+            };
+            (
+                h,
+                [b.frame.left, b.frame.top, b.frame.right, b.frame.bottom],
+            )
+        })
+        .collect()
+}
+
+/// Draw client `i` over what is below it (`path`: into a BMP instead, a test aid).
+fn draw_one(i: usize, path: Option<&std::path::Path>) {
+    let s = st();
+    let bl = below(i);
+    let Some(g) = s.gpu.as_mut() else { return };
+    for b in &bl {
+        if let What::Win(h) = b.what {
+            g.ensure_window(h, s.h as usize, WM_WINFRAME);
+        }
+    }
+    s.clients[i].sig = sig(&bl);
+    let under: Vec<gpu::Under> = bl
+        .iter()
+        .rev()
+        .map(|b| gpu::Under {
+            kind: match b.what {
+                What::Glass { j, client, caption } => gpu::Kind::Glass {
+                    t: &s.clients[j].t,
+                    client: wrect(&client),
+                    caption,
+                },
+                What::Win(h) => gpu::Kind::Win(h),
+            },
+            frame: wrect(&b.frame),
+            vis: b.vis.iter().map(wrect).collect(),
+        })
+        .collect();
+    match path {
+        Some(p) => log_err("dump", g.dump(&s.clients[i].t, &under, p)),
+        None => log_err("present", g.present(&s.clients[i].t, &under)), // the next frame tries again
+    };
+}
 /// Clients bottom to top (z-order).
 fn zorder() -> Vec<usize> {
     let s = st();
@@ -435,6 +586,7 @@ fn zorder() -> Vec<usize> {
 
 /// App window `wp` moved: follow its monitor, redraw it and the glass windows above.
 fn moved(wp: usize) {
+    unsafe { SetTimer(st().h, TIMER_PRUNE, 3000, None) };
     let find = |hw: usize| st().clients.iter().position(|c| c.t.hwnd.0 as usize == hw);
     if let Some(i) = find(wp) {
         follow(i);
@@ -469,27 +621,8 @@ fn changed_redraw(hits: &[usize]) {
 const MARGIN: i32 = 96;
 
 fn redraw(i: usize) {
-    let s = st();
-    let bl = if s.clients[i].t.wall {
-        Vec::new()
-    } else {
-        below(i)
-    };
-    let Some(g) = s.gpu.as_mut() else { return };
-    let under: Vec<gpu::Under> = bl
-        .iter()
-        .rev()
-        .map(|b| gpu::Under {
-            t: &s.clients[b.j].t,
-            frame: wrect(&b.frame),
-            client: wrect(&b.client),
-            vis: b.vis.iter().map(wrect).collect(),
-            caption: b.caption,
-        })
-        .collect();
-    log_err("present", g.present(&s.clients[i].t, &under)); // logged; the next frame tries again
+    draw_one(i, None);
 }
-
 /// Redraw `i` and every glass window above it (they show it), bottom to top.
 /// `moved`: i's backdrop changed too (else only its own pixels did).
 fn redraw_up(i: usize, moved: bool) {
@@ -556,6 +689,7 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
         return 0;
     };
     t.wall = common::look::wallpaper_backdrop();
+    t.wins = !t.wall && !common::look::screen_backdrop();
     // The surface handle goes to the app's process.
     let proc = OpenProcess(PROCESS_DUP_HANDLE, 0, pid);
     if proc.is_null() {
@@ -582,7 +716,7 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     let mon = MonitorFromWindow(WHWND(hwnd), MONITOR_DEFAULTTONEAREST);
     log_err(
         "capture",
-        g.ensure_capture(mon, t.wall, s.h as usize, WM_FRAME),
+        g.ensure_capture(mon, t.wall || t.wins, s.h as usize, WM_FRAME),
     );
     s.clients.push(Client {
         t,
@@ -591,8 +725,10 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
         map,
         view,
         mon,
+        sig: Vec::new(),
     });
     hook_pid(pid);
+    hook_all(s.clients.iter().any(|c| c.t.wins));
     common::log::write(format_args!(
         "attach {hwnd:?} pid {pid} {}x{} {shader}{}",
         a.w,
@@ -667,26 +803,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         proto::WM_DUMP => {
             if let Some(i) = find(wp) {
-                let bl = if s.clients[i].t.wall {
-                    Vec::new()
-                } else {
-                    below(i)
-                };
-                if let Some(g) = s.gpu.as_mut() {
-                    let under: Vec<gpu::Under> = bl
-                        .iter()
-                        .rev()
-                        .map(|b| gpu::Under {
-                            t: &s.clients[b.j].t,
-                            frame: wrect(&b.frame),
-                            client: wrect(&b.client),
-                            vis: b.vis.iter().map(wrect).collect(),
-                            caption: b.caption,
-                        })
-                        .collect();
-                    let path = common::data_dir().join("logs").join("backdrop.bmp");
-                    log_err("dump", g.dump(&s.clients[i].t, &under, &path));
-                }
+                let path = common::data_dir().join("logs").join("backdrop.bmp");
+                draw_one(i, Some(&path));
             }
             0
         }
@@ -714,7 +832,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 .copied()
                 .filter(|&i| {
                     let c = &st().clients[i];
-                    c.mon == mon && c.t.has_content && !c.t.wall
+                    c.mon == mon && c.t.has_content && !c.t.wall && !c.t.wins
                 })
                 .collect();
             let near: Vec<RECT> = mine
@@ -757,14 +875,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             if let Some(g) = s.gpu.as_mut() {
                 g.drop_wallpapers();
                 for i in 0..s.clients.len() {
-                    if s.clients[i].t.wall {
+                    if s.clients[i].t.wall || s.clients[i].t.wins {
                         let (mon, h0) = (s.clients[i].mon, s.h as usize);
                         log_err("capture", g.ensure_capture(mon, true, h0, WM_FRAME));
                     }
                 }
             }
             for i in (0..s.clients.len()).rev() {
-                if s.clients[i].t.wall {
+                if s.clients[i].t.wall || s.clients[i].t.wins {
+                    s.clients[i].t.blur_ok.set(false);
                     redraw(i);
                 }
             }
@@ -789,6 +908,50 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 KillTimer(h, TIMER_PROBE);
             }
             changed_redraw(&hits);
+            0
+        }
+        WM_WINFRAME => {
+            let fresh = s
+                .gpu
+                .as_mut()
+                .and_then(|g| log_err("window frame", g.win_frame(wp as isize)))
+                .unwrap_or(false);
+            if fresh {
+                let hits: Vec<usize> = s
+                    .clients
+                    .iter()
+                    .filter(|c| c.sig.iter().any(|&(w, _)| w == wp as isize))
+                    .map(|c| c.t.hwnd.0 as usize)
+                    .collect();
+                changed_redraw(&hits);
+            }
+            0
+        }
+        WM_OTHER => {
+            OTHER_POSTED.store(false, std::sync::atomic::Ordering::Release);
+            let hits: Vec<usize> = (0..s.clients.len())
+                .filter(|&i| {
+                    let c = &st().clients[i];
+                    c.t.wins && c.t.has_content && sig(&below(i)) != c.sig
+                })
+                .map(|i| s.clients[i].t.hwnd.0 as usize)
+                .collect();
+            changed_redraw(&hits);
+            if !hits.is_empty() {
+                SetTimer(h, TIMER_PRUNE, 3000, None);
+            }
+            0
+        }
+        WM_TIMER if wp == TIMER_PRUNE => {
+            KillTimer(h, TIMER_PRUNE);
+            let keep: Vec<isize> = s
+                .clients
+                .iter()
+                .flat_map(|c| c.sig.iter().map(|&(w, _)| w))
+                .collect();
+            if let Some(g) = s.gpu.as_mut() {
+                g.prune_windows(&keep);
+            }
             0
         }
         WM_TIMER if wp == TIMER_IDLE => {

@@ -220,3 +220,4 @@ To test by the user: sliders (Sound) and dropdowns in light/dark/Aero; App theme
 8. Glass mode Normal vs Performance: drag a Files window around quickly in both; Performance should feel the same with lower CPU (Task Manager, tb-compositor). Normal shows windows behind; Performance only the wallpaper.
 9. Glass mode Normal: put Settings partly over a Files window. Settings' glass must show Files behind it (blurred), and a normal window (e.g. Notepad) between them must hide that part of Files.
 10. Glass mode Normal, nothing moving: tb-compositor 0% CPU and 0% GPU in Task Manager. Drag a glass window: light load. Glass GPU > Power saving: same on the integrated GPU (compositor.log says gpu: Intel...).
+11. Glass mode Normal: glass windows show in OBS, Snipping Tool and Print screen. A window behind (move it, type in it, play a video) shows live in the glass. Nothing moving: 0% CPU/GPU for tb-compositor.

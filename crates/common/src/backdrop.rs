@@ -282,11 +282,16 @@ pub fn start(h: HWND, shader: &str, dark: bool) -> bool {
         }
     };
     unsafe {
-        // Live mode: our window must not be in the picture it is drawn from (this also hides
-        // it from screenshots). Wallpaper mode captures nothing, so screenshots see it.
-        if !crate::look::wallpaper_backdrop() {
-            SetWindowDisplayAffinity(h, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
-        }
+        // Whole-screen mode: our window must not be in the picture it is drawn from (this also
+        // hides it from screenshots). The other modes never capture it, so screenshots see it.
+        SetWindowDisplayAffinity(
+            h,
+            if crate::look::screen_backdrop() {
+                0x11 /* WDA_EXCLUDEFROMCAPTURE */
+            } else {
+                0
+            },
+        );
         let mut pid = 0;
         GetWindowThreadProcessId(comp, &mut pid);
         let proc = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);

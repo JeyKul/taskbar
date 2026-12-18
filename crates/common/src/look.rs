@@ -64,6 +64,11 @@ pub fn wallpaper_backdrop() -> bool {
     text("backdrop_src") == "wallpaper"
 }
 
+/// `backdrop_src=screen`: the old whole-screen capture (glass windows then hide from capture).
+pub fn screen_backdrop() -> bool {
+    text("backdrop_src") == "screen"
+}
+
 pub fn shader() -> String {
     if !aero() {
         return String::new();

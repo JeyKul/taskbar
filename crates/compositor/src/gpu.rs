@@ -118,6 +118,11 @@ const CONTENT: &str = r#"
 float4 main(V i) : SV_Target { return Content.Sample(Lin, i.uv); }
 "#;
 
+/// A captured window, as it is (its alpha says nothing reliable).
+const OPAQUE: &str = r#"
+float4 main(V i) : SV_Target { return float4(Content.Sample(Lin, i.uv).rgb, 1); }
+"#;
+
 /// Windows 7 Aero, the way Win7 (and OpenGlass, reimplemented from its description)
 /// composes it: blur * blur balance + luminance * afterglow + colour * colour balance;
 /// inactive windows carry 40% of the colour and more blur. Plus the glass reflection:
@@ -234,15 +239,41 @@ impl Drop for Capture {
     }
 }
 
-/// A glass window below the one being drawn. Capture cannot see it (excluded), so it is
-/// painted back in from its last picture: frame in its caption colour, then the client.
-/// Screen px; `vis` = the parts no ordinary window between the two covers.
+/// One ordinary window captured on its own (Normal mode): what it shows, at 1/2 size.
+pub struct WinCap {
+    pub hwnd: isize,
+    /// None: Windows would not capture it (it is then left out).
+    src: Option<(Direct3D11CaptureFramePool, GraphicsCaptureSession)>,
+    pending: Arc<AtomicBool>,
+    tex: Option<Tex>,
+}
+
+impl Drop for WinCap {
+    fn drop(&mut self) {
+        if let Some((pool, session)) = &self.src {
+            let _ = session.Close();
+            let _ = pool.Close();
+        }
+    }
+}
+
+/// Something below the window being drawn, painted into its backdrop bottom to top.
+pub enum Kind<'a> {
+    /// A glass window (from its last picture: frame in its caption colour, then the client).
+    Glass {
+        t: &'a Target,
+        client: RECT,
+        caption: [f32; 3],
+    },
+    /// An ordinary window from its own capture (Normal mode).
+    Win(isize),
+}
+
+/// Screen px; `vis` = the parts the windows above it (up to the glass one) leave visible.
 pub struct Under<'a> {
-    pub t: &'a Target,
+    pub kind: Kind<'a>,
     pub frame: RECT,
-    pub client: RECT,
     pub vis: Vec<RECT>,
-    pub caption: [f32; 3],
 }
 
 /// Answer to "did this window's background really change?".
@@ -279,6 +310,8 @@ pub struct Target {
     pub has_content: bool,
     /// Backdrop from the wallpaper instead of the live screen.
     pub wall: bool,
+    /// Normal mode: wallpaper plus every window below, each captured on its own.
+    pub wins: bool,
 }
 
 impl Drop for Target {
@@ -299,6 +332,7 @@ pub struct Gpu {
     ps_blur: ID3D11PixelShader,
     ps_content: ID3D11PixelShader,
     ps_fill: ID3D11PixelShader,
+    ps_opaque: ID3D11PixelShader,
     ps_diff: ID3D11PixelShader,
     rs_scissor: ID3D11RasterizerState,
     /// Final passes by name, with their blur sigma (full-size px).
@@ -307,6 +341,7 @@ pub struct Gpu {
     samp: ID3D11SamplerState,
     blend: ID3D11BlendState,
     pub caps: Vec<Capture>,
+    pub wins: Vec<WinCap>,
     t0: std::time::Instant,
 }
 
@@ -453,6 +488,7 @@ impl Gpu {
                 ps_blur: Self::pixel(&dev, BLUR)?,
                 ps_content: Self::pixel(&dev, CONTENT)?,
                 ps_fill: Self::pixel(&dev, FILL)?,
+                ps_opaque: Self::pixel(&dev, OPAQUE)?,
                 ps_diff: Self::pixel(&dev, DIFF)?,
                 rs_scissor: {
                     let d = D3D11_RASTERIZER_DESC {
@@ -476,6 +512,7 @@ impl Gpu {
                 samp: samp.unwrap(),
                 blend: blend.unwrap(),
                 caps: Vec::new(),
+                wins: Vec::new(),
                 t0: std::time::Instant::now(),
             };
             g.final_shader("aero")?;
@@ -624,6 +661,7 @@ impl Gpu {
                 small: (self.tex(sw, sh, true)?, self.tex(sw, sh, true)?),
                 has_content: false,
                 wall: false,
+                wins: false,
             })
         }
     }
@@ -750,6 +788,149 @@ impl Gpu {
             });
         }
         Ok(())
+    }
+
+    /// Make sure window `h` is being captured; frames are announced to `notify` as
+    /// (msg, wParam = h). Windows that refuse are remembered and left out.
+    pub fn ensure_window(&mut self, h: isize, notify: usize, msg: u32) {
+        if self.wins.iter().any(|w| w.hwnd == h) {
+            return;
+        }
+        let pending = Arc::new(AtomicBool::new(false));
+        let p2 = pending.clone();
+        let make = || -> Result<(Direct3D11CaptureFramePool, GraphicsCaptureSession)> {
+            let interop =
+                windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(h as _))? };
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &self.wrt,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                1,
+                item.Size()?,
+            )?;
+            pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+                if !p2.swap(true, Ordering::AcqRel) {
+                    unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            notify as _,
+                            msg,
+                            h as usize,
+                            0,
+                        )
+                    };
+                }
+                Ok(())
+            }))?;
+            let session = pool.CreateCaptureSession(&item)?;
+            let _ = session.SetIsCursorCaptureEnabled(false);
+            let _ = session.SetIsBorderRequired(false);
+            session.StartCapture()?;
+            Ok((pool, session))
+        };
+        let src = match make() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                common::log::write(format_args!("capture window {h:#x}: {e}"));
+                None
+            }
+        };
+        self.wins.push(WinCap {
+            hwnd: h,
+            src,
+            pending,
+            tex: None,
+        });
+    }
+
+    /// Keep only the window captures in `keep`.
+    pub fn prune_windows(&mut self, keep: &[isize]) {
+        self.wins.retain(|w| keep.contains(&w.hwnd));
+    }
+
+    fn setup(&self) {
+        unsafe {
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.IASetInputLayout(None);
+            self.ctx.VSSetShader(&self.vs, None);
+            self.ctx.PSSetSamplers(0, Some(&[Some(self.samp.clone())]));
+            self.ctx
+                .PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
+        }
+    }
+
+    /// Take window `h`'s newest frame (at 1/2 size). False = nothing new.
+    pub fn win_frame(&mut self, h: isize) -> Result<bool> {
+        let Some(i) = self.wins.iter().position(|w| w.hwnd == h) else {
+            return Ok(false);
+        };
+        self.wins[i].pending.store(false, Ordering::Release);
+        let Some(pool) = self.wins[i].src.as_ref().map(|s| s.0.clone()) else {
+            return Ok(false);
+        };
+        let mut got: Option<windows::Graphics::Capture::Direct3D11CaptureFrame> = None;
+        while let Ok(f) = pool.TryGetNextFrame() {
+            if let Some(old) = got.replace(f) {
+                let _ = old.Close();
+            }
+        }
+        let Some(f) = got else {
+            return Ok(false);
+        };
+        unsafe {
+            let size = f.ContentSize()?;
+            let access: IDirect3DDxgiInterfaceAccess = f.Surface()?.cast()?;
+            let src: ID3D11Texture2D = access.GetInterface()?;
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            src.GetDesc(&mut d);
+            let (cw, ch) = (
+                (size.Width.max(1) as u32).min(d.Width),
+                (size.Height.max(1) as u32).min(d.Height),
+            );
+            let (hw, hh) = ((cw / 2).max(1), (ch / 2).max(1));
+            if self.wins[i].tex.as_ref().map(|t| (t.w, t.h)) != Some((hw, hh)) {
+                self.wins[i].tex = Some(self.tex(hw, hh, true)?);
+            }
+            // The frame's own view if it allows one, else through a copy.
+            let mut srv = None;
+            let tmp;
+            let view = if self
+                .dev
+                .CreateShaderResourceView(&src, None, Some(&mut srv))
+                .is_ok()
+            {
+                srv.unwrap()
+            } else {
+                tmp = self.tex(d.Width, d.Height, false)?;
+                self.ctx.CopyResource(&tmp.tex, &src);
+                tmp.srv.clone()
+            };
+            let c = Consts {
+                region: [0.0, 0.0, cw as f32, ch as f32],
+                size: [hw as f32, hh as f32, d.Width as f32, d.Height as f32],
+                ..Default::default()
+            };
+            self.setup();
+            let dst = self.wins[i].tex.as_ref().unwrap();
+            self.pass(
+                &self.ps_down,
+                dst.rtv.as_ref().unwrap(),
+                (hw as f32, hh as f32),
+                [Some(view), None, None],
+                &c,
+                false,
+            );
+            let _ = f.Close();
+            if size.Width as u32 != d.Width || size.Height as u32 != d.Height {
+                pool.Recreate(
+                    &self.wrt,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    1,
+                    size,
+                )?;
+            }
+        }
+        Ok(true)
     }
 
     /// Keep only the captures some window is on.
@@ -940,8 +1121,9 @@ impl Gpu {
             self.ctx
                 .PSSetShaderResources(0, Some(&[Some(a.srv.clone()), Some(b.srv.clone()), None]));
             self.ctx.Begin(&q);
-            for chunk in sc.chunks(16) {
-                self.ctx.RSSetScissorRects(Some(chunk));
+            // One rect per draw: D3D11 clips to scissor 0 only (one viewport).
+            for r in sc.iter() {
+                self.ctx.RSSetScissorRects(Some(std::slice::from_ref(r)));
                 self.ctx.Draw(3, 0);
             }
             self.ctx.End(&q);
@@ -1090,8 +1272,42 @@ impl Gpu {
                 if sc.is_empty() {
                     continue;
                 }
-                for (area, fill) in [(&u.frame, true), (&u.client, false)] {
-                    if !fill && !u.t.has_last.get() {
+                let (gt, client, caption) = match &u.kind {
+                    Kind::Glass { t, client, caption } => (Some(*t), *client, *caption),
+                    Kind::Win(h) => {
+                        // Its own capture over its frame.
+                        let Some(tex) = self
+                            .wins
+                            .iter()
+                            .find(|w| w.hwnd == *h)
+                            .and_then(|w| w.tex.as_ref())
+                        else {
+                            continue;
+                        };
+                        let (l, t2, rr, b) = map(&u.frame);
+                        let v = D3D11_VIEWPORT {
+                            TopLeftX: l,
+                            TopLeftY: t2,
+                            Width: (rr - l).max(1.0),
+                            Height: (b - t2).max(1.0),
+                            MinDepth: 0.0,
+                            MaxDepth: 1.0,
+                        };
+                        self.ctx.RSSetViewports(Some(&[v]));
+                        self.ctx.PSSetShader(&self.ps_opaque, None);
+                        self.ctx
+                            .PSSetShaderResources(0, Some(&[None, None, Some(tex.srv.clone())]));
+                        // One rect per draw: D3D11 clips to scissor 0 only (one viewport).
+                        for r in sc.iter() {
+                            self.ctx.RSSetScissorRects(Some(std::slice::from_ref(r)));
+                            self.ctx.Draw(3, 0);
+                        }
+                        continue;
+                    }
+                };
+                let gt = gt.unwrap();
+                for (area, fill) in [(&u.frame, true), (&client, false)] {
+                    if !fill && !gt.has_last.get() {
                         continue;
                     }
                     let (l, t2, rr, b) = map(area);
@@ -1104,7 +1320,7 @@ impl Gpu {
                         MaxDepth: 1.0,
                     };
                     let mut cc = *c;
-                    cc.tint = [u.caption[0], u.caption[1], u.caption[2], 1.0];
+                    cc.tint = [caption[0], caption[1], caption[2], 1.0];
                     self.ctx
                         .UpdateSubresource(&self.cb, 0, None, &cc as *const Consts as _, 0, 0);
                     self.ctx.RSSetViewports(Some(&[v]));
@@ -1115,11 +1331,12 @@ impl Gpu {
                         self.ctx.PSSetShader(&self.ps_content, None);
                         self.ctx.PSSetShaderResources(
                             0,
-                            Some(&[None, None, Some(u.t.last.srv.clone())]),
+                            Some(&[None, None, Some(gt.last.srv.clone())]),
                         );
                     }
-                    for chunk in sc.chunks(16) {
-                        self.ctx.RSSetScissorRects(Some(chunk));
+                    // One rect per draw: D3D11 clips to scissor 0 only (one viewport).
+                    for r in sc.iter() {
+                        self.ctx.RSSetScissorRects(Some(std::slice::from_ref(r)));
                         self.ctx.Draw(3, 0);
                     }
                 }
@@ -1187,31 +1404,25 @@ impl Gpu {
     /// Backdrop + the app's pixels into `rtv` (t.w x t.h). False = no frame of its monitor yet.
     fn draw(&mut self, t: &Target, rtv: &ID3D11RenderTargetView, under: &[Under]) -> Result<bool> {
         let m = unsafe { MonitorFromWindow(t.hwnd, MONITOR_DEFAULTTONEAREST) };
+        // Normal mode starts from the wallpaper picture, windows painted over it.
+        let pic = t.wall || t.wins;
         if !self
             .caps
             .iter()
-            .any(|c| c.mon == m && c.wall == t.wall && c.tex.is_some())
+            .any(|c| c.mon == m && c.wall == pic && c.tex.is_some())
         {
             return Ok(false);
         }
         let (ps, sigma) = self.final_shader(&t.shader)?;
         let sigma = if t.fx[3] > 0.0 { t.fx[3] * 40.0 } else { sigma } / t.down as f32;
-        unsafe {
-            self.ctx
-                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.ctx.IASetInputLayout(None);
-            self.ctx.VSSetShader(&self.vs, None);
-            self.ctx.PSSetSamplers(0, Some(&[Some(self.samp.clone())]));
-            self.ctx
-                .PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
-        }
+        self.setup();
         if t.wall {
             self.wall_blur(t, m, sigma)?;
         }
         let cap = self
             .caps
             .iter()
-            .find(|c| c.mon == m && c.wall == t.wall)
+            .find(|c| c.mon == m && c.wall == pic)
             .unwrap();
         let ct = cap.tex.as_ref().unwrap();
         let (a, b) = &t.small;
