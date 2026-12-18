@@ -15,6 +15,11 @@ const DESKTOP: &str = r"Control Panel\Desktop";
 
 pub struct Colors;
 
+thread_local! {
+    /// Liquid knob being dragged (card id, value 0..=100): saved on release.
+    static DRAG: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
 fn light(name: &str) -> bool {
     reg::dw(HKCU, PERSONALIZE, name).unwrap_or(1) != 0
 }
@@ -146,6 +151,37 @@ impl Page for Colors {
                 "Own styles: .hlsl files in %LOCALAPPDATA%\\Taskbar\\shaders",
                 Ctl::Choice(names, list.iter().position(|s| *s == cur).unwrap_or(0)),
             ));
+            if cur == "liquid" {
+                let mut k = common::look::liquid();
+                if let Some((id, v)) = DRAG.with(|d| d.get()) {
+                    k[(id - 15) as usize] = v;
+                }
+                let rows = [
+                    (
+                        15,
+                        '\u{E81E}',
+                        "Refraction",
+                        "How strongly the edges bend what is behind",
+                    ),
+                    (
+                        16,
+                        '\u{E740}',
+                        "Edge width",
+                        "How far the lens reaches in from the window edge",
+                    ),
+                    (17, '\u{E706}', "Edge light", "Highlight along the edge"),
+                    (18, '\u{E727}', "Blur", "How soft the background looks"),
+                ];
+                for (n, (id, icon, t, sub)) in rows.into_iter().enumerate() {
+                    r.push(card(
+                        id,
+                        icon,
+                        t,
+                        sub,
+                        Ctl::Slider(k[n] as f32 / 100.0, format!("{}%", k[n])),
+                    ));
+                }
+            }
         }
         r.push(head("Related"));
         r.push(card(
@@ -217,6 +253,22 @@ impl Page for Colors {
                 common::look::set("shader", s);
                 common::look::notify();
                 crate::retheme_later();
+                return Go::Refresh;
+            }
+            (15..=18, Act::Slide(v, done)) => {
+                let val = (v * 100.0).round().clamp(0.0, 100.0) as u32;
+                DRAG.with(|d| d.set((!done).then_some((id, val))));
+                if done {
+                    let key = [
+                        "liquid_refract",
+                        "liquid_rim",
+                        "liquid_light",
+                        "liquid_blur",
+                    ][(id - 15) as usize];
+                    common::look::set(key, val);
+                    common::look::notify();
+                    crate::retheme_later();
+                }
                 return Go::Refresh;
             }
             (13, Act::Choose(i)) => {

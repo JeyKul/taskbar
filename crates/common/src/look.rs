@@ -42,6 +42,17 @@ pub fn text(k: &str) -> String {
 
 /// Shader backdrop (prototype): "" = off (DWM glass), "aero" / "liquid" built in, or the
 /// name of `<data>\shaders\<name>.hlsl`. Only with Aero on, never in remote sessions.
+/// Liquid glass knobs, 0..=100 each: refraction, edge width, edge light, blur.
+pub fn liquid() -> [u32; 4] {
+    let n = |k: &str, d: u32| text(k).parse::<u32>().unwrap_or(d).min(100);
+    [
+        n("liquid_refract", 60),
+        n("liquid_rim", 40),
+        n("liquid_light", 40),
+        n("liquid_blur", 25),
+    ]
+}
+
 pub fn shader() -> String {
     if !aero() {
         return String::new();

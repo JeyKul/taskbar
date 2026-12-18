@@ -257,9 +257,16 @@ unsafe fn attach(cd: &COPYDATASTRUCT) -> LRESULT {
     let acc = common::look::accent(dark).unwrap_or(if dark { 0x00D8A060 } else { 0x00B85F00 });
     let ch = |s: u32| ((acc >> s) & 0xFF) as f32 / 255.0;
     let tint = [ch(0), ch(8), ch(16), common::look::tint() as f32 / 100.0];
+    // Liquid knobs (0..1); other shaders get zeros (their own blur).
+    let fx = if shader == "liquid" {
+        let k = common::look::liquid().map(|v| v as f32 / 100.0);
+        [k[0], k[1], k[2], k[3].max(0.02)] // blur 0 = nearly sharp, not "shader default"
+    } else {
+        [0.0; 4]
+    };
     let Some(t) = log_err(
         "target",
-        g.target(WHWND(hwnd), a.w, a.h, dark, &shader, tint),
+        g.target(WHWND(hwnd), a.w, a.h, dark, &shader, tint, fx),
     ) else {
         UnmapViewOfFile(view);
         CloseHandle(map);

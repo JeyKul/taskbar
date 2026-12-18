@@ -45,6 +45,7 @@ cbuffer P : register(b0) {
     float4 Tint;   // accent colour rgb (0..1); glass tint setting (0..1)
     float4 Screen; // window client in the virtual desktop: x, y; desktop w, h (px)
     float4 Desk;   // desktop origin x, y; 0; 0
+    float4 Fx;     // liquid knobs 0..1: refraction, edge width, edge light, blur
 };
 Texture2D Src : register(t0);     // the monitor (raw)
 Texture2D Blur : register(t1);    // window region, blurred, 1/2 size
@@ -139,19 +140,22 @@ float4 main(V i) : SV_Target {
     float s = max(Misc.w, 1);
     float2 half = Size.xy * 0.5;
     float2 p = i.uv * Size.xy - half;
-    float r = 8 * s, rim = 36 * s;
-    float sd = rrect(p, half, r);
-    float2 e = float2(0.5, 0);
-    float2 nrm = normalize(float2(rrect(p + e.xy, half, r) - rrect(p - e.xy, half, r),
-                                  rrect(p + e.yx, half, r) - rrect(p - e.yx, half, r)) + 1e-6);
-    float x = saturate(-sd / rim) * 0.12;               // 0 at the edge .. 0.12 at the rim's end
+    float r = 8 * s, rim = lerp(8, 120, Fx.y) * s;
+    float sd = rrect(p, half, r);                       // the window's own edge (light)
+    // Lens field: corners rounded by the rim width, so its direction turns smoothly.
+    float rl = min(max(rim, r), min(half.x, half.y));
+    float sl = rrect(p, half, rl);
+    float2 e = float2(1, 0);
+    float2 nrm = normalize(float2(rrect(p + e.xy, half, rl) - rrect(p - e.xy, half, rl),
+                                  rrect(p + e.yx, half, rl) - rrect(p - e.yx, half, rl)) + 1e-6);
+    float x = saturate(-sl / rim) * 0.12;               // 0 at the edge .. 0.12 at the rim's end
     float f = saturate(1 - b * pow(c * 2.718281828, -d * x - a));
-    float2 sp = p - nrm * (1 - f) * rim * 1.6;           // pull samples inward near the edge
+    float2 sp = p - nrm * (1 - f) * rim * Fx.x * 4;      // pull samples inward near the edge
     float3 col = Blur.Sample(Lin, (sp + half) / Size.xy).rgb;
     float t0 = saturate(1 + sd / (rim * 0.6));          // 1 at the edge, 0 inside
     float S = t0 * t0 * (3 - 2 * t0);
     float G = sin(atan2(p.y, p.x) - 0.5);
-    col *= 1 + (G * 0.25 + 0.08) * S * lerp(0.6, 1.0, Misc.y);
+    col *= 1 + (G + 0.3) * Fx.z * S * lerp(0.6, 1.0, Misc.y);
     float nz = frac(sin(dot(i.uv * Size.xy * 1e-3, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
     col += nz * 0.03;
     col = lerp(col, Misc.z > 0.5 ? float3(0.06, 0.06, 0.08) : float3(1, 1, 1), 0.06);
@@ -169,6 +173,7 @@ struct Consts {
     tint: [f32; 4],
     screen: [f32; 4],
     desk: [f32; 4],
+    fx: [f32; 4],
 }
 
 pub struct Tex {
@@ -204,6 +209,8 @@ pub struct Target {
     pub shader: String,
     /// Accent colour (0..1) and the glass tint setting (0..1), read at attach.
     pub tint: [f32; 4],
+    /// Liquid knobs 0..1 (refraction, edge width, edge light, blur); blur > 0 overrides the shader's.
+    pub fx: [f32; 4],
     pub swap: IDXGISwapChain1,
     pub handle: HANDLE,
     content: Tex,
@@ -446,6 +453,7 @@ impl Gpu {
         dark: bool,
         shader: &str,
         tint: [f32; 4],
+        fx: [f32; 4],
     ) -> Result<Target> {
         unsafe {
             let handle = DCompositionCreateSurfaceHandle(
@@ -486,6 +494,7 @@ impl Gpu {
                 dark,
                 shader: shader.to_string(),
                 tint,
+                fx,
                 swap,
                 handle,
                 content: self.tex(w, h, false)?,
@@ -655,6 +664,7 @@ impl Gpu {
                     0.0,
                     0.0,
                 ],
+                fx: t.fx,
             }
         }
     }
@@ -702,7 +712,7 @@ impl Gpu {
             return Ok(false);
         }
         let (ps, sigma) = self.final_shader(&t.shader)?;
-        let sigma = sigma / DOWN as f32;
+        let sigma = if t.fx[3] > 0.0 { t.fx[3] * 40.0 } else { sigma } / DOWN as f32;
         let cap = self.caps.iter().find(|c| c.mon == m).unwrap();
         let ct = cap.tex.as_ref().unwrap();
         unsafe {
