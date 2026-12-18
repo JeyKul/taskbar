@@ -673,6 +673,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         0x0003 /* WM_MOVE */ => {
+            if backdrop::active() {
+                PostMessageW(h, backdrop::WM_BACKDROP_MOVED, 0, 0);
+            }
+            0
+        }
+        backdrop::WM_BACKDROP_MOVED => {
             backdrop::with(|b| {
                 b.follow_monitor()?;
                 b.render()
@@ -957,6 +963,7 @@ fn main() {
             SetForegroundWindow(other);
             return;
         }
+        common::log::init("settings");
         CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as _);
         let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES };
         InitCommonControlsEx(&icc);

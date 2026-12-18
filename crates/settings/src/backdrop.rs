@@ -33,6 +33,9 @@ pub const WM_BACKDROP_FRAME: u32 = windows_sys::Win32::UI::WindowsAndMessaging::
 /// Test aid: write what the window shows to <data>\logs\backdrop.bmp (the window is
 /// excluded from screen capture, so screenshots cannot show it).
 pub const WM_BACKDROP_DUMP: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 21;
+/// The window moved. WM_MOVE can arrive inside an input-synchronous SendMessage, where COM
+/// calls (the capture) fail with RPC_E_CANTCALLOUT_ININPUTSYNCCALL, so it is re-posted.
+pub const WM_BACKDROP_MOVED: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 22;
 
 /// Downscale before blurring: cheap, and a wide blur for free.
 const DOWN: u32 = 4;
@@ -473,7 +476,9 @@ impl Backdrop {
                 let _ = old.Close();
             }
         }
-        let Some(f) = got else { return Ok(()) };
+        let Some(f) = got else {
+            return Ok(());
+        };
         unsafe {
             let size = f.ContentSize()?;
             let access: IDirect3DDxgiInterfaceAccess = f.Surface()?.cast()?;
