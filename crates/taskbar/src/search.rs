@@ -90,8 +90,15 @@ pub fn files(q: &str, max: usize) -> Vec<PathBuf> {
         mine.truncate(max);
         return mine;
     }
-    match indexed(q, &root, max) {
-        Some(v) if !v.is_empty() => v,
+    // Windows Search can take seconds (or hang) while it is still building its index,
+    // e.g. right after a clean install: give it a short time, then walk the folders.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (q2, root2) = (q.to_string(), root.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(indexed(&q2, &root2, max));
+    });
+    match rx.recv_timeout(Duration::from_millis(700)) {
+        Ok(Some(v)) if !v.is_empty() => v,
         _ => walk(q, &root, max, Duration::from_millis(400)),
     }
 }

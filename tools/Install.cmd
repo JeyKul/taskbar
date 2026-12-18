@@ -24,6 +24,16 @@ powershell -NoProfile -Command "Get-ChildItem -LiteralPath '%DEST%' | Unblock-Fi
 
 "%DEST%\tb-host.exe" --register || goto :fail
 
+rem Optional: instant whole-drive file search (an index that needs admin rights once).
+schtasks /query /tn TbSearch >nul 2>&1
+if errorlevel 1 (
+  echo.
+  echo Instant file search indexes your drives like "Everything" does.
+  echo It needs administrator rights once; without it, search uses Windows Search.
+  choice /m "Set up instant file search"
+  if not errorlevel 2 powershell -NoProfile -Command "Start-Process -Verb RunAs -Wait -FilePath '%DEST%\tb-search.exe' -ArgumentList '--install'" >nul 2>&1
+)
+
 if "%RUNNING%"=="1" (
   echo Restarting Taskbar on the new version ...
   "%DEST%\tb-host.exe" --stop >nul 2>&1
